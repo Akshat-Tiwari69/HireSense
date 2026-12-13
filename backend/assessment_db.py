@@ -7,6 +7,7 @@ import json
 import secrets
 
 from db_config import db_connection
+from mcq_answers import with_canonical_mcq_keys
 from user_db import DatabaseError
 
 
@@ -24,6 +25,9 @@ SCHEDULING_BLOCKED_CANDIDATE_STATUSES = {
 ASSESSMENT_DURATION_SECONDS = 60 * 60
 TECHNICAL_SCORE_WEIGHT = 0.7
 PSYCHOMETRIC_SCORE_WEIGHT = 0.3
+# Technical roles split the technical score between MCQs and coding.
+MCQ_SCORE_WEIGHT = 0.6
+CODING_SCORE_WEIGHT = 0.4
 
 
 class AssessmentStateError(DatabaseError):
@@ -777,7 +781,7 @@ def finalize_assessment(assessment_id):
                     )
             else:
                 technical_score = (
-                    mcq_score * 0.6 + coding_score * 0.4
+                    mcq_score * MCQ_SCORE_WEIGHT + coding_score * CODING_SCORE_WEIGHT
                     if is_technical_role
                     else mcq_score
                 )
@@ -988,7 +992,11 @@ def create_scheduled_assessment(
                     job_id,
                     scheduled_time,
                     is_technical_role,
-                    json.dumps(questions_data) if questions_data else None,
+                    (
+                        json.dumps(with_canonical_mcq_keys(questions_data))
+                        if questions_data
+                        else None
+                    ),
                     hash_assessment_token(access_token),
                 ),
             )
@@ -1443,7 +1451,7 @@ def save_assessment_questions(assessment_id, questions_data):
                 """UPDATE assessments
                    SET questions_data = %s
                    WHERE id = %s""",
-                (json.dumps(questions_data), assessment_id),
+                (json.dumps(with_canonical_mcq_keys(questions_data)), assessment_id),
             )
             conn.commit()
 

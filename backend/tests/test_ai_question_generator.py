@@ -124,6 +124,7 @@ def test_mcq_output_is_strictly_normalized_and_filled_from_fallback():
         "question": "Which option is valid?",
         "options": ["A", "B", "C", "D"],
         "correct_answer": "B",
+        "correct_index": 1,
         "category": "testing",
         "difficulty": "medium",
         "time_limit": 600,
@@ -363,6 +364,21 @@ def test_offline_questions_use_uploaded_bank_then_fit_the_role():
 
     assert sales[0]["question"] == "Best channel for an urgent client issue?"
     assert sales[0]["correct_answer"] == "Phone call"
+    assert sales[0]["correct_index"] == 1
     assert len(sales) == 10
     assert not any("binary search" in q["question"] for q in sales)
     assert "binary search" in backend[0]["question"]
+
+
+def test_uploaded_bank_answer_named_like_a_letter_keeps_its_text():
+    generator = _generator_without_provider()
+    uploaded = [
+        {"question": "Which language is the Linux kernel mostly written in?",
+         "options": ["Python", "C", "Ruby", "PHP"], "correct_answer": "C"},
+    ]
+
+    with patch.object(generator, "_get_custom_questions", return_value=uploaded):
+        questions = generator.generate_mcq_questions(["Linux"], count=1, job_title="Kernel Engineer")
+
+    assert questions[0]["correct_answer"] == "C"
+    assert questions[0]["correct_index"] == 1

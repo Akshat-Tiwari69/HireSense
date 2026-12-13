@@ -21,6 +21,7 @@ from assessment_db import (
     get_assessment_by_token,
 )
 from code_runner_config import code_runner_enabled, code_runner_endpoint
+from mcq_answers import resolve_correct_letter
 from questions_bank import get_starter_function_name, normalize_starter_code
 
 
@@ -559,34 +560,5 @@ def _evaluate_server_side(code: str, language: str, test_cases: list, starter_ma
 
 
 def _resolve_correct_answer(question_id_int, questions):
-    """Try 5 matching strategies to find the correct answer letter (A/B/C/D)."""
-    question = _find_question(question_id_int, questions)
-    if not question:
-        return None
-    correct = question.get('correct_answer')
-    if not isinstance(correct, str) or not correct.strip():
-        return None
-    correct_upper = correct.strip().upper()
-    if correct_upper in ('A', 'B', 'C', 'D'):
-        return correct_upper
-    if correct.strip() in ('0', '1', '2', '3'):
-        return ('A', 'B', 'C', 'D')[int(correct.strip())]
-
-    correct_lower = correct.strip().lower()
-    letters = ('A', 'B', 'C', 'D')
-    options = question.get('options') or []
-    for idx, option in enumerate(options[:4]):
-        if str(option).strip().lower() == correct_lower:
-            return letters[idx]
-    for idx, option in enumerate(options[:4]):
-        option_lower = str(option).strip().lower()
-        if correct_lower in option_lower or option_lower in correct_lower:
-            return letters[idx]
-    for idx, option in enumerate(options[:4]):
-        option_lower = str(option).strip().lower()
-        if (
-            option_lower.startswith(correct_lower[:20])
-            or correct_lower.startswith(option_lower[:20])
-        ):
-            return letters[idx]
-    return None
+    """Return the correct option letter (A-D) for a stored MCQ, or None."""
+    return resolve_correct_letter(_find_question(question_id_int, questions))
