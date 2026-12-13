@@ -5,6 +5,7 @@ Prevents API abuse and ensures fair usage
 
 import hashlib
 import os
+from urllib.parse import urlsplit
 
 from flask import jsonify, request
 from flask_limiter import Limiter
@@ -55,7 +56,14 @@ def init_rate_limiting(app):
     redis_url = os.environ.get('REDIS_URL')
     storage_uri = redis_url if redis_url else "memory://"
     if redis_url:
-        app.logger.info(f"[RATE LIMIT] Using Redis storage: {redis_url.split('@')[-1]}")
+        # Log only scheme and host so query-string secrets (and any userinfo)
+        # never reach the startup log.
+        parsed = urlsplit(redis_url)
+        app.logger.info(
+            "[RATE LIMIT] Using Redis storage: %s://%s",
+            parsed.scheme,
+            parsed.hostname,
+        )
     else:
         app.logger.warning("[RATE LIMIT] No REDIS_URL set — using in-memory storage (limits reset on restart)")
 

@@ -1,5 +1,7 @@
 """Rate-limiter response contract tests."""
 
+import logging
+
 from flask import Flask, abort
 
 from rate_limiter import init_rate_limiting
@@ -120,3 +122,34 @@ def test_screenshot_limit_is_token_scoped_without_throttling_plain_events(
         headers={"X-Assessment-Token": "candidate-token-b"},
         json={"violation_type": "tab_hidden", "screenshot": "image-data"},
     ).status_code == 200
+
+
+def test_limiter_initializes_with_redis_url(monkeypatch):
+    """Constructing the limiter with a redis:// URL must not raise.
+
+    Regression guard for issue #82: without the ``redis`` client package
+    installed, the underlying ``limits`` library raises
+    ``ConfigurationError`` at startup the moment ``REDIS_URL`` is set.
+    """
+    monkeypatch.setenv("REDIS_URL", "redis://:defaultpw@redis-host:6379/0")
+    test_app = Flask(__name__)
+
+    limiter = init_rate_limiting(test_app)
+
+    assert limiter is not None
+
+
+def test_redis_url_query_string_secret_is_not_logged(monkeypatch, caplog):
+    """The Redis URL's query string and userinfo must never reach the log."""
+    secret_url = "redis://:defaultpw@redis-host:6379/0?password=supersecret"
+    monkeypatch.setenv("REDIS_URL", secret_url)
+    test_app = Flask(__name__)
+
+    with caplog.at_level(logging.INFO):
+        init_rate_limiting(test_app)
+
+    logged = caplog.text
+    assert "supersecret" not in logged
+    assert "defaultpw" not in logged
+    # The host is still surfaced for operations and debugging.
+    assert "redis-host" in logged

@@ -57,6 +57,15 @@ Optional (for AI features):
    > file instead. The application loads `local.env` first when present,
    > falling back to `.env`.
 
+   **Rate limiting and Redis.** With no `REDIS_URL` set, the backend uses
+   in-process memory for rate limits. That is fine for the default
+   single-worker development server, but the limits are per-process and reset
+   on every restart. Set `REDIS_URL` to a `redis://` connection string only
+   when running multiple Gunicorn workers or separate backend processes, so
+   limits coordinate across workers and persist across restarts. The
+   `redis` client package is pinned in `backend/requirements.txt`; the
+   backend cannot start with `REDIS_URL` set and `redis` missing.
+
 5. Initialize a fresh, empty database:
 
    ```bash
@@ -188,3 +197,7 @@ directory to any static hosting provider.
   frontend origins. Do not use wildcard origins in production.
 - **WebSocket connection issues** — The Socket.IO server runs on the same
   port as the Flask API (5000). Verify that eventlet is installed correctly.
+- **Rate-limit `ConfigurationError` at startup** — If `REDIS_URL` is set,
+  the `redis` client package must be installed (`pip install -r
+  requirements.txt`). Without it the backend raises
+  `ConfigurationError: 'redis' prerequisite not available` on boot.
