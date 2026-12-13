@@ -52,3 +52,14 @@ def test_github_deploy_key_is_restricted_to_a_validated_sha():
     assert "SSH_ORIGINAL_COMMAND" in forced_command
     assert "^[0-9a-f]{40}$" in forced_command
     assert 'exec sudo /usr/local/sbin/deploy-hiresense "$release_sha"' in forced_command
+
+
+def test_ci_fails_on_known_vulnerable_dependencies():
+    workflow = (
+        REPOSITORY_ROOT / ".github" / "workflows" / "quality-and-deploy.yml"
+    ).read_text()
+    dev_requirements = (REPOSITORY_ROOT / "backend" / "requirements-dev.txt").read_text()
+
+    assert "pip-audit -r backend/requirements.txt" in workflow
+    assert "npm audit --omit=dev --audit-level=high" in workflow
+    assert "pip-audit==" in dev_requirements

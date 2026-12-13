@@ -26,6 +26,8 @@ jobs:
             backend/requirements.txt
             backend/requirements-dev.txt
       - run: pip install -r backend/requirements-dev.txt
+      - name: Audit Python dependencies
+        run: pip-audit -r backend/requirements.txt --progress-spinner off
       - run: bash -n deploy/deploy-hiresense deploy/hiresense-deploy-ssh
       - run: python database/validate_schema.py
       - run: ruff check backend
@@ -42,6 +44,9 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - name: Audit production npm dependencies
+        run: npm audit --omit=dev --audit-level=high
         working-directory: frontend
       - run: npm run check
         working-directory: frontend
