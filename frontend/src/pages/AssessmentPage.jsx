@@ -28,6 +28,7 @@ import {
 import { useToast } from '../hooks/use-toast';
 import { useProctorStream } from '../hooks/useProctorStream';
 import {
+  describeRunResult,
   finalizeAssessmentSubmission,
   formatAssessmentTime,
   getCodeLanguages,
@@ -387,8 +388,7 @@ const AssessmentPage = () => {
     setOutput('');
     try {
       const result = await executeExample(0);
-      const body = result.stderr || result.stdout || '(No output)';
-      setOutput(`${body}\n\nExpected: ${result.expected ?? '—'}\nResult: ${result.passed ? 'Passed' : 'Not passed'}`);
+      setOutput(describeRunResult(result));
     } catch (runError) {
       setOutput(getErrorMessage(runError, 'Code execution is currently unavailable.'));
     } finally {
@@ -405,11 +405,9 @@ const AssessmentPage = () => {
         // Execute sequentially to avoid overloading the sandbox service.
         results.push(await executeExample(index));
       }
-      setOutput(results.map((result, index) => [
-        `Example ${index + 1}: ${result.passed ? 'Passed' : 'Not passed'}`,
-        `Output: ${result.stderr || result.stdout || '(No output)'}`,
-        `Expected: ${result.expected ?? '—'}`,
-      ].join('\n')).join('\n\n'));
+      setOutput(results.map((result, index) => (
+        `Example ${index + 1}\n${describeRunResult(result)}`
+      )).join('\n\n'));
     } catch (runError) {
       setOutput(getErrorMessage(runError, 'Example execution is currently unavailable.'));
     } finally {

@@ -382,3 +382,20 @@ def test_uploaded_bank_answer_named_like_a_letter_keeps_its_text():
 
     assert questions[0]["correct_answer"] == "C"
     assert questions[0]["correct_index"] == 1
+
+
+def test_generated_expected_values_are_stored_as_compact_json():
+    generator = _generator_without_provider()
+    generator.client = MagicMock()
+    payload = json.dumps([
+        {"input": "[2, 7, 11, 15], 9", "expected": "[0, 1]", "is_hidden": False},
+        {"input": "\"()\"", "expected": "True", "is_hidden": False},
+        {"input": "[]", "expected": [], "is_hidden": True},
+        {"input": "0", "expected": None, "is_hidden": True},
+        {"input": "1", "expected": "plain\x00text", "is_hidden": True},
+    ])
+
+    with patch.object(generator, "_call_openai_api", return_value=payload):
+        cases = generator.generate_test_cases("Any problem", count=10)
+
+    assert [case["expected"] for case in cases] == ["[0,1]", "true", "[]", "null", "plain text"]

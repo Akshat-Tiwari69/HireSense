@@ -11,6 +11,7 @@ import threading
 from contextlib import suppress
 from typing import Dict, List, Optional
 
+from code_harness import canonical_expected
 from mcq_answers import resolve_correct_index
 from questions_bank import normalize_starter_code
 
@@ -428,11 +429,19 @@ class AIQuestionGenerator:
             if "input" not in raw_case or "expected" not in raw_case:
                 continue
             if not isinstance(raw_case["input"], (str, int, float)) or not isinstance(
-                raw_case["expected"], (str, int, float)
+                raw_case["expected"], (str, int, float, bool, list, dict, type(None))
             ):
                 continue
             case_input = self._bounded_multiline_text(raw_case.get("input"), 4_000)
-            expected = self._bounded_multiline_text(raw_case.get("expected"), 4_000)
+            # Store expected values as compact JSON ("[0,1]", "true", "null") so
+            # every language's harness output compares the same way.
+            raw_expected = raw_case["expected"]
+            if isinstance(raw_expected, str):
+                # Scrub control characters only; truncating would corrupt JSON.
+                raw_expected = self._bounded_multiline_text(raw_expected, 1_000_000)
+            expected = canonical_expected(raw_expected)
+            if len(expected) > 4_000:
+                continue
             case = {
                 "input": case_input,
                 "expected": expected,

@@ -63,6 +63,18 @@ export const getStarterCode = (problem, language) => {
   return '';
 };
 
+/** Text for the output panel after one example run (POST /api/interviewee/run-code). */
+export const describeRunResult = (result = {}) => {
+  const lines = [];
+  if (result.output !== undefined && result.output !== null) lines.push(`Returned: ${result.output}`);
+  if (result.stdout) lines.push(`Printed:\n${result.stdout}`);
+  if (result.stderr) lines.push(`Error:\n${result.stderr}`);
+  if (!lines.length) lines.push('(No output)');
+  lines.push(`Expected: ${result.expected ?? '—'}`);
+  lines.push(`Result: ${result.passed ? 'Passed' : 'Not passed'}`);
+  return lines.join('\n');
+};
+
 export const formatAssessmentTime = (seconds) => {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   const minutes = Math.floor(total / 60);

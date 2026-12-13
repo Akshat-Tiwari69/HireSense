@@ -6,6 +6,7 @@ import pytest
 
 from app import app
 import interviewee_answers
+from code_harness import RESULT_MARKER
 from interviewee_session import _format_coding_problem
 
 
@@ -130,7 +131,7 @@ def test_code_execution_runs_only_assigned_visible_example(monkeypatch):
 
         def read(self, _limit):
             return json.dumps({
-                "run": {"stdout": "4\n", "stderr": "", "code": 0},
+                "run": {"stdout": f"doubling\n\n{RESULT_MARKER}4\n", "stderr": "", "code": 0},
             }).encode()
 
     def provider_call(request, timeout):
@@ -154,12 +155,13 @@ def test_code_execution_runs_only_assigned_visible_example(monkeypatch):
     assert response.get_json()["data"] == {
         "exit_code": 0,
         "expected": "4",
+        "output": "4",
         "passed": True,
         "stderr": "",
-        "stdout": "4",
+        "stdout": "doubling",
     }
     payload = captured["payload"]
-    assert "print(solve(2))" in payload["files"][0]["content"]
+    assert "_hs_result = solve(2)" in payload["files"][0]["content"]
     assert "99" not in payload["files"][0]["content"]
     assert payload["version"] == "*"
     assert payload["run_timeout"] == 3_000
@@ -191,7 +193,7 @@ def test_code_execution_normalizes_legacy_function_signature(monkeypatch):
 
         def read(self, _limit):
             return json.dumps({
-                "run": {"stdout": "2\n", "stderr": "", "code": 0},
+                "run": {"stdout": f"\n{RESULT_MARKER}2\n", "stderr": "", "code": 0},
             }).encode()
 
     def provider_call(request, timeout):
@@ -213,7 +215,7 @@ def test_code_execution_normalizes_legacy_function_signature(monkeypatch):
 
     assert response.status_code == 200
     assert response.get_json()["data"]["passed"] is True
-    assert "print(count_distinct_elements([1, 1, 2]))" in captured["source"]
+    assert "_hs_result = count_distinct_elements([1, 1, 2])" in captured["source"]
 
 
 def test_code_execution_does_not_expose_hidden_case_by_index(monkeypatch):

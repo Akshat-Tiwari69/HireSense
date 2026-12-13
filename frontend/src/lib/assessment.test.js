@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  describeRunResult,
   finalizeAssessmentSubmission,
   formatAssessmentTime,
   getCodeLanguages,
@@ -100,5 +101,14 @@ describe('assessment utilities', () => {
     })).rejects.toThrow('runner unavailable');
 
     expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('describes the returned value separately from printed output', () => {
+    expect(describeRunResult({
+      output: '[0,1]', stdout: 'checking', stderr: '', expected: '[0,1]', passed: true,
+    })).toBe('Returned: [0,1]\nPrinted:\nchecking\nExpected: [0,1]\nResult: Passed');
+    expect(describeRunResult({ output: null, stderr: 'NameError', expected: '4', passed: false }))
+      .toBe('Error:\nNameError\nExpected: 4\nResult: Not passed');
+    expect(describeRunResult({})).toBe('(No output)\nExpected: —\nResult: Not passed');
   });
 });

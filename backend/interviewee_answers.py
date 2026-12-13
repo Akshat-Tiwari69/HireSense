@@ -20,6 +20,7 @@ from assessment_db import (
     verify_assessment_access_token,
     get_assessment_by_token,
 )
+from code_harness import build_wrapper, outputs_match, split_output
 from code_runner_config import code_runner_enabled, code_runner_endpoint
 from mcq_answers import resolve_correct_letter
 from questions_bank import get_starter_function_name, normalize_starter_code
@@ -368,7 +369,7 @@ def run_code():
             'status': 'error',
             'message': 'This problem cannot be previewed in the selected language',
         }), 400
-    wrapped_code = _build_wrapper(
+    wrapped_code = build_wrapper(
         code,
         language,
         str(test_case.get('input', '')),
@@ -410,19 +411,19 @@ def run_code():
         run = result.get('run')
         if not isinstance(run, dict):
             raise ValueError('Code execution service omitted its run result')
-        stdout = str(run.get('stdout') or '').strip()
+        printed, returned = split_output(str(run.get('stdout') or ''))
         stderr = str(run.get('stderr') or '').strip()
         exit_code = run.get('code')
         expected = str(test_case.get('expected', '')).strip()
-        passed = (
-            exit_code == 0
-            and _normalise_output(stdout) == _normalise_output(expected)
-        )
+        passed = exit_code == 0 and outputs_match(returned, expected)
         logger.info("[CODE EXEC] assessment=%s lang=%s exit=%s", assessment_id, language, exit_code)
         return jsonify({
             'status': 'success',
             'data': {
-                'stdout': stdout,
+                # What the candidate printed, without the harness's result line.
+                'stdout': printed,
+                # The function's return value as JSON, or None if it never returned.
+                'output': returned,
                 'stderr': stderr,
                 'exit_code': exit_code,
                 'expected': expected,
@@ -449,19 +450,6 @@ _LANG_FILE_EXTENSIONS = {
     'python': 'py',
     'javascript': 'js',
 }
-
-
-def _build_wrapper(code: str, language: str, tc_input: str, func_name: str):
-    """Append a harness call that invokes func_name with tc_input and prints the result."""
-    if language == 'python':
-        return f"{code}\n\n# __test__\nprint({func_name}({tc_input}))"
-    if language == 'javascript':
-        return f"{code}\n\n// __test__\nconsole.log(JSON.stringify({func_name}({tc_input})));"
-    return None
-
-
-def _normalise_output(s: str) -> str:
-    return s.replace("'", '"').replace('True', 'true').replace('False', 'false').strip()
 
 
 def _run_one_piston(wrapped_code: str, language: str) -> str | None:
@@ -526,14 +514,14 @@ def _evaluate_server_side(code: str, language: str, test_cases: list, starter_ma
         )
 
     def _eval_one(tc):
-        wrapper = _build_wrapper(code, language, tc.get('input', ''), func_name)
+        wrapper = build_wrapper(code, language, tc.get('input', ''), func_name)
         if not wrapper:
             return False
         stdout = _run_one_piston(wrapper, language)
         if stdout is None:
             return False
-        expected = str(tc.get('expected', '')).strip()
-        return _normalise_output(stdout) == _normalise_output(expected) or stdout == expected
+        _printed, returned = split_output(stdout)
+        return outputs_match(returned, tc.get('expected', ''))
 
     passed = 0
     futures = {}
