@@ -1,21 +1,26 @@
-"""Validate the canonical PostgreSQL schema and its forward migration.
+"""Validate the canonical PostgreSQL schema and its migrations.
 
-Static contract checks run without a database::
+Static checks run without a database: the schema contract, the numbered
+migrations in database/migrations, and the release's required schema version::
 
     python database/validate_schema.py
 
-Pass a disposable PostgreSQL database to execute the schema and migration twice,
-verify their idempotence, and exercise legacy-name backfills::
+Pass a disposable PostgreSQL database to execute the schema and the legacy
+reconciliation twice, exercise legacy-name backfills, and build the schema both
+ways a database can get it (a fresh install, and the baseline plus every
+migration, from an untracked or a tracked start) and compare the results::
 
     python database/validate_schema.py --database-url postgresql://...
 
-The integration check creates and drops an isolated temporary schema. It never
-creates, changes, or deletes objects outside that schema.
+The integration checks create and drop isolated temporary schemas. They never
+create, change, or delete objects outside those schemas.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -36,6 +41,7 @@ try:
         TABLE_COLUMNS,
         TIMESTAMP_COLUMNS,
     )
+    from . import schema_migrations as migrations
 except ImportError:  # Direct execution: python database/validate_schema.py
     from schema_contract import (
         APP_TABLES,
@@ -50,9 +56,11 @@ except ImportError:  # Direct execution: python database/validate_schema.py
         TABLE_COLUMNS,
         TIMESTAMP_COLUMNS,
     )
+    import schema_migrations as migrations
 
 
 DATABASE_DIR = Path(__file__).resolve().parent
+SCHEMA_VERSION_MODULE = DATABASE_DIR.parent / "backend" / "schema_version.py"
 CANONICAL_SCHEMA = DATABASE_DIR / "schema_postgres.sql"
 RECONCILIATION_MIGRATION = (
     DATABASE_DIR / "migrations" / "20260713_reconcile_canonical_schema.sql"
@@ -179,6 +187,63 @@ def validate_static_contract() -> None:
             )
 
 
+def _module_constant(path: Path, name: str):
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == name
+        ):
+            return ast.literal_eval(node.value)
+    raise ValidationError(f"{path.name} does not define {name}")
+
+
+def _hardening_block(text: str) -> str:
+    start = text.find("DO $$")
+    if start < 0:
+        raise ValidationError("hardening.sql has no DO block")
+    return text[start:].strip()
+
+
+def validate_migration_files() -> tuple:
+    """Check the numbered migrations and what has to change along with them."""
+
+    try:
+        found = migrations.discover_migrations()
+    except migrations.MigrationError as exc:
+        raise ValidationError(str(exc)) from exc
+    if found[0].name != "baseline":
+        raise ValidationError("migration 0001 must be the baseline")
+
+    newest = found[-1].version
+    required = _module_constant(SCHEMA_VERSION_MODULE, "REQUIRED_SCHEMA_VERSION")
+    if required != newest:
+        raise ValidationError(
+            f"backend/schema_version.py requires schema version {required}, but the "
+            f"newest migration is {found[-1].label}; set REQUIRED_SCHEMA_VERSION = {newest}"
+        )
+    baseline = _module_constant(SCHEMA_VERSION_MODULE, "BASELINE_SCHEMA_VERSION")
+    if baseline != migrations.BASELINE_VERSION:
+        raise ValidationError("BASELINE_SCHEMA_VERSION must stay 1")
+
+    hardening = _hardening_block(migrations.read_sql(migrations.HARDENING))
+    if hardening not in migrations.read_sql(migrations.CANONICAL_SCHEMA):
+        raise ValidationError(
+            "database/hardening.sql must stay identical to the hardening block "
+            "at the end of schema_postgres.sql"
+        )
+    table_list = re.search(r"FOREACH app_table IN ARRAY ARRAY\[(.*?)\]", hardening, re.DOTALL)
+    hardened_tables = set(re.findall(r"'([a-z_]+)'", table_list.group(1) if table_list else ""))
+    if hardened_tables != APP_TABLES:
+        raise ValidationError(
+            "hardening.sql must cover exactly the contract's tables; "
+            f"missing={sorted(APP_TABLES - hardened_tables)}, "
+            f"extra={sorted(hardened_tables - APP_TABLES)}"
+        )
+    return found
+
+
 def _query_scalar(cursor, query: str, parameters: tuple = ()):
     cursor.execute(query, parameters)
     row = cursor.fetchone()
@@ -194,7 +259,7 @@ def _validate_database_contract(cursor, schema_name: str) -> None:
         """,
         (schema_name,),
     )
-    actual_tables = {row[0] for row in cursor.fetchall()}
+    actual_tables = {row[0] for row in cursor.fetchall()} - {migrations.HISTORY_TABLE}
     if actual_tables != APP_TABLES:
         raise ValidationError(
             "database table set differs from the contract; "
@@ -600,6 +665,282 @@ def validate_against_postgres(database_url: str) -> None:
         connection.close()
 
 
+_SNAPSHOT_QUERIES = {
+    "relation": """
+        SELECT
+            relation.relname,
+            relation.relkind,
+            relation.relrowsecurity,
+            relation.relforcerowsecurity,
+            COALESCE(relation.relacl::text, ''),
+            obj_description(relation.oid, 'pg_class')
+        FROM pg_class AS relation
+        JOIN pg_namespace AS namespace_record
+          ON namespace_record.oid = relation.relnamespace
+        WHERE namespace_record.nspname = %s
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+        """,
+    "column": """
+        SELECT
+            relation.relname,
+            attribute.attname,
+            format_type(attribute.atttypid, attribute.atttypmod),
+            attribute.attnotnull,
+            pg_get_expr(column_default.adbin, column_default.adrelid),
+            attribute.attidentity,
+            attribute.attgenerated,
+            col_description(relation.oid, attribute.attnum)
+        FROM pg_attribute AS attribute
+        JOIN pg_class AS relation ON relation.oid = attribute.attrelid
+        JOIN pg_namespace AS namespace_record
+          ON namespace_record.oid = relation.relnamespace
+        LEFT JOIN pg_attrdef AS column_default
+          ON column_default.adrelid = attribute.attrelid
+         AND column_default.adnum = attribute.attnum
+        WHERE namespace_record.nspname = %s
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND attribute.attnum > 0
+          AND NOT attribute.attisdropped
+        """,
+    "constraint": """
+        SELECT
+            relation.relname,
+            constraint_record.conname,
+            pg_get_constraintdef(constraint_record.oid),
+            constraint_record.convalidated
+        FROM pg_constraint AS constraint_record
+        JOIN pg_class AS relation ON relation.oid = constraint_record.conrelid
+        JOIN pg_namespace AS namespace_record
+          ON namespace_record.oid = relation.relnamespace
+        WHERE namespace_record.nspname = %s
+        """,
+    "index": """
+        SELECT tablename, indexname, indexdef
+        FROM pg_indexes
+        WHERE schemaname = %s
+        """,
+    "policy": """
+        SELECT tablename, policyname, permissive, roles::text, cmd, qual, with_check
+        FROM pg_policies
+        WHERE schemaname = %s
+        """,
+    "trigger": """
+        SELECT relation.relname, trigger_record.tgname, pg_get_triggerdef(trigger_record.oid)
+        FROM pg_trigger AS trigger_record
+        JOIN pg_class AS relation ON relation.oid = trigger_record.tgrelid
+        JOIN pg_namespace AS namespace_record
+          ON namespace_record.oid = relation.relnamespace
+        WHERE namespace_record.nspname = %s
+          AND NOT trigger_record.tgisinternal
+        """,
+    "function": """
+        SELECT
+            function_record.proname,
+            pg_get_function_identity_arguments(function_record.oid),
+            pg_get_functiondef(function_record.oid)
+        FROM pg_proc AS function_record
+        JOIN pg_namespace AS namespace_record
+          ON namespace_record.oid = function_record.pronamespace
+        WHERE namespace_record.nspname = %s
+          AND function_record.prokind IN ('f', 'p')
+        """,
+    "sequence": """
+        SELECT
+            sequencename, data_type::text, start_value, min_value, max_value,
+            increment_by, cycle
+        FROM pg_sequences
+        WHERE schemaname = %s
+        """,
+    "default_privileges": """
+        SELECT
+            pg_get_userbyid(default_acl.defaclrole),
+            default_acl.defaclobjtype,
+            default_acl.defaclacl::text
+        FROM pg_default_acl AS default_acl
+        JOIN pg_namespace AS namespace_record
+          ON namespace_record.oid = default_acl.defaclnamespace
+        WHERE namespace_record.nspname = %s
+        """,
+}
+
+
+def _catalog_snapshot(cursor, schema_name: str) -> set:
+    """Everything about a schema that two ways of building it must agree on."""
+
+    def normalize(value):
+        if isinstance(value, str):
+            return value.replace(f'"{schema_name}".', "").replace(f"{schema_name}.", "")
+        return value
+
+    snapshot = set()
+    for kind, query in _SNAPSHOT_QUERIES.items():
+        cursor.execute(query, (schema_name,))
+        snapshot.update(
+            (kind, *(normalize(value) for value in row)) for row in cursor.fetchall()
+        )
+    return snapshot
+
+
+def _compare_snapshots(expected: set, actual: set, description: str) -> None:
+    if expected == actual:
+        return
+    missing = sorted(expected - actual, key=repr)[:5]
+    extra = sorted(actual - expected, key=repr)[:5]
+    raise ValidationError(
+        f"{description} differs from a fresh install of schema_postgres.sql; "
+        f"missing={missing}, extra={extra}"
+    )
+
+
+def _history_methods(cursor) -> list[tuple[int, str]]:
+    return [
+        (applied.version, applied.method)
+        for applied in migrations.read_history(cursor).values()
+    ]
+
+
+def validate_migration_paths(database_url: str, found: tuple) -> None:
+    """Build the schema each way a database can get it and compare the results.
+
+    Fresh: schema_postgres.sql. Untracked: the baseline as an existing install
+    has it, then --upgrade (which reconciles it, records the baseline and runs
+    the later migrations). Tracked: version 1 recorded, then --upgrade.
+    """
+
+    try:
+        import psycopg2
+        from psycopg2 import sql
+    except ImportError as exc:  # pragma: no cover - depends on local tooling
+        raise ValidationError(
+            "psycopg2 is required for --database-url validation"
+        ) from exc
+
+    schema_sql = migrations.read_sql(migrations.CANONICAL_SCHEMA)
+    reconciliation_sql = migrations.legacy_reconciliation_sql()
+    hardening_sql = migrations.read_sql(migrations.HARDENING)
+    baseline, later = found[0], found[1:]
+    suffix = secrets.token_hex(6)
+    schemas = {
+        path: f"hiresense_migration_{path}_{suffix}"
+        for path in ("fresh", "untracked", "tracked")
+    }
+
+    connection = psycopg2.connect(database_url)
+    connection.autocommit = True
+    cursor = connection.cursor()
+
+    @contextmanager
+    def inside(path: str):
+        cursor.execute(
+            sql.SQL("SET search_path TO {}, pg_catalog").format(
+                sql.Identifier(schemas[path])
+            )
+        )
+        yield
+        cursor.execute("RESET search_path")
+
+    def upgrade():
+        return migrations.upgrade(
+            cursor,
+            found,
+            reconciliation_sql=reconciliation_sql,
+            hardening_sql=hardening_sql,
+        )
+
+    try:
+        for name in schemas.values():
+            cursor.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+
+        with inside("fresh"):
+            migrations.install_fresh(cursor, found, schema_sql)
+            if _history_methods(cursor) != [(m.version, "fresh_install") for m in found]:
+                raise ValidationError("a fresh install did not record every migration")
+
+        with inside("untracked"):
+            cursor.execute(baseline.sql)
+            result = upgrade()
+            if not result.started_tracking or result.applied != later:
+                raise ValidationError(
+                    "the first upgrade of an untracked database did not record the "
+                    "baseline and apply every later migration"
+                )
+            expected = [(1, "baseline")] + [(m.version, "migration") for m in later]
+            if _history_methods(cursor) != expected:
+                raise ValidationError("an adopted database recorded the wrong history")
+            repeat = upgrade()
+            if repeat.started_tracking or repeat.applied:
+                raise ValidationError("a second upgrade was not a no-op")
+
+        with inside("tracked"):
+            cursor.execute(baseline.sql)
+            migrations.ensure_history_table(cursor)
+            migrations.record(cursor, (baseline,), "migration")
+            migrations.harden_history_table(cursor)
+            result = upgrade()
+            if result.started_tracking or result.applied != later:
+                raise ValidationError("upgrading a tracked database skipped migrations")
+
+        for path, name in schemas.items():
+            with inside(path):
+                _validate_database_contract(cursor, name)
+                try:
+                    migrations.verify_history(cursor, found)
+                except migrations.MigrationError as exc:
+                    raise ValidationError(f"{path} path: {exc}") from exc
+
+        fresh = _catalog_snapshot(cursor, schemas["fresh"])
+        _compare_snapshots(
+            fresh,
+            _catalog_snapshot(cursor, schemas["untracked"]),
+            "an existing database upgraded from the baseline",
+        )
+        _compare_snapshots(
+            fresh,
+            _catalog_snapshot(cursor, schemas["tracked"]),
+            "a tracked database upgraded from version 1",
+        )
+
+        # The history protects itself: an edited file and a newer database
+        # both stop an upgrade before it changes anything.
+        with inside("tracked"):
+            cursor.execute(
+                "UPDATE schema_migrations SET checksum = repeat('0', 64) WHERE version = 1"
+            )
+            try:
+                upgrade()
+            except migrations.MigrationError as exc:
+                if baseline.path.name not in str(exc):
+                    raise ValidationError(f"drift was refused for the wrong reason: {exc}")
+            else:
+                raise ValidationError("an upgrade accepted a changed migration file")
+            cursor.execute(
+                "UPDATE schema_migrations SET checksum = %s WHERE version = 1",
+                (baseline.checksum,),
+            )
+            newer = migrations.Migration(
+                version=len(found) + 1,
+                name="from_a_newer_release",
+                path=baseline.path,
+                sql="",
+                checksum="f" * 64,
+            )
+            migrations.record(cursor, (newer,), "migration")
+            try:
+                upgrade()
+            except migrations.MigrationError:
+                pass
+            else:
+                raise ValidationError("an upgrade accepted a database newer than the checkout")
+    finally:
+        cursor.execute("RESET search_path")
+        for name in schemas.values():
+            cursor.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(name))
+            )
+        cursor.close()
+        connection.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -612,9 +953,13 @@ def main() -> int:
     try:
         validate_static_contract()
         print("Static schema contract: OK")
+        found = validate_migration_files()
+        print(f"Migration files: OK (newest {found[-1].label})")
         if args.database_url:
             validate_against_postgres(args.database_url)
             print("PostgreSQL idempotence and legacy upgrade: OK")
+            validate_migration_paths(args.database_url, found)
+            print("Fresh install and upgrades build the same schema: OK")
         else:
             print("PostgreSQL integration check: skipped (no database URL supplied)")
     except ValidationError as exc:

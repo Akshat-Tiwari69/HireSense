@@ -1,9 +1,57 @@
 """Application-level smoke and health-contract tests."""
 
+import logging
+
 import pytest
 
 import app as app_module
+import schema_version
 from app import app
+
+
+class ReadinessCursor:
+    """Answers the readiness queries: SELECT 1, then the schema version."""
+
+    def __init__(self, *, history_table=True, version=1, schema_error=None):
+        self.history_table = history_table
+        self.version = version
+        self.schema_error = schema_error
+        self.queries = []
+
+    def execute(self, query, params=None):
+        self.queries.append(query)
+        if self.schema_error and "schema_migrations" in query:
+            raise self.schema_error
+
+    def fetchone(self):
+        query = self.queries[-1]
+        if query == "SELECT 1":
+            return (1,)
+        if "to_regclass('schema_migrations')" in query:
+            return (self.history_table,)
+        if "MAX(version)" in query and "schema_migrations" in query:
+            return (self.version,)
+        raise AssertionError(f"unexpected readiness query: {query}")
+
+
+class ReadinessConnection:
+    def __init__(self, cursor=None):
+        self.readiness_cursor = cursor or ReadinessCursor()
+        self.closed = False
+
+    def cursor(self):
+        return self.readiness_cursor
+
+    def close(self):
+        self.closed = True
+
+
+def readiness_with(monkeypatch, cursor=None):
+    connection = ReadinessConnection(cursor)
+    monkeypatch.setattr(app_module, "get_connection", lambda: connection)
+    monkeypatch.setenv("CODE_RUNNER_ENABLED", "false")
+    monkeypatch.delenv("CODE_RUNNER_URL", raising=False)
+    return app.test_client().get("/api/health/ready"), connection
 
 
 def test_root_describes_service():
@@ -52,33 +100,13 @@ def test_http_errors_use_json_contract():
 
 
 def test_readiness_reports_database_success_and_disabled_code_runner(monkeypatch):
-    class Cursor:
-        def execute(self, query):
-            assert query == "SELECT 1"
-
-        def fetchone(self):
-            return (1,)
-
-    class Connection:
-        closed = False
-
-        def cursor(self):
-            return Cursor()
-
-        def close(self):
-            self.closed = True
-
-    connection = Connection()
-    monkeypatch.setattr(app_module, "get_connection", lambda: connection)
-    monkeypatch.setenv("CODE_RUNNER_ENABLED", "false")
-    monkeypatch.delenv("CODE_RUNNER_URL", raising=False)
-
-    response = app.test_client().get("/api/health/ready")
+    response, connection = readiness_with(monkeypatch)
 
     assert response.status_code == 200
     assert response.get_json() == {
         "status": "ready",
         "database": "ok",
+        "schema": "current",
         "code_runner": "disabled",
     }
     assert connection.closed is True
@@ -86,21 +114,7 @@ def test_readiness_reports_database_success_and_disabled_code_runner(monkeypatch
 
 @pytest.mark.parametrize("runner_status", ["enabled", "unavailable", "checking"])
 def test_readiness_reports_the_runner_probe_without_failing_on_it(monkeypatch, runner_status):
-    class Cursor:
-        def execute(self, query):
-            assert query == "SELECT 1"
-
-        def fetchone(self):
-            return (1,)
-
-    class Connection:
-        def cursor(self):
-            return Cursor()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(app_module, "get_connection", Connection)
+    monkeypatch.setattr(app_module, "get_connection", ReadinessConnection)
     monkeypatch.setattr(app_module, "code_runner_status", lambda: runner_status)
 
     response = app.test_client().get("/api/health/ready")
@@ -110,6 +124,7 @@ def test_readiness_reports_the_runner_probe_without_failing_on_it(monkeypatch, r
     assert response.get_json() == {
         "status": "ready",
         "database": "ok",
+        "schema": "current",
         "code_runner": runner_status,
     }
 
@@ -126,8 +141,60 @@ def test_readiness_reports_database_failure(monkeypatch):
     assert response.get_json() == {
         "status": "not_ready",
         "database": "unavailable",
+        "schema": "unknown",
         "code_runner": "disabled",
     }
+
+
+def test_database_installed_before_migrations_were_tracked_is_at_the_baseline(monkeypatch):
+    cursor = ReadinessCursor(history_table=False)
+
+    response, _connection = readiness_with(monkeypatch, cursor)
+
+    assert response.status_code == 200
+    assert response.get_json()["schema"] == "current"
+    assert not any("MAX(version)" in query for query in cursor.queries)
+
+
+@pytest.mark.parametrize("history_table", [True, False])
+def test_release_needing_an_unapplied_migration_is_not_ready(monkeypatch, caplog, history_table):
+    monkeypatch.setattr(schema_version, "REQUIRED_SCHEMA_VERSION", 2)
+    caplog.set_level(logging.WARNING, logger="schema_version")
+
+    response, _connection = readiness_with(
+        monkeypatch, ReadinessCursor(history_table=history_table, version=1)
+    )
+
+    # The deploy script rolls the release back instead of serving the old schema.
+    assert response.status_code == 503
+    assert response.get_json() == {
+        "status": "not_ready",
+        "database": "ok",
+        "schema": "behind",
+        "code_runner": "disabled",
+    }
+    assert "run backend/scripts/run_migration.py --upgrade" in caplog.text
+
+
+def test_database_ahead_of_the_release_stays_ready_so_rollbacks_work(monkeypatch):
+    response, _connection = readiness_with(monkeypatch, ReadinessCursor(version=2))
+
+    assert response.status_code == 200
+    assert response.get_json()["schema"] == "ahead"
+
+
+@pytest.mark.parametrize("required, status_code", [(1, 200), (2, 503)])
+def test_unreadable_schema_version_only_blocks_a_release_that_needs_a_migration(
+    monkeypatch, required, status_code
+):
+    monkeypatch.setattr(schema_version, "REQUIRED_SCHEMA_VERSION", required)
+    cursor = ReadinessCursor(schema_error=RuntimeError("permission denied"))
+
+    response, _connection = readiness_with(monkeypatch, cursor)
+
+    assert response.status_code == status_code
+    assert response.get_json()["database"] == "ok"
+    assert response.get_json()["schema"] == "unknown"
 
 
 def test_staff_token_is_revoked_when_role_changes(monkeypatch):

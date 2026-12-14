@@ -22,7 +22,8 @@ client -> CORS/security/rate-limit middleware -> JWT or assessment-token guard
 ```
 
 `GET /api/health` proves that the process can answer. `GET /api/health/ready`
-runs `SELECT 1` and returns 503 until PostgreSQL is available.
+runs `SELECT 1` and returns 503 until PostgreSQL is available and has every
+migration the release needs (`"schema": "behind"` otherwise).
 
 ## HTTP ownership
 
@@ -142,9 +143,9 @@ active only where required for backward compatibility.
 ## Deployment order
 
 1. Back up the existing database.
-2. For a new database, apply `database/schema_postgres.sql`.
-3. For an existing database, apply
-   `database/migrations/20260713_reconcile_canonical_schema.sql` once.
+2. For a new database, run `backend/scripts/run_migration.py --schema`.
+3. For an existing database, run `backend/scripts/run_migration.py --upgrade`
+   (its first run on a database installed before tracking also reconciles it).
 4. Configure secrets and `UPLOAD_FOLDER`; never use the development JWT flag in
    production.
 5. Start `app:app_with_socketio` with an Eventlet-compatible worker.

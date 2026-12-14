@@ -44,6 +44,7 @@ from job_routes import jobs_bp
 from resume_routes import resume_bp
 from db_config import get_connection, return_connection
 from json_provider import IsoJSONProvider
+from schema_version import schema_readiness
 from user_db import get_user_by_id, user_auth_version
 
 # Initialize Flask app
@@ -287,25 +288,31 @@ def health_check():
 
 @app.route('/api/health/ready', methods=['GET'])
 def readiness_check():
-    """Readiness check: verifies that the required PostgreSQL dependency is reachable."""
+    """Readiness: PostgreSQL is reachable and has the migrations this release needs.
+
+    A failed check makes the deploy script roll the release back.
+    """
     conn = None
     try:
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT 1")
         cursor.fetchone()
-        return jsonify({
-            'status': 'ready',
-            'database': 'ok',
-            'code_runner': code_runner_status(),
-        }), 200
+        schema, schema_ready = schema_readiness(cursor)
     except Exception:
         logger.warning("Readiness check failed: database unavailable", exc_info=True)
         return jsonify({
             'status': 'not_ready',
             'database': 'unavailable',
+            'schema': 'unknown',
             'code_runner': code_runner_status(),
         }), 503
     finally:
         if conn:
             return_connection(conn)
+    return jsonify({
+        'status': 'ready' if schema_ready else 'not_ready',
+        'database': 'ok',
+        'schema': schema,
+        'code_runner': code_runner_status(),
+    }), 200 if schema_ready else 503

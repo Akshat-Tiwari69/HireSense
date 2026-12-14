@@ -1,9 +1,11 @@
 -- ============================================================================
 -- HireSense canonical database schema (PostgreSQL / Supabase)
 --
--- This file defines the schema for a fresh installation and is safe to run more
--- than once. Existing installations must run migrations in database/migrations;
--- 20260713_reconcile_canonical_schema.sql upgrades all known legacy variants.
+-- The complete current schema, for a fresh installation
+-- (python backend/scripts/run_migration.py --schema); safe to run more than
+-- once. It must always equal migrations/0001_baseline.sql plus every later
+-- numbered migration: CI builds the schema both ways and compares them.
+-- Existing installations upgrade with run_migration.py --upgrade.
 --
 -- Canonical names used by the application:
 --   job_descriptions.created_by   (not created_by_id)
@@ -319,7 +321,7 @@ CREATE TABLE IF NOT EXISTS psychometric_responses (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE,
     CONSTRAINT psychometric_responses_question_check CHECK (question_id > 0),
-    CONSTRAINT psychometric_responses_score_check CHECK (score BETWEEN 1 AND 10)
+    CONSTRAINT psychometric_responses_score_check CHECK (score IS NULL OR score BETWEEN 1 AND 10)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_psychometric_assessment_question_unique

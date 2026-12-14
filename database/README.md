@@ -3,7 +3,9 @@
 HireSense has one PostgreSQL contract: [`schema_contract.py`](schema_contract.py)
 defines the exact 14 tables, columns, constraints, indexes, foreign keys, and
 timezone-aware timestamps that must exist. [`schema_postgres.sql`](schema_postgres.sql)
-is the matching fresh-install schema.
+is the matching fresh-install schema, and the numbered files in
+[`migrations/`](migrations) take existing databases to it. The migration command
+also keeps its own `schema_migrations` history table, which is not one of the 14.
 
 ## Supported tables
 
@@ -37,29 +39,67 @@ to its schedule through `assessments.scheduled_assessment_id`; a unique index
 allows at most one assessment for a schedule. There is no reverse assessment
 column on `scheduled_assessments`.
 
-## Apply the schema
+## Install and upgrade
 
-Run from the repository root. The migration runner prefers
-`DATABASE_ADMIN_URL` and falls back to `DATABASE_URL`.
+Run from the repository root. The command prefers `DATABASE_ADMIN_URL` and
+falls back to `DATABASE_URL`.
 
 ```powershell
-# Empty database only
+# Empty database: install the current schema and record every migration
 python backend/scripts/run_migration.py --schema
 
-# Existing HireSense database only
-python backend/scripts/run_migration.py --reconcile
+# Installed database: apply the migrations it has not run yet
+python backend/scripts/run_migration.py --upgrade
+
+# What is applied and what is pending (changes nothing)
+python backend/scripts/run_migration.py --status
 ```
 
-Reconciliation uses
-[`20260713_reconcile_canonical_schema.sql`](migrations/20260713_reconcile_canonical_schema.sql).
-It copies known legacy values, removes obsolete tables/columns/indexes, adds the
-canonical constraints, and is safe to retry. Do not replay the older migration
-files as an ordered fresh-install history.
+Migrations are the numbered files in [`migrations/`](migrations).
+`0001_baseline.sql` is the schema of December 2026, when tracking started, and
+each later `NNNN_name.sql` is one change. `--upgrade` runs the pending ones in
+order and records each in the `schema_migrations` table with its SHA-256. It
+refuses a database whose applied files have changed since, one that has
+migrations this checkout lacks, and gaps. Everything runs in one transaction
+under an advisory lock, together with the hardening below and the full contract
+check, so a failure rolls the whole run back.
 
-The runner takes a PostgreSQL advisory lock, applies and verifies the change in
-one transaction, and rolls back on any mismatch. Historical duplicate active
-schedules, assessment links, responses, or candidate/job matches must be
-resolved explicitly before their unique indexes can be installed.
+A database installed before tracking has no `schema_migrations` table. Its first
+`--upgrade` runs
+[`20260713_reconcile_canonical_schema.sql`](migrations/20260713_reconcile_canonical_schema.sql),
+which upgrades every known legacy variant and leaves an up-to-date database as
+it is (it rebuilds the check constraints), then records version 1 and applies
+the later migrations. `--reconcile` is the old name for `--upgrade`. The dated
+reconciliation file is not a numbered migration; never replay it or the older
+history as a fresh install.
+
+After the migrations, `--upgrade` re-applies [`hardening.sql`](hardening.sql), so
+every table has RLS and its `hiresense_backend_access` policy, the Data API roles
+have no access, and a newly created `hiresense_app` login gets its grants.
+`hiresense_app` may only read `schema_migrations`.
+
+Historical duplicate active schedules, assessment links, responses, or
+candidate/job matches must be resolved explicitly before their unique indexes
+can be installed.
+
+## Change the schema
+
+1. Add `migrations/NNNN_short_name.sql`, numbered after the newest file. Write
+   plain SQL without `BEGIN` or `COMMIT` (the command owns the transaction) and
+   without `CONCURRENTLY`. Keep the running release working: add and backfill
+   first, and drop or rename only in a later release.
+2. Make the same change in `schema_postgres.sql`. A new table also goes in the
+   table list of `hardening.sql` and of the identical block at the end of
+   `schema_postgres.sql`.
+3. Update [`schema_contract.py`](schema_contract.py).
+4. Set `REQUIRED_SCHEMA_VERSION` in `backend/schema_version.py` to the new number.
+5. Run the integration check below against a disposable database.
+
+Never edit a migration once it has been applied anywhere; add another one.
+
+A release whose `REQUIRED_SCHEMA_VERSION` is newer than the database answers
+`/api/health/ready` with 503 and `"schema": "behind"`, so the deploy script rolls
+it back. Apply migrations before merging; `deploy/README.md` has the steps.
 
 ## Validate
 
@@ -69,16 +109,26 @@ The static check needs no database:
 python database/validate_schema.py
 ```
 
-The integration check must use a disposable PostgreSQL database. It creates and
-drops an isolated temporary schema, applies the fresh schema and reconciliation
-twice, and exercises legacy backfills without touching objects outside that
-temporary schema.
+It checks the contract, the migration files (names, numbering, no transaction
+control), that `REQUIRED_SCHEMA_VERSION` is the newest migration, and that
+`hardening.sql` matches `schema_postgres.sql`.
+
+The integration check must use a disposable PostgreSQL database. It works in
+temporary schemas that it drops afterwards, and touches nothing else. It applies
+the fresh schema and the legacy reconciliation twice and exercises legacy
+backfills. Then it builds the schema three ways (a fresh install, an untracked
+baseline upgraded, and a tracked version 1 upgraded), compares their catalogs
+(columns, defaults, constraints, indexes, RLS, policies, grants, sequences,
+triggers and functions), and checks that an edited or unknown migration is
+refused.
 
 ```powershell
 python database/validate_schema.py --database-url postgresql://user:password@host/database
 ```
 
-`SCHEMA_TEST_DATABASE_URL` may replace the command-line URL.
+`SCHEMA_TEST_DATABASE_URL` may replace the command-line URL. CI runs it on
+PostgreSQL 16 with Supabase's `anon` and `authenticated` roles, and also runs
+`--schema`, `--upgrade` and `--status` against an empty database.
 
 ## Runtime security
 

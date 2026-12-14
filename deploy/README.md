@@ -104,6 +104,38 @@ file. Likewise, pushes to
 systemd, the root-owned deployment command, or database migrations require a
 separate audited administrator install.
 
+### Schema migrations
+
+Schema changes ship as numbered files in `database/migrations` (see
+`database/README.md`). Each release names the newest one it needs in
+`backend/schema_version.py`, and `/api/health/ready` answers 503 with
+`"schema": "behind"` while the database lacks it. A release merged before its
+migration therefore fails its readiness check and the deploy rolls it back
+instead of serving errors. A database ahead of the release reports `"ahead"` and
+stays ready, so rolling back remains possible.
+
+Migrations keep the running release working, so apply them before merging. From
+an administrator shell with a checkout of the commit you are about to merge and
+the backend requirements installed:
+
+```bash
+read -rs -p 'DATABASE_ADMIN_URL: ' DATABASE_ADMIN_URL && echo && export DATABASE_ADMIN_URL
+read -rs -p 'DATABASE_URL (hiresense_app): ' DATABASE_URL && echo && export DATABASE_URL
+export APP_ENV=production
+python backend/scripts/run_migration.py --status     # lists what is pending
+python backend/scripts/run_migration.py --upgrade
+unset DATABASE_ADMIN_URL DATABASE_URL
+```
+
+Both URLs need `sslmode=verify-full`, with `sslrootcert` pointing at a local copy
+of Supabase's CA certificate. If a merge deployed first and rolled back, run
+`--upgrade`, then run the **Quality and deploy** workflow on `main` again.
+
+A database installed before migrations were tracked has no history yet, and
+counts as the baseline (version 1). Its first `--upgrade` reconciles it with the
+baseline and records it; run it once before the first release that adds a
+migration. It is safe while the site runs (it takes brief table locks).
+
 Technical assessments stay off (`CODE_RUNNER_ENABLED=false`) until the code
 runner below is installed; non-technical hiring works without it.
 
@@ -183,7 +215,8 @@ test program in the last 30 s), `unavailable` (switched on but not running
 programs, so coding questions fail), `disabled`, or briefly `checking`. A
 broken runner never fails readiness or a deploy. The `Production health`
 workflow checks the live endpoint every 30 minutes and fails when the database
-or a switched-on runner is down; GitHub emails failed scheduled runs to the
+is down or behind the release's migrations, or a switched-on runner is down;
+GitHub emails failed scheduled runs to the
 person who added or last changed the schedule. Set the repository variable
 `HIRESENSE_HEALTH_URL` if the domain changes. `journalctl -u
 hiresense-runner.service` logs one line per run (language, status, exit code,

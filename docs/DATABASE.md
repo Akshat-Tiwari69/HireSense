@@ -176,7 +176,7 @@ assignment-level authorization therefore remains a Flask responsibility. In
 production, both URLs must set `sslmode=verify-full` and point `sslrootcert`
 at Supabase's downloaded CA certificate.
 
-## Install, reconcile, and validate
+## Install, upgrade, and validate
 
 Run from the repository root:
 
@@ -184,31 +184,40 @@ Run from the repository root:
 # Fresh, empty PostgreSQL database
 python backend/scripts/run_migration.py --schema
 
-# Existing HireSense database
-python backend/scripts/run_migration.py --reconcile
+# Existing HireSense database: apply pending migrations
+python backend/scripts/run_migration.py --upgrade
 
-# Static contract check
+# Applied and pending migrations, without changing anything
+python backend/scripts/run_migration.py --status
+
+# Static contract and migration-file check
 python database/validate_schema.py
 
-# Idempotence and legacy-upgrade integration check against a disposable database
+# Integration check against a disposable database: idempotence, legacy upgrade,
+# and a fresh install compared with upgrades
 python database/validate_schema.py --database-url postgresql://user:password@host/database
 ```
 
-The runner applies SQL transactionally and verifies tables, exact columns,
-timezone types, checks, nullability, foreign keys, indexes, RLS, Data API
-revocations, and runtime-role safety before committing. The integration
-validator uses an isolated temporary schema and runs the fresh schema and
-reconciliation twice.
+Schema changes are numbered migrations in `database/migrations`, applied once
+each, in order, and recorded with their checksums in `schema_migrations`.
+`0001_baseline.sql` is the schema when tracking started; `schema_postgres.sql`
+always equals it plus every later migration, which CI checks by building both
+and comparing them. The runner applies everything in one transaction and
+verifies tables, exact columns, timezone types, checks, nullability, foreign
+keys, indexes, RLS, Data API revocations, the migration history, and
+runtime-role safety before committing. See
+[`database/README.md`](../database/README.md) for how to add a migration.
 
 Supported artifacts:
 
-| Starting state | Artifact |
+| Starting state | What runs |
 | --- | --- |
-| Empty database | [`database/schema_postgres.sql`](../database/schema_postgres.sql) |
-| Existing legacy database | [`database/migrations/20260713_reconcile_canonical_schema.sql`](../database/migrations/20260713_reconcile_canonical_schema.sql) |
+| Empty database | [`database/schema_postgres.sql`](../database/schema_postgres.sql), with every migration recorded |
+| Installed before migrations were tracked, including legacy databases | [`database/migrations/20260713_reconcile_canonical_schema.sql`](../database/migrations/20260713_reconcile_canonical_schema.sql) once, then the baseline is recorded and later migrations run |
+| Tracked database | The pending files in [`database/migrations`](../database/migrations) |
 
-Older migrations are historical references, not an ordered installation
-procedure.
+The dated reconciliation file and older history are not an ordered
+installation procedure.
 
 ## Removed legacy objects
 

@@ -16,6 +16,19 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      # A disposable database for the schema, migration and upgrade checks.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,7 +42,34 @@ jobs:
       - name: Audit Python dependencies
         run: pip-audit -r backend/requirements.txt --progress-spinner off
       - run: bash -n deploy/deploy-hiresense deploy/hiresense-deploy-ssh
-      - run: python database/validate_schema.py
+      - name: Prepare PostgreSQL with Supabase's API roles
+        shell: python
+        env:
+          POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: |
+          import os
+          import psycopg2
+
+          connection = psycopg2.connect(os.environ["POSTGRES_URL"])
+          connection.autocommit = True
+          with connection.cursor() as cursor:
+              cursor.execute("CREATE ROLE anon NOLOGIN")
+              cursor.execute("CREATE ROLE authenticated NOLOGIN")
+              cursor.execute("CREATE DATABASE hiresense_ci")
+          connection.close()
+      - name: Install, upgrade and inspect with the migration command
+        env:
+          APP_ENV: test
+          DATABASE_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/hiresense_ci
+          DATABASE_URL: postgresql://hiresense_app:ci-only-password@localhost:5432/hiresense_ci
+        run: |
+          python backend/scripts/run_migration.py --schema
+          python backend/scripts/run_migration.py --upgrade
+          python backend/scripts/run_migration.py --status
+      - name: Check the schema contract, and that a fresh install and upgrades match
+        run: >-
+          python database/validate_schema.py
+          --database-url postgresql://postgres:postgres@localhost:5432/postgres
       - run: ruff check backend
       - run: pytest
         working-directory: backend
