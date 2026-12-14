@@ -130,7 +130,7 @@ The whole-project cleanup is complete on the current review branch:
 - Frontend lint, dead-code analysis, dependency audit, and production build are part of `npm run check`.
 - The backend regression suite covers route contracts, transactions, provider fallbacks, and security boundaries.
 
-Live PostgreSQL, email, AI-provider, code-runner, and WebRTC checks still require valid external services; readiness remains 503 when PostgreSQL is unavailable. Coding questions need the sandboxed runner in `deploy/runner` (or any Piston v2 API); see [deploy/README.md](deploy/README.md#code-runner).
+Live PostgreSQL, email, AI-provider, Piston, and WebRTC checks still require valid external services; readiness remains 503 when PostgreSQL is unavailable.
 
 ---
 
