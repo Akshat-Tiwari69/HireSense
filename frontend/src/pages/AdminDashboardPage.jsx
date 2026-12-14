@@ -126,7 +126,8 @@ const AdminDashboardPage = () => {
     const query = candidateSearch.trim().toLowerCase();
     return candidates.filter(candidate => {
       const matchesSearch = String(candidate.name || '').toLowerCase().includes(query) ||
-        String(candidate.email || '').toLowerCase().includes(query);
+        String(candidate.email || '').toLowerCase().includes(query) ||
+        String(candidate.applied_job_title || '').toLowerCase().includes(query);
       const matchesStatus = candidateStatusFilter === 'all' || (candidate.status || 'applied') === candidateStatusFilter;
       return matchesSearch && matchesStatus;
     });
@@ -437,16 +438,33 @@ const AdminDashboardPage = () => {
     }
   };
 
+  // Reloads the application list and counts without leaving the current tab.
+  const refreshCandidateRecords = async () => {
+    try {
+      const [candidatesRes, statsRes] = await Promise.all([
+        api.get('/api/admin/candidates'),
+        api.get('/api/admin/db/stats'),
+      ]);
+      setCandidates(candidatesRes.data.data || []);
+      setDbStats(statsRes.data.data || {});
+    } catch {
+      // The change is saved; the next refresh shows it.
+    }
+  };
+
   const handleMatchCandidate = async (candidateId) => {
     setMatchingCandidate(candidateId);
     try {
       const res = await api.post('/api/jobs/match-candidate', { candidate_id: candidateId });
       const matches = res.data.data?.matches || [];
+      const best = matches[0];
       toast({
         title: 'AI Matching Complete',
-        description: `Found ${matches.length} job match(es). Best: ${matches[0]?.job_title || 'N/A'} (${matches[0]?.match_score || 0}%)`,
+        description: best
+          ? `${matches.length} suggested ${matches.length === 1 ? 'role' : 'roles'}. Best: ${best.job_title} (${best.match_score}%). Review them under Job postings.`
+          : 'No open role is a close match.',
       });
-      fetchAllData();
+      refreshCandidateRecords();
     } catch (err) {
       toast({ variant: 'destructive', title: 'Matching Failed', description: err?.response?.data?.message || 'Could not match candidate' });
     } finally {
@@ -468,9 +486,10 @@ const AdminDashboardPage = () => {
     const reviewKey = `${candidateId}:${jobId}`;
     setReviewingMatch(reviewKey);
     try {
-      await api.patch(`/api/jobs/matches/${candidateId}/${jobId}`, { status });
-      toast({ title: 'Match reviewed', description: `Candidate match ${status}.` });
+      const res = await api.patch(`/api/jobs/matches/${candidateId}/${jobId}`, { status });
+      toast({ title: 'Match reviewed', description: res.data?.message || `Candidate match ${status}.` });
       await fetchJobCandidates(jobId);
+      if (res.data?.data?.application_created) refreshCandidateRecords();
     } catch (err) {
       toast({
         variant: 'destructive',
@@ -592,7 +611,13 @@ const AdminDashboardPage = () => {
     >
         <div className="mb-6 grid gap-4 sm:grid-cols-3">
           <MetricCard label="Staff accounts" value={dbStats?.total_users || 0} hint="All authorized users" icon={Users} />
-          <MetricCard label="Candidates" value={dbStats?.total_candidates || 0} hint="Across the hiring lifecycle" icon={UserPlus} tone="success" />
+          <MetricCard
+            label="Applications"
+            value={dbStats?.total_candidates || 0}
+            hint={`From ${dbStats?.total_people || 0} ${dbStats?.total_people === 1 ? 'person' : 'people'}`}
+            icon={UserPlus}
+            tone="success"
+          />
           <MetricCard label="Assessments" value={dbStats?.total_assessments || 0} hint="Created assessment sessions" icon={BarChart3} tone="neutral" />
         </div>
 

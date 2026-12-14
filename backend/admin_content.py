@@ -18,7 +18,11 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from werkzeug.utils import secure_filename
 from db_config import db_connection, get_connection, return_connection
-from candidate_db import get_candidate_by_email, insert_candidate_application
+from candidate_db import (
+    DuplicateApplicationError,
+    get_application_for_job,
+    insert_candidate_application,
+)
 from resume_parser import job_skill_list
 from admin_middleware import require_admin_role
 from storage_config import get_upload_root, get_upload_subdirectory
@@ -300,9 +304,9 @@ def _process_single_resume(filepath, filename, job_description, job_info, job_id
 
         if not email.endswith('@bulk-upload.local'):
             with contextlib.suppress(Exception):
-                if existing := get_candidate_by_email(email):
+                if existing := get_application_for_job(email, int(job_id)):
                     result.update({'status': 'duplicate', 'candidate_id': existing['id'],
-                                   'error': f'Already registered (ID: {existing["id"]})'})
+                                   'error': f'Already applied for this role (ID: {existing["id"]})'})
                     with contextlib.suppress(OSError):
                         os.remove(filepath)
                     return result
@@ -310,13 +314,20 @@ def _process_single_resume(filepath, filename, job_description, job_info, job_id
         pros_text = "\n".join(ai_analysis.get('pros', [])) if ai_analysis else None
         cons_text = "\n".join(ai_analysis.get('cons', [])) if ai_analysis else None
 
-        candidate_id = insert_candidate_application(
-            name=name, email=email, phone=phone or '',
-            resume_path=filepath, parsed_data=parsed_data,
-            job_id=int(job_id),
-            ai_reasoning=ai_analysis.get('overall_assessment', '') if ai_analysis else '',
-            pros=pros_text, cons=cons_text, status=candidate_status,
-        )
+        try:
+            candidate_id = insert_candidate_application(
+                name=name, email=email, phone=phone or '',
+                resume_path=filepath, parsed_data=parsed_data,
+                job_id=int(job_id),
+                ai_reasoning=ai_analysis.get('overall_assessment', '') if ai_analysis else '',
+                pros=pros_text, cons=cons_text, status=candidate_status,
+            )
+        except DuplicateApplicationError:
+            # Another upload of the same person for this role won the race.
+            result.update({'status': 'duplicate', 'error': 'Already applied for this role'})
+            with contextlib.suppress(OSError):
+                os.remove(filepath)
+            return result
         result['candidate_id'] = candidate_id
 
         result['status'] = 'success'

@@ -25,7 +25,7 @@ application uses these canonical names:
 | Canonical object | Removed legacy alias |
 | --- | --- |
 | `job_descriptions.created_by` | `created_by_id` |
-| `candidates.best_match_job_id` | `candidates.job_id` |
+| `candidates.applied_job_id` (the job an application is for) and `candidates.best_match_job_id` (the matcher's suggestion) | `candidates.job_id` |
 | `assessments.scheduled_assessment_id` | `scheduled_assessments.assessment_id` |
 | `assessments.automated_recommendation` and `final_decision` | overloaded `assessments.decision` |
 | `assessments.automated_rationale` and `final_rationale` | overloaded `assessments.rationale` |

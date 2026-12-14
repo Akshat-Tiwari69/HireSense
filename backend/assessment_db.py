@@ -1008,7 +1008,7 @@ def create_scheduled_assessment(
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT status, sector_id, best_match_job_id
+                SELECT status, sector_id, best_match_job_id, applied_job_id
                 FROM candidates
                 WHERE id = %s
                 FOR UPDATE
@@ -1022,27 +1022,37 @@ def create_scheduled_assessment(
             candidate_status = str(candidate[0] or '').strip().lower()
             candidate_sector_id = candidate[1]
             candidate_best_job_id = candidate[2]
+            candidate_applied_job_id = candidate[3]
             if candidate_status in SCHEDULING_BLOCKED_CANDIDATE_STATUSES:
                 raise AssessmentStateError(
                     f"Candidate {candidate_id} cannot be scheduled from {candidate_status}"
                 )
 
             if job_id is not None:
+                # An application is assessed for its own job, also after the job
+                # stops taking applications. Only an application from before
+                # applications had a job may use its best or another matched job.
                 cursor.execute(
                     """
                     SELECT jd.id
                     FROM job_descriptions jd
                     WHERE jd.id = %s
                       AND jd.status = 'active'
-                      AND (jd.closes_at IS NULL OR jd.closes_at > CURRENT_TIMESTAMP)
                       AND (%s IS NULL OR jd.sector_id = %s)
                       AND (
                             jd.id = %s
-                            OR EXISTS (
-                                SELECT 1
-                                FROM candidate_job_matches cjm
-                                WHERE cjm.candidate_id = %s
-                                  AND cjm.job_id = jd.id
+                            OR (
+                                %s IS NULL
+                                AND (jd.closes_at IS NULL OR jd.closes_at > CURRENT_TIMESTAMP)
+                                AND (
+                                    jd.id = %s
+                                    OR EXISTS (
+                                        SELECT 1
+                                        FROM candidate_job_matches cjm
+                                        WHERE cjm.candidate_id = %s
+                                          AND cjm.job_id = jd.id
+                                    )
+                                )
                             )
                           )
                     FOR SHARE OF jd
@@ -1051,6 +1061,8 @@ def create_scheduled_assessment(
                         job_id,
                         reviewer_sector_id,
                         reviewer_sector_id,
+                        candidate_applied_job_id,
+                        candidate_applied_job_id,
                         candidate_best_job_id,
                         candidate_id,
                     ),
@@ -1225,7 +1237,7 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
                c.name, c.email, sa.is_technical_role, sa.questions_data, j.title
         FROM scheduled_assessments sa
         JOIN candidates c ON c.id = sa.candidate_id
-        LEFT JOIN job_descriptions j ON j.id = sa.job_id
+        LEFT JOIN job_descriptions j ON j.id = COALESCE(sa.job_id, c.applied_job_id)
         WHERE sa.candidate_id = %s
           AND sa.interviewer_id = %s
           AND sa.status = 'scheduled'

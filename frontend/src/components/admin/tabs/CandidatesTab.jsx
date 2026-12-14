@@ -32,7 +32,9 @@ const CandidatesTab = ({
     <Card>
       <CardHeader className="border-b">
         <CardTitle>Candidate directory</CardTitle>
-        <CardDescription>Review applicant records, update progress, and run role matching.</CardDescription>
+        <CardDescription>
+          Each row is one application for one role. Review records, update progress, and run role matching.
+        </CardDescription>
       </CardHeader>
 
       <CardContent className="pt-5">
@@ -43,7 +45,7 @@ const CandidatesTab = ({
             <Input
               id="candidate-search"
               type="search"
-              placeholder="Search by name or email"
+              placeholder="Search by name, email or role"
               value={candidateSearch}
               onChange={(event) => setCandidateSearch(event.target.value)}
               className="pl-9"
@@ -74,11 +76,12 @@ const CandidatesTab = ({
             <p className="mt-1 text-sm text-muted-foreground">Adjust the search or status filter to see more records.</p>
           </div>
         ) : (
-          <Table className="min-w-[820px]" aria-label="Candidates">
+          <Table className="min-w-[960px]" aria-label="Candidates">
             <TableHeader>
               <TableRow>
                 <TableHead>Name</TableHead>
                 <TableHead>Email</TableHead>
+                <TableHead>Role</TableHead>
                 <TableHead>Match score</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
@@ -93,6 +96,9 @@ const CandidatesTab = ({
                   <TableRow key={candidate.id}>
                     <TableCell className="font-medium text-foreground">{candidateName}</TableCell>
                     <TableCell className="text-muted-foreground">{candidate.email}</TableCell>
+                    <TableCell className="text-foreground">
+                      {candidate.applied_job_title || <span className="text-muted-foreground">Not recorded</span>}
+                    </TableCell>
                     <TableCell>
                       <span className={`font-semibold tabular-nums ${scoreClassName(matchScore)}`}>
                         {matchScore}%

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   browserTimeZone,
   describeTimeZone,
+  formatLocalDate,
   isoToLocalInputValue,
   localDateTimeToIso,
   localInputValueToIso,
@@ -73,5 +74,23 @@ describe('describeTimeZone', () => {
     expect(describeTimeZone(new Date('2026-12-15T05:00:00Z'))).toBe('Asia/Kolkata (GMT+5:30)');
     useTimeZone('America/New_York');
     expect(describeTimeZone(new Date('2026-12-15T05:00:00Z'))).toBe('America/New York (GMT-5)');
+  });
+});
+
+describe('formatLocalDate', () => {
+  it('shows the calendar day in the browser time zone', () => {
+    const instant = '2026-12-14T20:00:00Z';
+    useTimeZone('America/New_York');
+    expect(formatLocalDate(instant)).toMatch(/\b14\b/);
+    expect(formatLocalDate(instant)).not.toMatch(/\b15\b/);
+    useTimeZone('Asia/Kolkata');
+    expect(formatLocalDate(instant)).toMatch(/\b15\b/);
+    expect(formatLocalDate(instant)).not.toMatch(/\b14\b/);
+  });
+
+  it('gives null for missing or invalid values', () => {
+    expect(formatLocalDate(null)).toBeNull();
+    expect(formatLocalDate('')).toBeNull();
+    expect(formatLocalDate('not a date')).toBeNull();
   });
 });

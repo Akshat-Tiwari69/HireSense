@@ -441,7 +441,8 @@ class EmailService:
         self,
         candidate_email: str,
         candidate_name: str,
-        reason: Optional[str] = None
+        reason: Optional[str] = None,
+        job_title: Optional[str] = None,
     ) -> bool:
         """
         Send rejection email to candidate
@@ -450,11 +451,20 @@ class EmailService:
             candidate_email: Candidate's email address
             candidate_name: Candidate's name
             reason: Optional reason for rejection
+            job_title: The role applied for; a person may have several applications
         
         Returns:
             bool: True if sent successfully
         """
-        subject = "Application Status - HireSense"
+        role_text = self._safe_display_name(job_title) if job_title else None
+        subject = (
+            f"Your application for {role_text} - HireSense"
+            if role_text
+            else "Application Status - HireSense"
+        )
+        application_text = (
+            f"your application for the {role_text} role" if role_text else "your application"
+        )
         candidate_name = self._safe_display_name(candidate_name)
         candidate_name_html = escape(candidate_name)
         reason_text = str(reason).strip()[:4_000] if reason else None
@@ -492,7 +502,7 @@ class EmailService:
             
             <p>Thank you for your interest in joining our team and for taking the time to submit your application.</p>
             
-            <p>After careful review of your qualifications, we regret to inform you that we will not be moving forward with your application at this time.</p>
+            <p>After careful review of your qualifications, we regret to inform you that we will not be moving forward with {escape(application_text)} at this time.</p>
             
             {f'<p><strong>Feedback:</strong> {reason_html}</p>' if reason_html else ''}
             
@@ -518,7 +528,7 @@ Dear {candidate_name},
 
 Thank you for your interest in joining our team and for taking the time to submit your application.
 
-After careful review of your qualifications, we regret to inform you that we will not be moving forward with your application at this time.
+After careful review of your qualifications, we regret to inform you that we will not be moving forward with {application_text} at this time.
 
 {'Feedback: ' + reason_text if reason_text else ''}
 
@@ -547,9 +557,20 @@ This is an automated message. Please do not reply to this email.
         self,
         candidate_email: str,
         candidate_name: str,
+        job_title: Optional[str] = None,
     ) -> bool:
         """Tell a candidate their scheduled assessment was cancelled."""
-        subject = "Assessment cancelled - HireSense"
+        role_text = self._safe_display_name(job_title) if job_title else None
+        subject = (
+            f"Assessment for {role_text} cancelled - HireSense"
+            if role_text
+            else "Assessment cancelled - HireSense"
+        )
+        assessment_text = (
+            f"Your scheduled HireSense assessment for the {role_text} role"
+            if role_text
+            else "Your scheduled HireSense assessment"
+        )
         candidate_name = self._safe_display_name(candidate_name)
         candidate_name_html = escape(candidate_name)
         html_body = f"""
@@ -558,7 +579,7 @@ This is an automated message. Please do not reply to this email.
 <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
     <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
         <h2>Dear {candidate_name_html},</h2>
-        <p>Your scheduled HireSense assessment has been cancelled, and the
+        <p>{escape(assessment_text)} has been cancelled, and the
         assessment link we sent you no longer works.</p>
         <p>If the hiring team schedules a new assessment, you will receive a new
         invitation with a new link.</p>
@@ -572,7 +593,7 @@ This is an automated message. Please do not reply to this email.
         text_body = f"""
 Dear {candidate_name},
 
-Your scheduled HireSense assessment has been cancelled, and the assessment link
+{assessment_text} has been cancelled, and the assessment link
 we sent you no longer works.
 
 If the hiring team schedules a new assessment, you will receive a new invitation
@@ -837,7 +858,8 @@ This is an automated message. Please do not reply to this email.
         decision: str,
         rationale: Optional[str] = None,
         next_steps: Optional[str] = None,
-        scores: Optional[Dict] = None
+        scores: Optional[Dict] = None,
+        job_title: Optional[str] = None,
     ) -> bool:
         """
         Send final hiring decision email to candidate
@@ -849,10 +871,20 @@ This is an automated message. Please do not reply to this email.
             rationale: Explanation for the decision (optional)
             next_steps: Information about next steps (optional)
             scores: Assessment scores dictionary (optional)
+            job_title: The role the decision is for (optional)
         
         Returns:
             bool: True if sent successfully
         """
+        role_text = self._safe_display_name(job_title) if job_title else None
+        offer_text = (
+            f"We are delighted to offer you the {role_text} position!"
+            if role_text
+            else "We are delighted to offer you a position with us!"
+        )
+        application_text = (
+            f"your application for the {role_text} role" if role_text else "your application"
+        )
         candidate_name = self._safe_display_name(candidate_name)
         candidate_name_html = escape(candidate_name)
         rationale_text = str(rationale).strip()[:8_000] if rationale else None
@@ -862,6 +894,8 @@ This is an automated message. Please do not reply to this email.
         is_hired = str(decision or "").strip().lower() in {"hire", "hired", "selected"}
         
         subject = f"{'Congratulations' if is_hired else 'Assessment Results'} - HireSense"
+        if role_text:
+            subject = f"{'Congratulations' if is_hired else 'Assessment Results'}: {role_text} - HireSense"
         
         if is_hired:
             # Positive decision email
@@ -888,7 +922,7 @@ This is an automated message. Please do not reply to this email.
             <h2>Dear {candidate_name_html},</h2>
             
             <div class="success-box">
-                <h3>We are delighted to offer you a position with us!</h3>
+                <h3>{escape(offer_text)}</h3>
             </div>
             
             <p>We were impressed by your performance in the assessment and believe you will be a valuable addition to our team.</p>
@@ -939,7 +973,7 @@ This is an automated message. Please do not reply to this email.
             
             <p>Thank you for completing our assessment. We appreciate the time and effort you invested in the process.</p>
             
-            <p>After careful evaluation of your assessment results, we have decided not to proceed with your application at this time.</p>
+            <p>After careful evaluation of your assessment results, we have decided not to proceed with {escape(application_text)} at this time.</p>
             
             {f'<div class="feedback-box"><strong>Feedback:</strong> {rationale_html}</div>' if rationale_html else ''}
             
@@ -968,7 +1002,7 @@ This is an automated message. Please do not reply to this email.
 
 Dear {candidate_name},
 
-We are delighted to offer you a position with us!
+{offer_text}
 
 We were impressed by your performance in the assessment and believe you will be a valuable addition to our team.
 
@@ -992,7 +1026,7 @@ Dear {candidate_name},
 
 Thank you for completing our assessment. We appreciate the time and effort you invested in the process.
 
-After careful evaluation of your assessment results, we have decided not to proceed with your application at this time.
+After careful evaluation of your assessment results, we have decided not to proceed with {application_text} at this time.
 
 {'Feedback: ' + rationale_text if rationale_text else ''}
 
@@ -1060,14 +1094,25 @@ def get_email_service() -> EmailService:
     return _email_service
 
 
-def send_rejection_email(candidate_email: str, candidate_name: str, reason: Optional[str] = None) -> bool:
+def send_rejection_email(
+    candidate_email: str,
+    candidate_name: str,
+    reason: Optional[str] = None,
+    job_title: Optional[str] = None,
+) -> bool:
     """Send rejection email - convenience function"""
-    return get_email_service().send_rejection_email(candidate_email, candidate_name, reason)
+    return get_email_service().send_rejection_email(
+        candidate_email, candidate_name, reason, job_title=job_title
+    )
 
 
-def send_assessment_cancellation(candidate_email: str, candidate_name: str) -> bool:
+def send_assessment_cancellation(
+    candidate_email: str, candidate_name: str, job_title: Optional[str] = None
+) -> bool:
     """Send assessment cancellation notice - convenience function"""
-    return get_email_service().send_assessment_cancellation(candidate_email, candidate_name)
+    return get_email_service().send_assessment_cancellation(
+        candidate_email, candidate_name, job_title=job_title
+    )
 
 
 def send_assessment_invitation(
@@ -1097,9 +1142,11 @@ def send_final_decision_email(
     decision: str,
     rationale: Optional[str] = None,
     next_steps: Optional[str] = None,
-    scores: Optional[Dict] = None
+    scores: Optional[Dict] = None,
+    job_title: Optional[str] = None,
 ) -> bool:
     """Send final decision email - convenience function"""
     return get_email_service().send_final_decision_email(
-        candidate_email, candidate_name, decision, rationale, next_steps, scores
+        candidate_email, candidate_name, decision, rationale, next_steps, scores,
+        job_title=job_title,
     )

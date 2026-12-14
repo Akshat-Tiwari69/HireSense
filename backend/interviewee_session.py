@@ -403,7 +403,7 @@ def _fetch_job_for_candidate(candidate_id, job_id=None):
             """SELECT jd.title, jd.required_skills
                FROM candidates c
                JOIN job_descriptions jd
-                 ON jd.id = COALESCE(%s, c.best_match_job_id)
+                 ON jd.id = COALESCE(%s, c.applied_job_id, c.best_match_job_id)
                WHERE c.id = %s""",
             (job_id, candidate_id),
         )

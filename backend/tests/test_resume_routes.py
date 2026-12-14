@@ -9,7 +9,11 @@ import pytest
 from flask import Flask
 
 import resume_routes
-from user_db import DuplicateEmailError
+from candidate_db import DuplicateApplicationError
+
+DUPLICATE_MESSAGE = (
+    "You have already applied for this role. You can still apply for other open roles."
+)
 
 
 def _write_docx(path, extra_entries=None):
@@ -162,10 +166,10 @@ def test_manual_email_duplicate_is_normalized_and_rejected_before_parsing(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
-    checked_emails = []
+    checked = []
 
-    def existing_candidate(email):
-        checked_emails.append(email)
+    def existing_application(email, job_id):
+        checked.append((email, job_id))
         return {
             "name": "Private Applicant",
             "status": "hired",
@@ -175,7 +179,7 @@ def test_manual_email_duplicate_is_normalized_and_rejected_before_parsing(
     def unexpected_call(*_args, **_kwargs):
         raise AssertionError("duplicates must be rejected before resume parsing or AI")
 
-    monkeypatch.setattr(resume_routes, "get_candidate_by_email", existing_candidate)
+    monkeypatch.setattr(resume_routes, "get_application_for_job", existing_application)
     monkeypatch.setattr(resume_routes, "parse_resume", unexpected_call)
     monkeypatch.setattr(resume_routes, "analyze_resume", unexpected_call)
     monkeypatch.setattr(resume_routes, "insert_candidate_application", unexpected_call)
@@ -192,10 +196,11 @@ def test_manual_email_duplicate_is_normalized_and_rejected_before_parsing(
 
     payload = response.get_json()
     assert response.status_code == 409
-    assert checked_emails == ["candidate@example.test"]
+    # The same person may apply for other roles; only this role is a duplicate.
+    assert checked == [("candidate@example.test", 7)]
     assert payload == {
         "status": "error",
-        "message": "An application already exists for this email address.",
+        "message": DUPLICATE_MESSAGE,
     }
     assert "Private Applicant" not in response.get_data(as_text=True)
     assert "candidate@example.test" not in response.get_data(as_text=True).lower()
@@ -218,7 +223,7 @@ def test_upload_rejects_oversized_manual_fields_before_database_or_parsing(
 
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", unexpected_call)
     monkeypatch.setattr(resume_routes, "parse_resume", unexpected_call)
-    monkeypatch.setattr(resume_routes, "get_candidate_by_email", unexpected_call)
+    monkeypatch.setattr(resume_routes, "get_application_for_job", unexpected_call)
 
     fields = {
         "name": "Candidate",
@@ -244,7 +249,7 @@ def test_unique_constraint_race_returns_the_same_generic_conflict(
     import resume_analyzer
 
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
-    monkeypatch.setattr(resume_routes, "get_candidate_by_email", lambda _email: None)
+    monkeypatch.setattr(resume_routes, "get_application_for_job", lambda _email, _job_id: None)
     monkeypatch.setattr(
         resume_routes,
         "parse_resume",
@@ -283,7 +288,7 @@ def test_unique_constraint_race_returns_the_same_generic_conflict(
     )
 
     def duplicate_insert(**_kwargs):
-        raise DuplicateEmailError("private database detail")
+        raise DuplicateApplicationError("private database detail")
 
     monkeypatch.setattr(
         resume_routes, "insert_candidate_application", duplicate_insert
@@ -302,7 +307,7 @@ def test_unique_constraint_race_returns_the_same_generic_conflict(
     assert response.status_code == 409
     assert response.get_json() == {
         "status": "error",
-        "message": "An application already exists for this email address.",
+        "message": DUPLICATE_MESSAGE,
     }
     assert list(tmp_path.iterdir()) == []
 
@@ -314,7 +319,7 @@ def test_successful_public_upload_returns_only_a_minimal_application_receipt(
     import resume_analyzer
 
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
-    monkeypatch.setattr(resume_routes, "get_candidate_by_email", lambda _email: None)
+    monkeypatch.setattr(resume_routes, "get_application_for_job", lambda _email, _job_id: None)
     monkeypatch.setattr(
         resume_routes,
         "parse_resume",

@@ -12,9 +12,10 @@ from app import app
 class ReadinessCursor:
     """Answers the readiness queries: SELECT 1, then the schema version."""
 
-    def __init__(self, *, history_table=True, version=1, schema_error=None):
+    def __init__(self, *, history_table=True, version=None, schema_error=None):
         self.history_table = history_table
-        self.version = version
+        # By default the database has exactly the migration this release needs.
+        self.version = schema_version.REQUIRED_SCHEMA_VERSION if version is None else version
         self.schema_error = schema_error
         self.queries = []
 
@@ -147,6 +148,9 @@ def test_readiness_reports_database_failure(monkeypatch):
 
 
 def test_database_installed_before_migrations_were_tracked_is_at_the_baseline(monkeypatch):
+    monkeypatch.setattr(
+        schema_version, "REQUIRED_SCHEMA_VERSION", schema_version.BASELINE_SCHEMA_VERSION
+    )
     cursor = ReadinessCursor(history_table=False)
 
     response, _connection = readiness_with(monkeypatch, cursor)
@@ -177,7 +181,10 @@ def test_release_needing_an_unapplied_migration_is_not_ready(monkeypatch, caplog
 
 
 def test_database_ahead_of_the_release_stays_ready_so_rollbacks_work(monkeypatch):
-    response, _connection = readiness_with(monkeypatch, ReadinessCursor(version=2))
+    response, _connection = readiness_with(
+        monkeypatch,
+        ReadinessCursor(version=schema_version.REQUIRED_SCHEMA_VERSION + 1),
+    )
 
     assert response.status_code == 200
     assert response.get_json()["schema"] == "ahead"

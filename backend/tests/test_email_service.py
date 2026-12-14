@@ -463,3 +463,76 @@ def test_cancellation_notice_escapes_the_candidate_name():
     assert "&lt;Asha&gt;" in sent["html_body"]
     assert "<Asha>" not in sent["html_body"]
     assert "no longer works" in sent["text_body"]
+
+
+def _captured(service, send):
+    sent = {}
+    with patch.object(
+        service, "_send_email", side_effect=lambda **kwargs: sent.update(kwargs) or True
+    ):
+        assert send() is True
+    return sent
+
+
+def test_candidate_emails_name_the_role_because_a_person_can_apply_for_several():
+    service = _smtp_service()
+    role = "Backend <Engineer>\r\nBcc: someone@example.test"
+
+    rejection = _captured(
+        service,
+        lambda: service.send_rejection_email("asha@example.test", "Asha", job_title=role),
+    )
+    cancellation = _captured(
+        service,
+        lambda: service.send_assessment_cancellation(
+            "asha@example.test", "Asha", job_title=role
+        ),
+    )
+    hired = _captured(
+        service,
+        lambda: service.send_final_decision_email(
+            "asha@example.test", "Asha", "Hire", job_title=role
+        ),
+    )
+    declined = _captured(
+        service,
+        lambda: service.send_final_decision_email(
+            "asha@example.test", "Asha", "No-Hire", job_title=role
+        ),
+    )
+
+    flat_role = "Backend <Engineer>  Bcc: someone@example.test"
+    assert rejection["subject"] == f"Your application for {flat_role} - HireSense"
+    assert cancellation["subject"] == f"Assessment for {flat_role} cancelled - HireSense"
+    assert hired["subject"] == f"Congratulations: {flat_role} - HireSense"
+    assert declined["subject"] == f"Assessment Results: {flat_role} - HireSense"
+    for sent in (rejection, cancellation, hired, declined):
+        assert "\r" not in sent["subject"] and "\n" not in sent["subject"]
+        assert "Backend &lt;Engineer&gt;" in sent["html_body"]
+        assert "Backend <Engineer>" not in sent["html_body"]
+        assert "Backend <Engineer>" in sent["text_body"]
+    assert f"your application for the {flat_role} role" in rejection["text_body"]
+    assert f"We are delighted to offer you the {flat_role} position!" in hired["text_body"]
+    assert f"your application for the {flat_role} role" in declined["text_body"]
+
+
+def test_candidate_emails_without_a_role_keep_their_general_wording():
+    service = _smtp_service()
+
+    rejection = _captured(
+        service, lambda: service.send_rejection_email("asha@example.test", "Asha")
+    )
+    cancellation = _captured(
+        service, lambda: service.send_assessment_cancellation("asha@example.test", "Asha")
+    )
+    hired = _captured(
+        service,
+        lambda: service.send_final_decision_email("asha@example.test", "Asha", "Hire"),
+    )
+
+    assert rejection["subject"] == "Application Status - HireSense"
+    assert "moving forward with your application at this time" in rejection["text_body"]
+    assert cancellation["subject"] == "Assessment cancelled - HireSense"
+    assert "Your scheduled HireSense assessment has been cancelled" in cancellation["text_body"]
+    assert hired["subject"] == "Congratulations - HireSense"
+    assert "We are delighted to offer you a position with us!" in hired["text_body"]

@@ -5,10 +5,12 @@ migrations in database/migrations, and the release's required schema version::
 
     python database/validate_schema.py
 
-Pass a disposable PostgreSQL database to execute the schema and the legacy
-reconciliation twice, exercise legacy-name backfills, and build the schema both
-ways a database can get it (a fresh install, and the baseline plus every
-migration, from an untracked or a tracked start) and compare the results::
+Pass a disposable PostgreSQL database to run the schema twice, check the
+one-application-per-job rules, adopt a legacy database (the baseline with the
+old names and values, reconciled and upgraded) and check its backfills, and
+build the schema both ways a database can get it (a fresh install, and the
+baseline plus every migration, from an untracked or a tracked start) and
+compare the results::
 
     python database/validate_schema.py --database-url postgresql://...
 
@@ -469,198 +471,290 @@ def _validate_database_contract(cursor, schema_name: str) -> None:
         )
 
 
-def validate_against_postgres(database_url: str) -> None:
-    """Execute both SQL artifacts twice inside an isolated schema."""
+_LEGACY_ALIASES = """
+ALTER TABLE job_descriptions
+    RENAME COLUMN work_mode TO location;
+ALTER TABLE job_descriptions
+    DROP CONSTRAINT job_descriptions_work_mode_check;
+ALTER TABLE job_descriptions ADD COLUMN created_by_id INTEGER;
+ALTER TABLE candidates ADD COLUMN job_id INTEGER;
+ALTER TABLE scheduled_assessments
+    ADD COLUMN assessment_id INTEGER,
+    ADD COLUMN access_token TEXT;
+ALTER TABLE scheduled_assessments
+    ALTER COLUMN access_token_hash DROP NOT NULL;
+ALTER TABLE scheduled_assessments
+    DROP CONSTRAINT scheduled_assessments_job_id_fkey;
+ALTER TABLE scheduled_assessments
+    DROP CONSTRAINT scheduled_assessments_proctor_id_fkey;
+ALTER TABLE scheduled_assessments
+    ADD CONSTRAINT legacy_scheduled_job_fkey
+    FOREIGN KEY (job_id) REFERENCES job_descriptions(id);
+ALTER TABLE scheduled_assessments
+    ADD CONSTRAINT legacy_scheduled_proctor_fkey
+    FOREIGN KEY (proctor_id) REFERENCES users(id);
+CREATE TABLE admin_audit_log (
+    id SERIAL PRIMARY KEY,
+    admin_id INTEGER NOT NULL REFERENCES users(id),
+    action_type TEXT NOT NULL,
+    entity_type TEXT,
+    entity_id INTEGER,
+    old_values TEXT,
+    new_values TEXT,
+    ip_address TEXT,
+    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO users (email, password_hash, role, name)
+VALUES ('schema-check@example.invalid', 'not-a-real-password', 'admin', 'Schema Check');
+INSERT INTO job_descriptions (title, location, created_by_id)
+VALUES ('Legacy job', 'wfh', 1);
+INSERT INTO candidates (
+    name, email, phone, resume_path, job_id
+) VALUES (
+    'Legacy candidate', 'candidate@example.invalid', '0', '/dev/null', 1
+);
+INSERT INTO scheduled_assessments (
+    candidate_id, interviewer_id, job_id, scheduled_time,
+    status, access_token
+) VALUES (
+    1, 1, 1, CURRENT_TIMESTAMP, 'scheduled', 'legacy-link-token'
+);
+INSERT INTO assessments (candidate_id, job_id)
+VALUES (1, 1);
+UPDATE scheduled_assessments
+SET assessment_id = (
+    SELECT id FROM assessments ORDER BY id LIMIT 1
+)
+WHERE access_token = 'legacy-link-token';
+INSERT INTO admin_audit_log (
+    admin_id, action_type, entity_type, entity_id
+) VALUES (1, 'legacy_create', 'job_posting', 1);
+"""
+
+_DUPLICATE_LEGACY_RESPONSES = """
+DROP INDEX idx_mcq_assessment_question_unique;
+INSERT INTO candidates (name, email, phone, resume_path)
+VALUES ('Legacy candidate', 'candidate@example.invalid', '0', '/dev/null');
+INSERT INTO assessments (candidate_id) VALUES (1);
+INSERT INTO mcq_responses (
+    assessment_id, question_id, selected_answer
+) VALUES
+    (1, 99, 'first historical answer'),
+    (1, 99, 'second historical answer');
+"""
+
+
+def _validate_applications_per_job(cursor, unique_violation) -> None:
+    """One application per person and job, and older releases' inserts keep their job."""
+
+    cursor.execute(
+        "INSERT INTO job_descriptions (title) VALUES ('First role'), ('Second role') "
+        "RETURNING id"
+    )
+    first, second = (row[0] for row in cursor.fetchall())
+    cursor.execute(
+        """
+        INSERT INTO candidates (
+            name, email, phone, resume_path, applied_job_id, best_match_job_id
+        ) VALUES
+            ('Applicant', 'Applicant@Example.invalid', '0', '/dev/null', %s, %s),
+            ('Applicant', 'applicant@example.invalid', '0', '/dev/null', %s, %s)
+        """,
+        (first, first, second, first),
+    )
+    try:
+        cursor.execute(
+            """
+            INSERT INTO candidates (name, email, phone, resume_path, applied_job_id)
+            VALUES ('Applicant', 'APPLICANT@example.invalid', '0', '/dev/null', %s)
+            """,
+            (first,),
+        )
+    except unique_violation:
+        pass
+    else:
+        raise ValidationError(
+            "a second application from the same email for the same job was accepted"
+        )
+    # Releases before migration 0002 name only the matched job.
+    cursor.execute(
+        """
+        INSERT INTO candidates (name, email, phone, resume_path, best_match_job_id)
+        VALUES ('Earlier release', 'earlier@example.invalid', '0', '/dev/null', %s)
+        RETURNING applied_job_id
+        """,
+        (second,),
+    )
+    if cursor.fetchone()[0] != second:
+        raise ValidationError(
+            "an insert that names only best_match_job_id did not record it as the "
+            "job applied to"
+        )
+    cursor.execute("DELETE FROM candidates; DELETE FROM job_descriptions")
+
+
+def validate_against_postgres(database_url: str, found: tuple) -> None:
+    """Run the schema and the legacy reconciliation on real PostgreSQL.
+
+    Fresh: schema_postgres.sql twice (idempotence), the contract, and the
+    one-application-per-job rules. Legacy: the baseline with the old column
+    names and values, reconciled, then adopted the way --upgrade adopts an
+    untracked database; every legacy value must survive. Duplicates: duplicate
+    legacy responses are reported, never deleted.
+    """
 
     try:
         import psycopg2
-        from psycopg2 import sql
+        from psycopg2 import errors, sql
     except ImportError as exc:  # pragma: no cover - depends on local tooling
         raise ValidationError(
             "psycopg2 is required for --database-url validation"
         ) from exc
 
-    schema_sql = CANONICAL_SCHEMA.read_text(encoding="utf-8")
-    migration_sql = RECONCILIATION_MIGRATION.read_text(encoding="utf-8")
-    schema_name = f"hiresense_schema_check_{secrets.token_hex(6)}"
+    schema_sql = migrations.read_sql(CANONICAL_SCHEMA)
+    reconciliation_sql = migrations.legacy_reconciliation_sql()
+    hardening_sql = migrations.read_sql(migrations.HARDENING)
+    baseline = found[0]
+    suffix = secrets.token_hex(6)
+    schemas = {
+        path: f"hiresense_schema_{path}_{suffix}"
+        for path in ("fresh", "legacy", "duplicates")
+    }
 
     connection = psycopg2.connect(database_url)
     connection.autocommit = True
     cursor = connection.cursor()
 
-    try:
-        cursor.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema_name)))
+    @contextmanager
+    def inside(path: str):
         cursor.execute(
             sql.SQL("SET search_path TO {}, pg_catalog").format(
-                sql.Identifier(schema_name)
+                sql.Identifier(schemas[path])
             )
         )
+        yield
+        cursor.execute("RESET search_path")
 
-        # Running the canonical schema twice proves fresh-install idempotence.
-        cursor.execute(schema_sql)
-        cursor.execute(schema_sql)
-        _validate_database_contract(cursor, schema_name)
+    try:
+        for name in schemas.values():
+            cursor.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
 
-        # Add known aliases and the action_type flavor of the old audit log.
-        cursor.execute(
-            """
-            ALTER TABLE job_descriptions
-                RENAME COLUMN work_mode TO location;
-            ALTER TABLE job_descriptions
-                DROP CONSTRAINT job_descriptions_work_mode_check;
-            ALTER TABLE job_descriptions ADD COLUMN created_by_id INTEGER;
-            ALTER TABLE candidates ADD COLUMN job_id INTEGER;
-            ALTER TABLE scheduled_assessments
-                ADD COLUMN assessment_id INTEGER,
-                ADD COLUMN access_token TEXT;
-            ALTER TABLE scheduled_assessments
-                ALTER COLUMN access_token_hash DROP NOT NULL;
-            ALTER TABLE scheduled_assessments
-                DROP CONSTRAINT scheduled_assessments_job_id_fkey;
-            ALTER TABLE scheduled_assessments
-                DROP CONSTRAINT scheduled_assessments_proctor_id_fkey;
-            ALTER TABLE scheduled_assessments
-                ADD CONSTRAINT legacy_scheduled_job_fkey
-                FOREIGN KEY (job_id) REFERENCES job_descriptions(id);
-            ALTER TABLE scheduled_assessments
-                ADD CONSTRAINT legacy_scheduled_proctor_fkey
-                FOREIGN KEY (proctor_id) REFERENCES users(id);
-            CREATE TABLE admin_audit_log (
-                id SERIAL PRIMARY KEY,
-                admin_id INTEGER NOT NULL REFERENCES users(id),
-                action_type TEXT NOT NULL,
-                entity_type TEXT,
-                entity_id INTEGER,
-                old_values TEXT,
-                new_values TEXT,
-                ip_address TEXT,
-                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            );
-            INSERT INTO users (email, password_hash, role, name)
-            VALUES ('schema-check@example.invalid', 'not-a-real-password', 'admin', 'Schema Check');
-            INSERT INTO job_descriptions (title, location, created_by_id)
-            VALUES ('Legacy job', 'wfh', 1);
-            INSERT INTO candidates (
-                name, email, phone, resume_path, job_id
-            ) VALUES (
-                'Legacy candidate', 'candidate@example.invalid', '0', '/dev/null', 1
-            );
-            INSERT INTO scheduled_assessments (
-                candidate_id, interviewer_id, job_id, scheduled_time,
-                status, access_token
-            ) VALUES (
-                1, 1, 1, CURRENT_TIMESTAMP, 'scheduled', 'legacy-link-token'
-            );
-            INSERT INTO assessments (candidate_id, job_id)
-            VALUES (1, 1);
-            UPDATE scheduled_assessments
-            SET assessment_id = (
-                SELECT id FROM assessments ORDER BY id LIMIT 1
-            )
-            WHERE access_token = 'legacy-link-token';
-            INSERT INTO admin_audit_log (
-                admin_id, action_type, entity_type, entity_id
-            ) VALUES (1, 'legacy_create', 'job_posting', 1);
-            """
-        )
+        with inside("fresh"):
+            # Running the canonical schema twice proves fresh-install idempotence.
+            cursor.execute(schema_sql)
+            cursor.execute(schema_sql)
+            _validate_database_contract(cursor, schemas["fresh"])
+            _validate_applications_per_job(cursor, errors.UniqueViolation)
 
-        # Running the migration twice proves upgrade idempotence.
-        cursor.execute(migration_sql)
-        cursor.execute(migration_sql)
-        _validate_database_contract(cursor, schema_name)
+        with inside("legacy"):
+            # The baseline with known aliases and the action_type flavor of the
+            # old audit log. Reconciling it twice (once here, once inside the
+            # upgrade) proves the reconciliation is idempotent.
+            cursor.execute(baseline.sql)
+            cursor.execute(_LEGACY_ALIASES)
+            cursor.execute(reconciliation_sql)
+            migrations.upgrade(
+                cursor,
+                found,
+                reconciliation_sql=reconciliation_sql,
+                hardening_sql=hardening_sql,
+            )
+            _validate_database_contract(cursor, schemas["legacy"])
 
-        if (
-            _query_scalar(
-                cursor,
-                "SELECT created_by FROM job_descriptions WHERE title = 'Legacy job'",
-            )
-            != 1
-        ):
-            raise ValidationError("created_by_id was not backfilled into created_by")
-        if (
-            _query_scalar(
-                cursor,
-                "SELECT work_mode FROM job_descriptions WHERE title = 'Legacy job'",
-            )
-            != "Remote"
-        ):
-            raise ValidationError("location was not preserved and normalized as work_mode")
-        if (
-            _query_scalar(
-                cursor,
-                "SELECT best_match_job_id FROM candidates WHERE email = 'candidate@example.invalid'",
-            )
-            != 1
-        ):
-            raise ValidationError("candidates.job_id was not backfilled")
-        if (
-            _query_scalar(
-                cursor,
-                """
-                SELECT COUNT(*)
-                FROM assessments AS assessment
-                JOIN scheduled_assessments AS schedule
-                  ON schedule.id = assessment.scheduled_assessment_id
-                WHERE schedule.access_token_hash = encode(
-                    sha256(convert_to('legacy-link-token', 'UTF8')), 'hex'
+            if (
+                _query_scalar(
+                    cursor,
+                    "SELECT created_by FROM job_descriptions WHERE title = 'Legacy job'",
                 )
-                """,
-            )
-            != 1
-        ):
-            raise ValidationError(
-                "scheduled_assessments.assessment_id was not backfilled"
-            )
-        if (
-            _query_scalar(
-                cursor,
-                """
-            SELECT COUNT(*)
-            FROM audit_log
-            WHERE details @> '{"legacy_source": "admin_audit_log", "legacy_id": 1}'::jsonb
-            """,
-            )
-            != 1
-        ):
-            raise ValidationError("legacy audit row was not copied exactly once")
+                != 1
+            ):
+                raise ValidationError("created_by_id was not backfilled into created_by")
+            if (
+                _query_scalar(
+                    cursor,
+                    "SELECT work_mode FROM job_descriptions WHERE title = 'Legacy job'",
+                )
+                != "Remote"
+            ):
+                raise ValidationError("location was not preserved and normalized as work_mode")
+            if (
+                _query_scalar(
+                    cursor,
+                    "SELECT best_match_job_id FROM candidates WHERE email = 'candidate@example.invalid'",
+                )
+                != 1
+            ):
+                raise ValidationError("candidates.job_id was not backfilled")
+            if (
+                _query_scalar(
+                    cursor,
+                    """
+                    SELECT COUNT(*)
+                    FROM assessments AS assessment
+                    JOIN scheduled_assessments AS schedule
+                      ON schedule.id = assessment.scheduled_assessment_id
+                    WHERE schedule.access_token_hash = encode(
+                        sha256(convert_to('legacy-link-token', 'UTF8')), 'hex'
+                    )
+                    """,
+                )
+                != 1
+            ):
+                raise ValidationError(
+                    "scheduled_assessments.assessment_id was not backfilled"
+                )
+            if (
+                _query_scalar(
+                    cursor,
+                    """
+                    SELECT COUNT(*)
+                    FROM audit_log
+                    WHERE details @> '{"legacy_source": "admin_audit_log", "legacy_id": 1}'::jsonb
+                    """,
+                )
+                != 1
+            ):
+                raise ValidationError("legacy audit row was not copied exactly once")
+            if (
+                _query_scalar(
+                    cursor,
+                    "SELECT applied_job_id FROM candidates "
+                    "WHERE email = 'candidate@example.invalid'",
+                )
+                != 1
+            ):
+                raise ValidationError(
+                    "a legacy candidate did not become an application for its job"
+                )
 
-        # Duplicate legacy responses must be reported, never deleted arbitrarily.
-        cursor.execute(
-            """
-            DROP INDEX idx_mcq_assessment_question_unique;
-            INSERT INTO assessments (candidate_id) VALUES (1);
-            INSERT INTO mcq_responses (
-                assessment_id, question_id, selected_answer
-            ) VALUES
-                (1, 99, 'first historical answer'),
-                (1, 99, 'second historical answer');
-            """
-        )
-        cursor.execute(migration_sql)
-        if (
-            _query_scalar(
-                cursor, "SELECT to_regclass('idx_mcq_assessment_question_unique')"
-            )
-            is not None
-        ):
-            raise ValidationError(
-                "migration created a unique response index over duplicate legacy rows"
-            )
-        if (
-            _query_scalar(
-                cursor,
-                "SELECT COUNT(*) FROM mcq_responses WHERE assessment_id = 1 AND question_id = 99",
-            )
-            != 2
-        ):
-            raise ValidationError("migration deleted duplicate legacy responses")
+        with inside("duplicates"):
+            # Duplicate legacy responses must be reported, never deleted arbitrarily.
+            cursor.execute(baseline.sql)
+            cursor.execute(_DUPLICATE_LEGACY_RESPONSES)
+            cursor.execute(reconciliation_sql)
+            if (
+                _query_scalar(
+                    cursor, "SELECT to_regclass('idx_mcq_assessment_question_unique')"
+                )
+                is not None
+            ):
+                raise ValidationError(
+                    "migration created a unique response index over duplicate legacy rows"
+                )
+            if (
+                _query_scalar(
+                    cursor,
+                    "SELECT COUNT(*) FROM mcq_responses WHERE assessment_id = 1 AND question_id = 99",
+                )
+                != 2
+            ):
+                raise ValidationError("migration deleted duplicate legacy responses")
     finally:
         cursor.execute("RESET search_path")
-        cursor.execute(
-            sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                sql.Identifier(schema_name)
+        for name in schemas.values():
+            cursor.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(name))
             )
-        )
         cursor.close()
         connection.close()
 
@@ -956,7 +1050,7 @@ def main() -> int:
         found = validate_migration_files()
         print(f"Migration files: OK (newest {found[-1].label})")
         if args.database_url:
-            validate_against_postgres(args.database_url)
+            validate_against_postgres(args.database_url, found)
             print("PostgreSQL idempotence and legacy upgrade: OK")
             validate_migration_paths(args.database_url, found)
             print("Fresh install and upgrades build the same schema: OK")

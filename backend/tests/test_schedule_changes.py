@@ -62,7 +62,11 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
 
     lock_sql, lock_params = cursor.executed[0]
     assert "sa.status = 'scheduled'" in lock_sql and "FOR UPDATE OF sa, c" in lock_sql
-    assert "LEFT JOIN job_descriptions j ON j.id = sa.job_id" in lock_sql
+    # A schedule without a job names the application's job in its emails.
+    assert (
+        "LEFT JOIN job_descriptions j ON j.id = COALESCE(sa.job_id, c.applied_job_id)"
+        in lock_sql
+    )
     assert lock_params == (assessment_db.START_WINDOW_MINUTES, 5, 7)
     update_sql, update_params = cursor.executed[1]
     assert update_sql.startswith("UPDATE scheduled_assessments SET scheduled_time = COALESCE")

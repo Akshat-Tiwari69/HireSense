@@ -97,8 +97,9 @@ JOBS = [
     },
 ]
 
-# stage: applied | screen_reject | upcoming | completed | hired | no_hire
-# accuracy: share of assessment answers the candidate gets right.
+# One entry per application. stage: applied | screen_reject | upcoming | completed
+# | hired | no_hire. accuracy: share of assessment answers the candidate gets right.
+# A person may apply for several roles (Rohan Mehta applies for two).
 CANDIDATES = [
     ("Ananya Iyer", 0, ["Python", "Flask", "PostgreSQL", "REST APIs", "Docker", "Redis"], 6,
      "B.Tech Computer Science, IIT Madras", "hired", 0.9, []),
@@ -130,6 +131,8 @@ CANDIDATES = [
      "Bachelor of Fine Arts, JJ School of Art", "applied", 0, []),
     ("Aditya Rao", 4, ["CRM", "Communication", "Lead Generation"], 1,
      "Bachelor of Commerce, Delhi University", "applied", 0, []),
+    ("Rohan Mehta", 2, ["Python", "SQL", "PostgreSQL", "Statistics"], 5,
+     "B.E. Information Technology, Pune University", "applied", 0, []),
 ]
 
 
@@ -174,7 +177,7 @@ def reset():
         cursor = conn.cursor()
         cursor.execute(
             "SELECT resume_path FROM candidates "
-            "UNION ALL SELECT screenshot_path FROM proctoring_violations"
+            "UNION SELECT screenshot_path FROM proctoring_violations"
         )
         stored_paths = [row[0] for row in cursor.fetchall()]
         for table in DEMO_TABLES:
@@ -288,7 +291,10 @@ def seed():
         hour=5, minute=0, second=0, microsecond=0)  # 10:30 IST
     for index, (name, job_index, skills, years, education, stage, accuracy, violations) in enumerate(CANDIDATES):
         email = f"{name.lower().replace(' ', '.')}@example.com"
-        existing = existing_row("SELECT id, status FROM candidates WHERE LOWER(email) = %s", (email,))
+        existing = existing_row(
+            "SELECT id, status FROM candidates WHERE LOWER(email) = %s AND applied_job_id = %s",
+            (email, job_ids[job_index]),
+        )
         if existing and (existing[1] != "applied" or stage == "applied"):
             print(f"  {'(done)':<13} {name}")
             continue  # an earlier run already took this candidate to its stage
@@ -326,7 +332,8 @@ def seed():
                                              else "Assessment results and integrity flags do not support an offer.")})
         print(f"  {stage:<13} {name}")
 
-    print(f"\nSeeded {len(JOBS)} roles and {len(CANDIDATES)} candidates.")
+    people = len({name for name, *_rest in CANDIDATES})
+    print(f"\nSeeded {len(JOBS)} roles and {len(CANDIDATES)} applications from {people} people.")
     print("Open /login on a DEMO_MODE=true deployment and pick a role.")
 
 

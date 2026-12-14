@@ -265,6 +265,9 @@ def test_assigned_prestart_rejection_cancels_before_sending_email(
 
     monkeypatch.setattr(interviewer_routes, "reject_scheduled_candidate", reject)
     monkeypatch.setattr(interviewer_routes, "send_rejection_email", email)
+    monkeypatch.setattr(
+        interviewer_routes, "get_application_job_title", lambda _candidate_id: "Data Analyst"
+    )
 
     response = interviewer_app.test_client().post(
         "/api/interviewer/candidates/3/reject",
@@ -276,6 +279,96 @@ def test_assigned_prestart_rejection_cancels_before_sending_email(
     assert calls[0] == ("reject", 3, 7)
     assert calls[1][0] == "email"
     assert calls[1][1]["reason"] == "Role requirements changed"
+    # A person may have several applications, so the email names this one's role.
+    assert calls[1][1]["job_title"] == "Data Analyst"
+
+
+def test_rejection_email_still_goes_out_when_the_role_cannot_be_read(
+    monkeypatch, interviewer_app
+):
+    sent = []
+    monkeypatch.setattr(
+        interviewer_routes,
+        "_candidate_access_scope",
+        lambda _candidate_id, _interviewer_id, _sector_id=None: "assigned",
+    )
+    monkeypatch.setattr(
+        interviewer_routes,
+        "reject_scheduled_candidate",
+        lambda *_args: {
+            "candidate_id": 3,
+            "candidate_name": "Candidate",
+            "candidate_email": "candidate@example.test",
+            "should_notify": True,
+        },
+    )
+
+    def unreadable(_candidate_id):
+        raise interviewer_routes.DatabaseError("database unavailable")
+
+    monkeypatch.setattr(interviewer_routes, "get_application_job_title", unreadable)
+    monkeypatch.setattr(
+        interviewer_routes, "send_rejection_email", lambda **kwargs: sent.append(kwargs) or True
+    )
+
+    response = interviewer_app.test_client().post(
+        "/api/interviewer/candidates/3/reject",
+        headers=_headers(interviewer_app),
+        json={},
+    )
+
+    assert response.status_code == 200
+    assert sent[0]["job_title"] is None
+
+
+def test_candidate_details_list_the_person_s_other_applications_in_scope(
+    monkeypatch, interviewer_app
+):
+    scopes = []
+    monkeypatch.setattr(
+        interviewer_routes,
+        "_candidate_access_scope",
+        lambda _candidate_id, _interviewer_id, _sector_id=None: "assigned",
+    )
+    monkeypatch.setattr(
+        interviewer_routes,
+        "get_candidate_by_id",
+        lambda candidate_id: {
+            "id": candidate_id,
+            "name": "Asha",
+            "email": "asha@example.test",
+            "resume_path": "private/resume.pdf",
+            "applied_job_id": 12,
+            "applied_job_title": "Backend Engineer",
+            "pros": None,
+            "cons": None,
+        },
+    )
+    monkeypatch.setattr(
+        interviewer_routes, "get_latest_completed_assessment_by_candidate_id", lambda _id: None
+    )
+
+    def attach(applications, sector_id=None):
+        scopes.append(sector_id)
+        for application in applications:
+            application["other_applications"] = [
+                {"id": 9, "job_id": 14, "job_title": "Frontend Engineer", "status": "rejected"}
+            ]
+        return applications
+
+    monkeypatch.setattr(interviewer_routes, "attach_other_applications", attach)
+
+    response = interviewer_app.test_client().get(
+        "/api/interviewer/candidates/3",
+        headers=_headers(interviewer_app, role="recruiter", sector_id=2),
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["applied_job_title"] == "Backend Engineer"
+    assert data["other_applications"][0]["job_title"] == "Frontend Engineer"
+    assert "resume_path" not in data
+    assert scopes == [2]
 
 
 def test_rejection_retry_does_not_resend_email(monkeypatch, interviewer_app):

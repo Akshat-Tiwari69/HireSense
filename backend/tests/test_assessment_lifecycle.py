@@ -297,8 +297,8 @@ def test_schedule_creation_persists_job_token_and_candidate_state(monkeypatch):
         monkeypatch,
         [
             {
-                "contains": "SELECT status, sector_id, best_match_job_id FROM candidates",
-                "fetchone": ("applied", 2, 42),
+                "contains": "SELECT status, sector_id, best_match_job_id, applied_job_id FROM candidates",
+                "fetchone": ("applied", 2, 42, 42),
             },
             {"contains": "FROM job_descriptions jd", "fetchone": (42,)},
             {
@@ -320,6 +320,11 @@ def test_schedule_creation_persists_job_token_and_candidate_state(monkeypatch):
     )
 
     assert scheduled_id == 7
+    # The application is assessed for its own job (42): job, sector twice,
+    # applied job twice, best match, candidate.
+    job_sql, job_params = connection.cursor_instance.executions[1]
+    assert job_params == (42, None, None, 42, 42, 42, 3)
+    assert "jd.id = %s OR ( %s IS NULL" in " ".join(job_sql.split())
     insert_params = connection.cursor_instance.executions[3][1]
     assert insert_params[0:4] == (3, 5, 42, "2026-07-14T10:00:00")
     assert insert_params[-1] == hashlib.sha256(b"secure-token").hexdigest()
@@ -390,8 +395,8 @@ def test_schedule_transaction_rejects_an_unavailable_or_unauthorized_job(monkeyp
         monkeypatch,
         [
             {
-                "contains": "SELECT status, sector_id, best_match_job_id FROM candidates",
-                "fetchone": ("applied", 2, 42),
+                "contains": "SELECT status, sector_id, best_match_job_id, applied_job_id FROM candidates",
+                "fetchone": ("applied", 2, 42, 42),
             },
             {
                 "contains": "FROM job_descriptions jd",
@@ -427,8 +432,8 @@ def test_schedule_rejects_candidate_with_active_or_terminal_state(
         monkeypatch,
         [
             {
-                "contains": "SELECT status, sector_id, best_match_job_id FROM candidates",
-                "fetchone": (candidate_status, 2, 42),
+                "contains": "SELECT status, sector_id, best_match_job_id, applied_job_id FROM candidates",
+                "fetchone": (candidate_status, 2, 42, 42),
             },
         ],
     )
@@ -449,8 +454,8 @@ def test_schedule_rejects_an_existing_active_schedule(monkeypatch):
         monkeypatch,
         [
             {
-                "contains": "SELECT status, sector_id, best_match_job_id FROM candidates",
-                "fetchone": ("applied", 2, 42),
+                "contains": "SELECT status, sector_id, best_match_job_id, applied_job_id FROM candidates",
+                "fetchone": ("applied", 2, 42, 42),
             },
             {
                 "contains": "FROM scheduled_assessments WHERE candidate_id = %s AND status IN",

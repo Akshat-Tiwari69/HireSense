@@ -81,3 +81,11 @@ export const formatLocalDateTime = (value, { withYear = false } = {}) => {
     timeZoneName: 'short',
   });
 };
+
+// The calendar day of an instant in the browser's time zone, such as
+// "14 Dec 2026".
+export const formatLocalDate = (value) => {
+  const date = validDate(value);
+  if (!date) return null;
+  return date.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+};

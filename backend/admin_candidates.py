@@ -4,6 +4,8 @@ Admin candidate management routes — view, update, delete, and reset candidates
 
 import logging
 from pathlib import Path
+
+import psycopg2
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from db_config import db_connection, get_connection, return_connection
@@ -64,10 +66,10 @@ def get_absence_of_details():
         cursor.execute("""
             SELECT c.id, c.name, c.email, c.phone, c.match_score,
                    c.status, c.created_at,
-                   c.best_match_job_id AS job_id,
+                   c.applied_job_id AS job_id,
                    jd.title AS job_title
             FROM candidates c
-            LEFT JOIN job_descriptions jd ON jd.id = c.best_match_job_id
+            LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
             WHERE c.status IN ('absence_of_details', 'Absence of Details')
             ORDER BY c.created_at DESC
         """)
@@ -111,10 +113,14 @@ def get_all_candidates():
     try:
         conn = get_connection()
         cursor = conn.cursor()
+        # One row per application; a person who applied for two jobs has two.
         cursor.execute("""
-            SELECT id, name, email, phone, match_score,
-                   shortlist_status, pros, cons, created_at, status
-            FROM candidates ORDER BY id DESC
+            SELECT c.id, c.name, c.email, c.phone, c.match_score,
+                   c.shortlist_status, c.pros, c.cons, c.created_at, c.status,
+                   c.applied_job_id, jd.title
+            FROM candidates c
+            LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
+            ORDER BY c.id DESC
         """)
         rows = cursor.fetchall()
 
@@ -128,7 +134,9 @@ def get_all_candidates():
             'pros': row[6],
             'cons': row[7],
             'created_at': row[8],
-            'status': row[9] or 'applied'
+            'status': row[9] or 'applied',
+            'applied_job_id': row[10],
+            'applied_job_title': row[11],
         } for row in rows]
 
         return jsonify({'status': 'success', 'data': candidates}), 200
@@ -225,6 +233,12 @@ def update_candidate(candidate_id):
         logger.info(f"[ADMIN ACTION] {admin_email} successfully updated candidate ID: {candidate_id}")
 
         return jsonify({'status': 'success', 'message': 'Candidate updated successfully'}), 200
+    except psycopg2.errors.UniqueViolation:
+        conn.rollback()
+        return jsonify({
+            'status': 'error',
+            'message': 'That email already has an application for this role',
+        }), 409
     except Exception:
         if conn:
             conn.rollback()
@@ -268,9 +282,16 @@ def delete_candidate(candidate_id):
                 admin_id, candidate_id,
             )
             cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate_id,))
+            # An application created from a confirmed match shares its resume file.
+            cursor.execute(
+                "SELECT EXISTS (SELECT 1 FROM candidates WHERE resume_path = %s)",
+                (resume_path,),
+            )
+            resume_still_used = bool(cursor.fetchone()[0])
             conn.commit()
 
-        _remove_resume_file(resume_path)
+        if not resume_still_used:
+            _remove_resume_file(resume_path)
         for evidence_path in evidence_paths:
             _remove_upload_file(evidence_path)
 

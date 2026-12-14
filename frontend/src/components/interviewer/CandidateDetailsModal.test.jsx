@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import CandidateDetailsModal from './CandidateDetailsModal';
@@ -102,5 +102,66 @@ describe('CandidateDetailsModal', () => {
     expect(screen.getByText('70%')).toBeInTheDocument();
     expect(screen.getByText('7 of 10 tests passed')).toBeInTheDocument();
     expect(screen.getByText(/accepted the assessment rules and monitoring on .+ \(rules version 2026-12-14\)/)).toBeInTheDocument();
+  });
+
+  it("names the role and lists the person's other applications", () => {
+    render(
+      <CandidateDetailsModal
+        open
+        onOpenChange={vi.fn()}
+        selectedCandidate={{
+          id: 7,
+          name: 'Ada Candidate',
+          email: 'ada@example.com',
+          status: 'Applied',
+          jobTitle: 'Backend Engineer',
+          otherApplications: [
+            { id: 9, jobTitle: 'Data Analyst', status: 'Hired', appliedAt: '2026-11-02T06:00:00Z' },
+            { id: 11, jobTitle: null, status: 'Rejected', appliedAt: null },
+          ],
+          pros: [],
+          cons: [],
+        }}
+        assessmentDetails={null}
+        decisionLoading={false}
+        onDownloadResume={vi.fn()}
+        onFinalDecision={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Applied for', { exact: false })).toHaveTextContent('Applied for Backend Engineer');
+    const others = screen.getByRole('region', { name: 'Other applications' });
+    const items = within(others).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('Data Analyst');
+    expect(items[0]).toHaveTextContent(/hired/i);
+    expect(items[0]).toHaveTextContent(/Applied .*2026/);
+    expect(items[1]).toHaveTextContent('Role not recorded');
+    expect(items[1]).toHaveTextContent(/rejected/i);
+  });
+
+  it('leaves out the other applications section for a single application', () => {
+    render(
+      <CandidateDetailsModal
+        open
+        onOpenChange={vi.fn()}
+        selectedCandidate={{
+          id: 7,
+          name: 'Ada Candidate',
+          email: 'ada@example.com',
+          status: 'Applied',
+          jobTitle: 'Backend Engineer',
+          otherApplications: [],
+          pros: [],
+          cons: [],
+        }}
+        assessmentDetails={null}
+        decisionLoading={false}
+        onDownloadResume={vi.fn()}
+        onFinalDecision={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('region', { name: 'Other applications' })).not.toBeInTheDocument();
   });
 });

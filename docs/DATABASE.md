@@ -54,7 +54,7 @@ values.
 | --- | --- | --- |
 | `sectors` | Organizational access scopes | `id`, `name`, `description`, `email_alias`, `created_at`, `updated_at` |
 | `users` | Staff authentication and RBAC | `id`, `email`, `password_hash`, `role`, `name`, `sector_id`, `created_at`, `updated_at` |
-| `candidates` | Applicant profile, resume analysis, and current match summary | `id`, `name`, `email`, `phone`, `resume_path`, `parsed_skills`, `years_experience`, `education`, `match_score`, `shortlist_status`, `pros`, `cons`, `status`, `created_at`, `updated_at`, `best_match_job_id`, `sector_id` |
+| `candidates` | One application: a person (by email) applying for one job, with resume analysis and match summary | `id`, `name`, `email`, `phone`, `resume_path`, `parsed_skills`, `years_experience`, `education`, `match_score`, `shortlist_status`, `pros`, `cons`, `status`, `created_at`, `updated_at`, `best_match_job_id`, `sector_id`, `applied_job_id` |
 | `job_descriptions` | Job postings and matching requirements | `id`, `title`, `description`, `required_skills`, `min_experience`, `department`, `work_mode`, `created_at`, `updated_at`, `sector_id`, `status`, `preferred_skills`, `salary_range`, `employment_type`, `experience_level`, `closes_at`, `created_by`, `max_experience`, `role_complexity_level` |
 | `scheduled_assessments` | Invitation, assignment, question cache, and scheduling lifecycle | `id`, `candidate_id`, `interviewer_id`, `scheduled_time`, `status`, `created_at`, `updated_at`, `access_token_hash`, `started_at`, `is_technical_role`, `questions_data`, `job_id`, `proctor_id` |
 | `assessments` | Candidate session, timer, scoring, and decision record | `id`, `candidate_id`, `job_id`, `technical_score`, `psychometric_score`, `overall_score`, `automated_recommendation`, `automated_rationale`, `recommended_next_step`, `final_decision`, `final_rationale`, `proctoring_violations`, `status`, `scheduled_assessment_id`, `started_at`, `completed_at`, `created_at`, `questions_data`, `time_elapsed_seconds` |
@@ -122,9 +122,12 @@ application-validated text.
 
 ## Uniqueness and deliberate snapshots
 
-User and candidate email addresses are unique case-insensitively through
-indexes on `LOWER(email)`. The schema also guarantees:
+Staff email addresses are unique case-insensitively through an index on
+`LOWER(email)`. The schema also guarantees:
 
+- one application per person and job: `candidates` is unique on
+  `(LOWER(email), applied_job_id)`, so a person can apply for several roles
+  but only once for each;
 - unique sector names and sector email aliases;
 - one schedule per `access_token_hash`;
 - at most one active (`scheduled` or `in_progress`) schedule per candidate;
@@ -135,8 +138,15 @@ indexes on `LOWER(email)`. The schema also guarantees:
 Several repeated values are intentional lifecycle snapshots, not competing
 foreign keys:
 
-- `candidates.best_match_job_id` and `candidates.match_score` summarize the
-  selected `candidate_job_matches` row;
+- `candidates.applied_job_id` is the job an application is for. It is set
+  when the application is stored and never changes. `match_score`,
+  `shortlist_status`, `pros` and `cons` describe the resume against that job;
+- `candidates.best_match_job_id` is only the matcher's current suggestion.
+  Re-matching moves it, never the application. Confirming a suggestion for
+  another job stores a separate application for that job (or finds the one the
+  person already has);
+- a person's applications share an email; the dashboards list the others with
+  each application;
 - schedule questions are generated before the invitation, then copied to
   `assessments.questions_data` so the live session has a stable snapshot;
 - schedule and assessment job/candidate/start fields preserve their respective

@@ -12,7 +12,7 @@ TABLE_COLUMNS = {
         "id", "name", "email", "phone", "resume_path", "parsed_skills",
         "years_experience", "education", "match_score", "shortlist_status",
         "pros", "cons", "status", "created_at", "updated_at",
-        "best_match_job_id", "sector_id",
+        "best_match_job_id", "sector_id", "applied_job_id",
     },
     "job_descriptions": {
         "id", "title", "description", "required_skills", "min_experience",
@@ -132,7 +132,7 @@ TIMESTAMP_COLUMNS = {
 REQUIRED_UNIQUE_INDEXES = {
     "idx_assessments_scheduled_unique",
     "idx_candidate_job_matches_candidate_job_unique",
-    "idx_candidates_email_lower_unique",
+    "idx_candidates_email_job_unique",
     "idx_coding_assessment_problem_unique",
     "idx_mcq_assessment_question_unique",
     "idx_psychometric_assessment_question_unique",
@@ -152,6 +152,7 @@ REQUIRED_INDEXES = REQUIRED_UNIQUE_INDEXES | {
     "idx_candidate_job_matches_job",
     "idx_candidate_job_matches_reviewed_by",
     "idx_candidate_job_matches_score",
+    "idx_candidates_applied_job",
     "idx_candidates_best_job",
     "idx_candidates_sector",
     "idx_candidates_shortlist_status",
@@ -177,6 +178,8 @@ REQUIRED_INDEXES = REQUIRED_UNIQUE_INDEXES | {
 FORBIDDEN_INDEXES = {
     "idx_candidate_job_matches_candidate",
     "idx_candidates_email",
+    # One row per email was the rule before applications per job (migration 0002).
+    "idx_candidates_email_lower_unique",
     "idx_coding_assessment",
     "idx_mcq_assessment",
     "idx_psychometric_assessment",
@@ -223,6 +226,7 @@ REQUIRED_FOREIGN_KEYS = {
     ("candidate_job_matches", "candidate_id", "candidates", "c"),
     ("candidate_job_matches", "job_id", "job_descriptions", "c"),
     ("candidate_job_matches", "reviewed_by", "users", "n"),
+    ("candidates", "applied_job_id", "job_descriptions", "n"),
     ("candidates", "best_match_job_id", "job_descriptions", "n"),
     ("candidates", "sector_id", "sectors", "n"),
     ("coding_submissions", "assessment_id", "assessments", "c"),

@@ -28,8 +28,9 @@ def _fetch_database_stats():
         cursor.execute("SELECT COUNT(*) FROM users")
         total_users = cursor.fetchone()[0]
 
-        cursor.execute("SELECT COUNT(*) FROM candidates")
-        total_candidates = cursor.fetchone()[0]
+        # Each candidates row is an application; one person may have several.
+        cursor.execute("SELECT COUNT(*), COUNT(DISTINCT LOWER(email)) FROM candidates")
+        total_candidates, total_people = cursor.fetchone()
 
         cursor.execute("SELECT COUNT(*) FROM assessments")
         total_assessments = cursor.fetchone()[0]
@@ -40,6 +41,7 @@ def _fetch_database_stats():
         'assessments_by_status': assessments_by_status,
         'total_users': total_users,
         'total_candidates': total_candidates,
+        'total_people': total_people,
         'total_assessments': total_assessments
     }
 
@@ -66,6 +68,7 @@ def get_analytics():
             cursor.execute("""
                 SELECT
                     (SELECT COUNT(*) FROM candidates) as total_candidates,
+                    (SELECT COUNT(DISTINCT LOWER(email)) FROM candidates) as total_people,
                     (SELECT COUNT(*) FROM candidates WHERE status = 'applied') as applied_candidates,
                     (SELECT COUNT(*) FROM candidates WHERE status = 'absence_of_details') as absence_of_details_candidates,
                     (SELECT COUNT(*) FROM candidates WHERE status = 'pending') as pending_candidates,
@@ -91,6 +94,7 @@ def get_analytics():
         analytics = {
             'candidates': {
                 'total': stats['total_candidates'] or 0,
+                'people': stats['total_people'] or 0,
                 'applied': stats['applied_candidates'] or 0,
                 'absence_of_details': stats['absence_of_details_candidates'] or 0,
                 'pending': stats['pending_candidates'] or 0,

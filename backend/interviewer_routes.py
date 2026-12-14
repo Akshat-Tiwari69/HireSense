@@ -17,6 +17,8 @@ import logging
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from db_config import db_connection, get_connection, return_connection
 from candidate_db import (
+    attach_other_applications,
+    get_application_job_title,
     get_candidate_by_id,
     get_interviewer_candidates,
 )
@@ -40,6 +42,7 @@ from email_service import (
     send_final_decision_email
 )
 from storage_config import get_upload_root, is_within_upload_root
+from user_db import DatabaseError
 
 # Setup logger
 logger = logging.getLogger(__name__)
@@ -87,7 +90,12 @@ def _normalise_skill_values(raw_skills):
 
 
 def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id):
-    """Return only an open job related to this candidate and reviewer scope."""
+    """The job to assess this application for, within the reviewer's scope.
+
+    That is the application's own job while the job is active, also after it
+    stops taking applications. An application from before applications had a
+    job may use its best match or another open matched job.
+    """
     conn = None
     try:
         conn = get_connection()
@@ -97,19 +105,24 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
             SELECT jd.id, jd.title, jd.required_skills
             FROM candidates c
             JOIN job_descriptions jd
-              ON jd.id = COALESCE(%s, c.best_match_job_id)
+              ON jd.id = COALESCE(%s, c.applied_job_id, c.best_match_job_id)
             WHERE c.id = %s
               AND jd.status = 'active'
-              AND (jd.closes_at IS NULL OR jd.closes_at > CURRENT_TIMESTAMP)
               AND (%s IS NULL OR jd.sector_id = %s)
               AND (
-                    %s IS NULL
-                    OR jd.id = c.best_match_job_id
-                    OR EXISTS (
-                        SELECT 1
-                        FROM candidate_job_matches cjm
-                        WHERE cjm.candidate_id = c.id
-                          AND cjm.job_id = jd.id
+                    jd.id = c.applied_job_id
+                    OR (
+                        c.applied_job_id IS NULL
+                        AND (jd.closes_at IS NULL OR jd.closes_at > CURRENT_TIMESTAMP)
+                        AND (
+                            jd.id = c.best_match_job_id
+                            OR EXISTS (
+                                SELECT 1
+                                FROM candidate_job_matches cjm
+                                WHERE cjm.candidate_id = c.id
+                                  AND cjm.job_id = jd.id
+                            )
+                        )
                     )
                   )
             """,
@@ -118,7 +131,6 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
                 candidate_id,
                 reviewer_sector_id,
                 reviewer_sector_id,
-                requested_job_id,
             ),
         )
         row = cursor.fetchone()
@@ -133,6 +145,15 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
         if conn:
             with suppress(Exception):
                 return_connection(conn)
+
+
+def _application_job_title(candidate_id):
+    """The role to name in a candidate email; a person may have several applications."""
+    try:
+        return get_application_job_title(candidate_id)
+    except DatabaseError:
+        logger.warning("Could not read the job of application %s", candidate_id)
+        return None
 
 
 def _reviewer_sector_id(claims):
@@ -401,6 +422,9 @@ def get_candidate_details(candidate_id):
         assessment = get_latest_completed_assessment_by_candidate_id(candidate_id)
         if assessment:
             candidate['assessment'] = assessment
+
+        # The same person's applications for other jobs, within the reviewer's scope.
+        attach_other_applications([candidate], _reviewer_sector_id(get_jwt()))
         
         return jsonify({
             'status': 'success',
@@ -498,6 +522,7 @@ def reject_candidate(candidate_id):
                 candidate_email=result['candidate_email'],
                 candidate_name=result['candidate_name'],
                 reason=reason.strip() or None,
+                job_title=_application_job_title(candidate_id),
             )
         return jsonify({
             'status': 'success',
@@ -885,6 +910,7 @@ def cancel_assessment(candidate_id):
             email_sent = send_assessment_cancellation(
                 candidate_email=schedule['candidate_email'],
                 candidate_name=schedule['candidate_name'],
+                job_title=schedule.get('job_title'),
             )
         except Exception as exc:
             logger.error(
@@ -1021,7 +1047,8 @@ def make_final_decision(assessment_id):
                 decision=normalized_decision,
                 rationale=result['final_rationale'],
                 next_steps=next_steps.strip() if next_steps else None,
-                scores=scores
+                scores=scores,
+                job_title=_application_job_title(result['candidate_id']),
             )
         
         return jsonify({

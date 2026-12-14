@@ -425,6 +425,10 @@ def test_matching_is_sector_scoped_and_refreshes_stale_automatic_rows(monkeypatc
     assert "parsed_skills_json" not in first.cursor_instance.executions[0][0]
     assert first.cursor_instance.executions[1][1] == [2]
     assert "DELETE FROM candidate_job_matches" in second.cursor_instance.executions[2][0]
+    # Matches are suggestions: only the pointer to the best one changes.
+    update_sql, update_params = second.cursor_instance.executions[5]
+    assert "match_score" not in update_sql
+    assert update_params == (10, 7)
     assert second.commits == 1
 
 
@@ -447,24 +451,29 @@ def test_candidate_match_read_rejects_cross_sector_access(monkeypatch):
     assert response.status_code == 403
 
 
-def test_reviewer_confirmation_persists_review_fields_and_best_job(monkeypatch):
+def _match_row(**overrides):
+    row = {
+        "match_score": 91,
+        "status": "auto_matched",
+        "sector_id": 2,
+        "best_match_job_id": None,
+        "job_status": "active",
+        "closes_at": None,
+        "job_sector_id": 2,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_confirming_a_suggestion_adds_the_person_to_that_job_as_a_new_application(
+    monkeypatch,
+):
     (connection,) = install_connections(
         monkeypatch,
         [
-            {
-                "contains": "FROM candidate_job_matches m",
-                "fetchone": {
-                    "match_score": 91,
-                    "status": "auto_matched",
-                    "sector_id": 2,
-                    "best_match_job_id": None,
-                    "job_status": "active",
-                    "closes_at": None,
-                    "job_sector_id": 2,
-                },
-            },
+            {"contains": "FROM candidate_job_matches m", "fetchone": _match_row()},
             {"contains": "UPDATE candidate_job_matches"},
-            {"contains": "UPDATE candidates"},
+            {"contains": "INSERT INTO candidates", "fetchone": {"id": 42}},
             {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
@@ -477,30 +486,33 @@ def test_reviewer_confirmation_persists_review_fields_and_best_job(monkeypatch):
     )
 
     assert response.status_code == 200
+    body = response.get_json()
+    assert body["message"] == "Match confirmed and added to this role's pipeline"
+    assert body["data"]["application_id"] == 42
+    assert body["data"]["application_created"] is True
     review_params = connection.cursor_instance.executions[1][1]
     assert review_params == ("confirmed", 5, 7, 10)
-    assert connection.cursor_instance.executions[2][1] == (10, 91, 2, 7)
+    insert_sql, insert_params = connection.cursor_instance.executions[2]
+    # A copy of the person for job 10, in that job's sector; application 7 keeps its job.
+    assert "ON CONFLICT DO NOTHING" in insert_sql
+    assert "'applied'" in insert_sql
+    assert insert_params == (91, "High Match", 10, 10, 2, 7)
+    assert not any(
+        "UPDATE candidates" in sql for sql, _params in connection.cursor_instance.executions
+    )
     assert connection.commits == 1
 
 
-def test_reviewer_can_claim_legacy_unscoped_candidate_through_scoped_match(monkeypatch):
+def test_confirming_a_job_the_person_already_applied_for_keeps_that_application(
+    monkeypatch,
+):
     (connection,) = install_connections(
         monkeypatch,
         [
-            {
-                "contains": "FROM candidate_job_matches m",
-                "fetchone": {
-                    "match_score": 91,
-                    "status": "auto_matched",
-                    "sector_id": None,
-                    "best_match_job_id": None,
-                    "job_status": "active",
-                    "closes_at": None,
-                    "job_sector_id": 2,
-                },
-            },
+            {"contains": "FROM candidate_job_matches m", "fetchone": _match_row()},
             {"contains": "UPDATE candidate_job_matches"},
-            {"contains": "UPDATE candidates"},
+            {"contains": "INSERT INTO candidates", "fetchone": None},
+            {"contains": "JOIN candidates existing", "fetchone": {"id": 31}},
             {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
@@ -513,32 +525,54 @@ def test_reviewer_can_claim_legacy_unscoped_candidate_through_scoped_match(monke
     )
 
     assert response.status_code == 200
-    update_sql, update_params = connection.cursor_instance.executions[2]
-    assert "sector_id = %s" in update_sql
-    assert update_params == (10, 91, 2, 7)
+    body = response.get_json()
+    assert body["data"]["application_id"] == 31
+    assert body["data"]["application_created"] is False
+    assert body["message"] == "Match confirmed; this person already applied for this role"
+    assert connection.cursor_instance.executions[3][1] == (10, 7)
+    assert connection.commits == 1
 
 
-def test_rejecting_chosen_match_copies_replacement_job_sector(monkeypatch):
+def test_confirming_for_a_legacy_unscoped_candidate_creates_a_scoped_application(
+    monkeypatch,
+):
     (connection,) = install_connections(
         monkeypatch,
         [
             {
                 "contains": "FROM candidate_job_matches m",
-                "fetchone": {
-                    "match_score": 91,
-                    "status": "confirmed",
-                    "sector_id": 2,
-                    "best_match_job_id": 10,
-                    "job_status": "active",
-                    "closes_at": None,
-                    "job_sector_id": 2,
-                },
+                "fetchone": _match_row(sector_id=None),
             },
             {"contains": "UPDATE candidate_job_matches"},
+            {"contains": "INSERT INTO candidates", "fetchone": {"id": 42}},
+            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
+            {"contains": "INSERT INTO audit_log"},
+        ],
+    )
+
+    response = app.test_client().patch(
+        "/api/jobs/matches/7/10",
+        headers=auth_headers("recruiter", sector_id=2),
+        json={"status": "confirmed"},
+    )
+
+    assert response.status_code == 200
+    _insert_sql, insert_params = connection.cursor_instance.executions[2]
+    assert insert_params == (91, "High Match", 10, 10, 2, 7)
+
+
+def test_rejecting_the_top_suggestion_moves_it_on_without_touching_the_application(
+    monkeypatch,
+):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
             {
-                "contains": "SELECT m.job_id, m.match_score, j.sector_id",
-                "fetchone": {"job_id": 11, "match_score": 84, "sector_id": 2},
+                "contains": "FROM candidate_job_matches m",
+                "fetchone": _match_row(status="confirmed", best_match_job_id=10),
             },
+            {"contains": "UPDATE candidate_job_matches"},
+            {"contains": "SELECT m.job_id FROM candidate_job_matches m", "fetchone": {"job_id": 11}},
             {"contains": "UPDATE candidates"},
             {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
@@ -552,12 +586,18 @@ def test_rejecting_chosen_match_copies_replacement_job_sector(monkeypatch):
     )
 
     assert response.status_code == 200
+    assert response.get_json()["message"] == "Match rejected"
     replacement_sql, replacement_params = connection.cursor_instance.executions[2]
     assert "AND j.sector_id = %s" in replacement_sql
     assert replacement_params == (7, 2)
     update_sql, update_params = connection.cursor_instance.executions[3]
-    assert "sector_id = COALESCE(%s, sector_id)" in update_sql
-    assert update_params == (11, 84, 2, 7)
+    assert "SET best_match_job_id = %s, updated_at = CURRENT_TIMESTAMP" in " ".join(
+        update_sql.split()
+    )
+    # The application's own score and sector stay as they were.
+    assert "match_score" not in update_sql
+    assert "sector_id" not in update_sql
+    assert update_params == (11, 7)
 
 
 def test_audit_log_limit_is_bounded_before_database_access():

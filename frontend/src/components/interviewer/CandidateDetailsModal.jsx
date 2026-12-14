@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Briefcase,
   Check,
   Download,
   FileText,
@@ -20,6 +21,7 @@ import {
 } from '../ui/dialog';
 import StatusBadge from '../workspace/StatusBadge';
 import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
+import { formatLocalDate } from '../../lib/datetime';
 
 const clampScore = (value) => Math.min(100, Math.max(0, Number(value) || 0));
 
@@ -67,6 +69,37 @@ const InsightList = ({ items, emptyLabel, tone }) => {
   );
 };
 
+// The person's other applications, each reviewed and assessed on its own.
+const OtherApplications = ({ applications }) => (
+  <section aria-labelledby="other-applications-heading">
+    <div className="mb-4 flex items-center gap-2">
+      <Briefcase className="h-4 w-4 text-slate-500" aria-hidden="true" />
+      <h3 id="other-applications-heading" className="text-sm font-semibold text-slate-950">
+        Other applications
+      </h3>
+    </div>
+    <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+      {applications.map((application) => {
+        const appliedOn = formatLocalDate(application.appliedAt);
+        return (
+          <li key={application.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium text-slate-950">
+                {application.jobTitle || 'Role not recorded'}
+              </p>
+              {appliedOn ? <p className="mt-0.5 text-xs text-slate-500">Applied {appliedOn}</p> : null}
+            </div>
+            <StatusBadge status={application.status} />
+          </li>
+        );
+      })}
+    </ul>
+    <p className="mt-2 text-xs leading-5 text-slate-500">
+      Each application has its own match, assessment and decision.
+    </p>
+  </section>
+);
+
 const CandidateDetailsModal = ({
   open,
   onOpenChange,
@@ -95,6 +128,9 @@ const CandidateDetailsModal = ({
     .join('')
     .toUpperCase() || 'HC';
   const matchScore = clampScore(selectedCandidate?.aiMatchScore);
+  const otherApplications = Array.isArray(selectedCandidate?.otherApplications)
+    ? selectedCandidate.otherApplications
+    : [];
   const sectionScores = describeSectionScores(assessmentDetails || {});
   const canMakeDecision = selectedCandidate?.status === 'Completed'
     && assessmentDetails
@@ -123,6 +159,11 @@ const CandidateDetailsModal = ({
                 <DialogDescription className="mt-1 truncate">
                   {selectedCandidate?.email || 'No email available'}
                 </DialogDescription>
+                {selectedCandidate?.jobTitle ? (
+                  <p className="mt-1 truncate text-sm text-slate-600">
+                    Applied for <span className="font-medium text-slate-950">{selectedCandidate.jobTitle}</span>
+                  </p>
+                ) : null}
               </div>
             </div>
             <Button
@@ -184,6 +225,10 @@ const CandidateDetailsModal = ({
                 </div>
               </div>
             </section>
+
+            {otherApplications.length > 0 ? (
+              <OtherApplications applications={otherApplications} />
+            ) : null}
 
             <section aria-labelledby="assessment-evidence-heading">
               <div className="mb-4 flex items-center gap-2">

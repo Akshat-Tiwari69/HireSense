@@ -15,9 +15,13 @@ from flask import Blueprint, request, jsonify, current_app
 from werkzeug.utils import secure_filename
 from resume_parser import job_skill_list, parse_resume, read_resume_text
 from resume_analyzer import analyze_resume
-from candidate_db import get_candidate_by_email, insert_candidate_application
+from candidate_db import (
+    DuplicateApplicationError,
+    get_application_for_job,
+    insert_candidate_application,
+)
 from db_config import db_connection
-from user_db import DatabaseError, DuplicateEmailError
+from user_db import DatabaseError
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +37,9 @@ MAX_NAME_LENGTH = 200
 MAX_EMAIL_LENGTH = 254
 MAX_PHONE_LENGTH = 32
 EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$'
-DUPLICATE_APPLICATION_MESSAGE = "An application already exists for this email address."
+DUPLICATE_APPLICATION_MESSAGE = (
+    "You have already applied for this role. You can still apply for other open roles."
+)
 
 
 class UploadValidationError(ValueError):
@@ -254,9 +260,10 @@ def upload_resume():
         _delete_file(filepath)
         return jsonify({"status": "error", "message": str(exc)}), 400
 
+    job_id = selected_job_info['id']
     if manual_email:
         try:
-            existing_candidate = get_candidate_by_email(manual_email)
+            existing_application = get_application_for_job(manual_email, job_id)
         except DatabaseError as exc:
             logger.error("[UPLOAD] Candidate lookup failed (%s)", type(exc).__name__)
             _delete_file(filepath)
@@ -264,11 +271,11 @@ def upload_resume():
                 "status": "error",
                 "message": "Application service is temporarily unavailable.",
             }), 503
-        if existing_candidate:
+        if existing_application:
             _delete_file(filepath)
             return _duplicate_application_response()
 
-    logger.info(f"[MATCH] Scoring against: {selected_job_info['title']} (ID: {selected_job_id})")
+    logger.info(f"[MATCH] Scoring against: {selected_job_info['title']} (ID: {job_id})")
 
     try:
         parsed_data = parse_resume(filepath, job_description)
@@ -344,7 +351,7 @@ def upload_resume():
 
     if not manual_email:
         try:
-            existing_candidate = get_candidate_by_email(email)
+            existing_application = get_application_for_job(email, job_id)
         except DatabaseError as exc:
             logger.error("[UPLOAD] Candidate lookup failed (%s)", type(exc).__name__)
             _delete_file(filepath)
@@ -352,7 +359,7 @@ def upload_resume():
                 "status": "error",
                 "message": "Application service is temporarily unavailable.",
             }), 503
-        if existing_candidate:
+        if existing_application:
             _delete_file(filepath)
             return _duplicate_application_response()
 
@@ -363,10 +370,10 @@ def upload_resume():
         ai_reasoning = ai_analysis.get('overall_assessment', '') if ai_analysis else ''
         candidate_id = insert_candidate_application(
             name=name, email=email, phone=phone, resume_path=filepath,
-            parsed_data=parsed_data, job_id=int(selected_job_id), ai_reasoning=ai_reasoning,
+            parsed_data=parsed_data, job_id=job_id, ai_reasoning=ai_reasoning,
             pros=pros_text, cons=cons_text, status="applied"
         )
-    except DuplicateEmailError:
+    except DuplicateApplicationError:
         _delete_file(filepath)
         return _duplicate_application_response()
     except Exception as e:

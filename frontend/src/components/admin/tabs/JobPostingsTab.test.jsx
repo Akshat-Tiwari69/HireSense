@@ -55,4 +55,38 @@ describe('JobPostingsTab candidate review', () => {
 
     expect(props.handleReviewCandidateMatch).toHaveBeenCalledWith(7, 10, 'rejected');
   });
+
+  it("says whether each person applied for this role or another one", () => {
+    renderTab({
+      jobCandidates: [
+        {
+          id: 1, candidate_id: 7, name: 'Own Applicant', email: 'own@example.test',
+          match_score: 90, skill_match_score: 90, experience_match_score: 90,
+          status: 'auto_matched', applied_job_id: 10, applied_job_title: 'Backend Engineer',
+          job_application_id: 7,
+        },
+        {
+          id: 2, candidate_id: 8, name: 'Other Applicant', email: 'other@example.test',
+          match_score: 80, skill_match_score: 80, experience_match_score: 80,
+          status: 'auto_matched', applied_job_id: 12, applied_job_title: 'Data Analyst',
+          job_application_id: null,
+        },
+        {
+          id: 3, candidate_id: 9, name: 'Added Applicant', email: 'added@example.test',
+          match_score: 70, skill_match_score: 70, experience_match_score: 70,
+          status: 'confirmed', applied_job_id: 12, applied_job_title: 'Data Analyst',
+          job_application_id: 31,
+        },
+      ],
+    });
+
+    const rows = screen.getAllByRole('row');
+    const rowFor = (name) => rows.find((row) => row.textContent.includes(name));
+    expect(rowFor('Own Applicant')).toHaveTextContent('Applied for this role');
+    expect(rowFor('Own Applicant')).not.toHaveTextContent("In this role's pipeline");
+    expect(rowFor('Other Applicant')).toHaveTextContent('Applied for Data Analyst');
+    expect(rowFor('Other Applicant')).not.toHaveTextContent("In this role's pipeline");
+    expect(rowFor('Added Applicant')).toHaveTextContent('Applied for Data Analyst');
+    expect(rowFor('Added Applicant')).toHaveTextContent("In this role's pipeline");
+  });
 });

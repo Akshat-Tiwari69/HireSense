@@ -24,6 +24,18 @@ const scoreClassName = (score) => {
   return 'text-red-700';
 };
 
+// How a matched person relates to the role whose matches are listed.
+const describeApplication = (candidate, jobId) => {
+  const appliedJobId = candidate.applied_job_id;
+  if (appliedJobId !== null && appliedJobId !== undefined && Number(appliedJobId) === Number(jobId)) {
+    return { applied: 'Applied for this role', inPipeline: false };
+  }
+  let applied = 'Role not recorded';
+  if (candidate.applied_job_title) applied = `Applied for ${candidate.applied_job_title}`;
+  else if (appliedJobId !== null && appliedJobId !== undefined) applied = 'Applied for another role';
+  return { applied, inPipeline: Boolean(candidate.job_application_id) };
+};
+
 const JobPostingsTab = ({
   jobPostings,
   sectors,
@@ -260,7 +272,10 @@ const JobPostingsTab = ({
             <section className="mt-6 rounded-xl border border-blue-200 bg-blue-50/40 p-4 sm:p-5" aria-live="polite">
               <div className="mb-4">
                 <h3 className="font-semibold text-foreground">Matched candidates</h3>
-                <p className="mt-1 text-sm text-muted-foreground">Results for role ID {selectedJobForCandidates}</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Results for role ID {selectedJobForCandidates}. Confirming someone who applied for another role
+                  adds a separate application for this role.
+                </p>
               </div>
               {jobCandidates.length === 0 ? (
                 <p className="rounded-lg border border-dashed bg-card px-4 py-8 text-center text-sm text-muted-foreground">
@@ -280,55 +295,62 @@ const JobPostingsTab = ({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {jobCandidates.map((candidate) => (
-                      <TableRow key={candidate.id}>
-                        <TableCell>
-                          <p className="font-medium text-foreground">{candidate.name}</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">{candidate.email}</p>
-                        </TableCell>
-                        <TableCell className={`font-semibold tabular-nums ${scoreClassName(candidate.match_score)}`}>
-                          {candidate.match_score}%
-                        </TableCell>
-                        <TableCell className="tabular-nums text-foreground">{candidate.skill_match_score}%</TableCell>
-                        <TableCell className="tabular-nums text-foreground">{candidate.experience_match_score}%</TableCell>
-                        <TableCell className="max-w-[280px] truncate text-xs text-muted-foreground" title={candidate.ai_reasoning}>
-                          {candidate.ai_reasoning || 'Not available'}
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge status={candidate.status || 'auto_matched'} />
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {candidate.reviewed_at
-                              ? `Reviewed ${new Date(candidate.reviewed_at).toLocaleString()}`
-                              : 'Awaiting review'}
-                          </p>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex justify-end gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={reviewingMatch === `${candidate.candidate_id}:${selectedJobForCandidates}` || candidate.status === 'confirmed'}
-                              onClick={() => handleReviewCandidateMatch(candidate.candidate_id, selectedJobForCandidates, 'confirmed')}
-                              aria-label={`Confirm ${candidate.name} match`}
-                            >
-                              Confirm
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={reviewingMatch === `${candidate.candidate_id}:${selectedJobForCandidates}` || candidate.status === 'rejected'}
-                              onClick={() => handleReviewCandidateMatch(candidate.candidate_id, selectedJobForCandidates, 'rejected')}
-                              aria-label={`Reject ${candidate.name} match`}
-                              className="text-red-700 hover:bg-red-50 hover:text-red-800"
-                            >
-                              Reject
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {jobCandidates.map((candidate) => {
+                      const application = describeApplication(candidate, selectedJobForCandidates);
+                      return (
+                        <TableRow key={candidate.id}>
+                          <TableCell>
+                            <p className="font-medium text-foreground">{candidate.name}</p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">{candidate.email}</p>
+                            <p className="mt-1 text-xs text-foreground">{application.applied}</p>
+                            {application.inPipeline ? (
+                              <p className="mt-0.5 text-xs font-medium text-emerald-700">In this role&apos;s pipeline</p>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className={`font-semibold tabular-nums ${scoreClassName(candidate.match_score)}`}>
+                            {candidate.match_score}%
+                          </TableCell>
+                          <TableCell className="tabular-nums text-foreground">{candidate.skill_match_score}%</TableCell>
+                          <TableCell className="tabular-nums text-foreground">{candidate.experience_match_score}%</TableCell>
+                          <TableCell className="max-w-[280px] truncate text-xs text-muted-foreground" title={candidate.ai_reasoning}>
+                            {candidate.ai_reasoning || 'Not available'}
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge status={candidate.status || 'auto_matched'} />
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {candidate.reviewed_at
+                                ? `Reviewed ${new Date(candidate.reviewed_at).toLocaleString()}`
+                                : 'Awaiting review'}
+                            </p>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={reviewingMatch === `${candidate.candidate_id}:${selectedJobForCandidates}` || candidate.status === 'confirmed'}
+                                onClick={() => handleReviewCandidateMatch(candidate.candidate_id, selectedJobForCandidates, 'confirmed')}
+                                aria-label={`Confirm ${candidate.name} match`}
+                              >
+                                Confirm
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={reviewingMatch === `${candidate.candidate_id}:${selectedJobForCandidates}` || candidate.status === 'rejected'}
+                                onClick={() => handleReviewCandidateMatch(candidate.candidate_id, selectedJobForCandidates, 'rejected')}
+                                aria-label={`Reject ${candidate.name} match`}
+                                className="text-red-700 hover:bg-red-50 hover:text-red-800"
+                              >
+                                Reject
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               )}

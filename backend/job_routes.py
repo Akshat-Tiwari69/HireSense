@@ -13,6 +13,7 @@ from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
 import psycopg2
 
+from candidate_db import shortlist_for_score
 from db_config import db_connection
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from storage_config import get_upload_root
@@ -743,7 +744,8 @@ def delete_job_posting(job_id):
             cursor.execute(
                 """
                 SELECT EXISTS (
-                    SELECT 1 FROM candidates WHERE best_match_job_id = %s
+                    SELECT 1 FROM candidates
+                    WHERE applied_job_id = %s OR best_match_job_id = %s
                     UNION ALL
                     SELECT 1 FROM scheduled_assessments WHERE job_id = %s
                     UNION ALL
@@ -752,7 +754,7 @@ def delete_job_posting(job_id):
                     SELECT 1 FROM candidate_job_matches WHERE job_id = %s
                 ) AS is_referenced
                 """,
-                (job_id, job_id, job_id, job_id),
+                (job_id, job_id, job_id, job_id, job_id),
             )
             reference = cursor.fetchone()
             is_referenced = bool(reference and reference['is_referenced'])
@@ -975,14 +977,13 @@ def match_candidate_to_jobs_endpoint():
                 (candidate_id, list(allowed_job_ids)),
             )
             best = cursor.fetchone()
+            # Matches are suggestions: the application keeps its own job and score.
             cursor.execute("""
                 UPDATE candidates
-                SET best_match_job_id = %s, match_score = %s,
-                    updated_at = CURRENT_TIMESTAMP
+                SET best_match_job_id = %s, updated_at = CURRENT_TIMESTAMP
                 WHERE id = %s
             """, (
                 best.get('job_id') if best else None,
-                best.get('match_score') if best else 0,
                 candidate_id,
             ))
             audit_log(
@@ -1049,11 +1050,59 @@ def get_candidate_matches(candidate_id):
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
 
 
+def _application_for_confirmed_match(cursor, candidate_id, job_id, match_score, job_sector_id):
+    """The person's application for a confirmed job, created if they have none.
+
+    Returns (application_id, created). A new application is a separate pipeline
+    for that job: it reuses the resume and parsed profile, takes the match score,
+    and starts at 'applied' so a reviewer can pick it up.
+    """
+    cursor.execute(
+        """
+        INSERT INTO candidates (
+            name, email, phone, resume_path, parsed_skills, years_experience,
+            education, match_score, shortlist_status, status,
+            applied_job_id, best_match_job_id, sector_id
+        )
+        SELECT name, email, phone, resume_path, parsed_skills, years_experience,
+               education, %s, %s, 'applied', %s, %s, %s
+        FROM candidates
+        WHERE id = %s
+        ON CONFLICT DO NOTHING
+        RETURNING id
+        """,
+        (
+            match_score, shortlist_for_score(match_score),
+            job_id, job_id, job_sector_id, candidate_id,
+        ),
+    )
+    created = cursor.fetchone()
+    if created:
+        return created['id'], True
+    cursor.execute(
+        """
+        SELECT existing.id
+        FROM candidates source
+        JOIN candidates existing
+          ON LOWER(existing.email) = LOWER(source.email)
+         AND existing.applied_job_id = %s
+        WHERE source.id = %s
+        """,
+        (job_id, candidate_id),
+    )
+    existing = cursor.fetchone()
+    return (existing['id'] if existing else None), False
+
+
 @jobs_bp.route('/matches/<int:candidate_id>/<int:job_id>', methods=['PATCH'])
 @jwt_required()
 @require_role('recruiter')
 def review_candidate_match(candidate_id, job_id):
-    """Confirm or reject an automatic candidate-to-job recommendation."""
+    """Confirm or reject an automatic candidate-to-job recommendation.
+
+    Confirming adds the person to that job's pipeline as a separate application
+    (or finds the one they already have); the original application is unchanged.
+    """
     try:
         data = _json_body()
         if data is None:
@@ -1105,21 +1154,15 @@ def review_candidate_match(candidate_id, job_id):
                 (status, reviewer_id, candidate_id, job_id),
             )
 
+            application_id = None
+            application_created = False
             if status == 'confirmed':
-                cursor.execute(
-                    """
-                    UPDATE candidates
-                    SET best_match_job_id = %s, match_score = %s,
-                        sector_id = %s,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE id = %s
-                    """,
-                    (
-                        job_id,
-                        match.get('match_score') or 0,
-                        match.get('job_sector_id'),
-                        candidate_id,
-                    ),
+                application_id, application_created = _application_for_confirmed_match(
+                    cursor,
+                    candidate_id,
+                    job_id,
+                    match.get('match_score') or 0,
+                    match.get('job_sector_id'),
                 )
             elif match.get('best_match_job_id') == job_id:
                 replacement_sector_clause = (
@@ -1132,7 +1175,7 @@ def review_candidate_match(candidate_id, job_id):
                 )
                 cursor.execute(
                     f"""
-                    SELECT m.job_id, m.match_score, j.sector_id
+                    SELECT m.job_id
                     FROM candidate_job_matches m
                     JOIN job_descriptions j ON j.id = m.job_id
                     WHERE m.candidate_id = %s AND m.status <> 'rejected'
@@ -1148,17 +1191,10 @@ def review_candidate_match(candidate_id, job_id):
                 cursor.execute(
                     """
                     UPDATE candidates
-                    SET best_match_job_id = %s, match_score = %s,
-                        sector_id = COALESCE(%s, sector_id),
-                        updated_at = CURRENT_TIMESTAMP
+                    SET best_match_job_id = %s, updated_at = CURRENT_TIMESTAMP
                     WHERE id = %s
                     """,
-                    (
-                        replacement.get('job_id') if replacement else None,
-                        replacement.get('match_score') if replacement else 0,
-                        replacement.get('sector_id') if replacement else None,
-                        candidate_id,
-                    ),
+                    (replacement.get('job_id') if replacement else None, candidate_id),
                 )
 
             audit_log(
@@ -1168,18 +1204,28 @@ def review_candidate_match(candidate_id, job_id):
                     'candidate_id': candidate_id,
                     'job_id': job_id,
                     'status': status,
+                    'application_id': application_id,
+                    'application_created': application_created,
                 },
                 request.remote_addr,
             )
             conn.commit()
 
+        if status != 'confirmed':
+            message = 'Match rejected'
+        elif application_created:
+            message = "Match confirmed and added to this role's pipeline"
+        else:
+            message = "Match confirmed; this person already applied for this role"
         return jsonify({
             'status': 'success',
-            'message': f'Match {status}',
+            'message': message,
             'data': {
                 'candidate_id': candidate_id,
                 'job_id': job_id,
                 'match_status': status,
+                'application_id': application_id,
+                'application_created': application_created,
             },
         })
     except ValueError as exc:
@@ -1207,11 +1253,20 @@ def get_job_candidates(job_id):
             if not job:
                 return jsonify({'status': 'error', 'message': 'Job not found'}), 404
             _assert_sector_access(job.get('sector_id'), claims, 'jobs')
+            # job_application_id is the person's application for this job, if any:
+            # their own, or the one a confirmed suggestion created.
             cursor.execute("""
                 SELECT m.*, c.name, c.email, c.phone, c.status as candidate_status,
-                       c.parsed_skills, c.years_experience, c.education
+                       c.parsed_skills, c.years_experience, c.education,
+                       c.applied_job_id, applied_job.title AS applied_job_title,
+                       job_application.id AS job_application_id
                 FROM candidate_job_matches m
                 JOIN candidates c ON m.candidate_id = c.id
+                LEFT JOIN job_descriptions applied_job
+                  ON applied_job.id = c.applied_job_id
+                LEFT JOIN candidates job_application
+                  ON LOWER(job_application.email) = LOWER(c.email)
+                 AND job_application.applied_job_id = m.job_id
                 WHERE m.job_id = %s
                 ORDER BY m.match_score DESC
             """, (job_id,))

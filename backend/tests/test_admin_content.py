@@ -224,3 +224,83 @@ def test_question_bank_mcqs_parse_without_an_ai_provider():
         "category": "custom",
         "difficulty": "medium",
     }]
+
+
+def _readable_bulk_resume(monkeypatch, tmp_path):
+    import pypdf
+    import resume_analyzer
+    import resume_parser
+
+    resume_path = tmp_path / "asha.pdf"
+    resume_path.write_bytes(b"%PDF-1.7 fixture")
+
+    class Page:
+        @staticmethod
+        def extract_text():
+            return "Asha Verma, asha@example.test, Python and PostgreSQL. " * 3
+
+    class Reader:
+        pages = [Page()]
+
+    monkeypatch.setattr(pypdf, "PdfReader", lambda _stream: Reader())
+    monkeypatch.setattr(
+        resume_parser,
+        "parse_resume",
+        lambda *_args: {"name": "Asha Verma", "email": "asha@example.test", "skills": []},
+    )
+    monkeypatch.setattr(
+        resume_analyzer.ResumeAnalyzer, "extract_resume_data", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        resume_analyzer,
+        "analyze_resume",
+        lambda **_kwargs: {"pros": [], "cons": [], "overall_assessment": ""},
+    )
+    return resume_path
+
+
+def test_bulk_upload_skips_a_person_already_applied_for_this_role(monkeypatch, tmp_path):
+    resume_path = _readable_bulk_resume(monkeypatch, tmp_path)
+    lookups = []
+
+    def existing(email, job_id):
+        lookups.append((email, job_id))
+        return {"id": 41}
+
+    monkeypatch.setattr(admin_content, "get_application_for_job", existing)
+    monkeypatch.setattr(
+        admin_content,
+        "insert_candidate_application",
+        lambda **_kwargs: pytest.fail("a duplicate application must not be stored"),
+    )
+
+    result = _process_single_resume(
+        str(resume_path), resume_path.name, {"skills": [], "min_experience": 0},
+        {"title": "Engineer"}, 3,
+    )
+
+    assert lookups == [("asha@example.test", 3)]
+    assert result["status"] == "duplicate"
+    assert result["error"] == "Already applied for this role (ID: 41)"
+    assert not resume_path.exists()
+
+
+def test_bulk_upload_reports_a_concurrent_duplicate_instead_of_failing(monkeypatch, tmp_path):
+    from candidate_db import DuplicateApplicationError
+
+    resume_path = _readable_bulk_resume(monkeypatch, tmp_path)
+    monkeypatch.setattr(admin_content, "get_application_for_job", lambda *_args: None)
+
+    def duplicate(**_kwargs):
+        raise DuplicateApplicationError("private detail")
+
+    monkeypatch.setattr(admin_content, "insert_candidate_application", duplicate)
+
+    result = _process_single_resume(
+        str(resume_path), resume_path.name, {"skills": [], "min_experience": 0},
+        {"title": "Engineer"}, 3,
+    )
+
+    assert result["status"] == "duplicate"
+    assert result["error"] == "Already applied for this role"
+    assert not resume_path.exists()

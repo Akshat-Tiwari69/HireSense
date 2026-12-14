@@ -9,7 +9,8 @@
 --
 -- Canonical names used by the application:
 --   job_descriptions.created_by   (not created_by_id)
---   candidates.best_match_job_id  (not candidates.job_id)
+--   candidates.applied_job_id     (the job an application is for)
+--   candidates.best_match_job_id  (the matcher's suggestion; not candidates.job_id)
 --   audit_log                     (not admin_audit_log)
 -- ============================================================================
 
@@ -50,7 +51,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower_unique
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 CREATE INDEX IF NOT EXISTS idx_users_sector ON users(sector_id);
 
--- Candidates: Resume data and match scores
+-- Candidates: one row per application, that is a person (identified by email)
+-- applying to one job, with its own resume, match scores, status and assessments
 CREATE TABLE IF NOT EXISTS candidates (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -69,6 +71,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     best_match_job_id INTEGER,              -- FK added after job_descriptions table
     sector_id INTEGER REFERENCES sectors(id) ON DELETE SET NULL,
+    applied_job_id INTEGER,                 -- FK added after job_descriptions table
     CONSTRAINT candidates_years_experience_check CHECK (
         years_experience IS NULL OR years_experience >= 0
     ),
@@ -86,12 +89,21 @@ CREATE TABLE IF NOT EXISTS candidates (
     )
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_email_lower_unique
-    ON candidates(LOWER(email));
+-- One application per person and job.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_email_job_unique
+    ON candidates(LOWER(email), applied_job_id);
 CREATE INDEX IF NOT EXISTS idx_candidates_status ON candidates(status);
 CREATE INDEX IF NOT EXISTS idx_candidates_shortlist_status ON candidates(shortlist_status);
 CREATE INDEX IF NOT EXISTS idx_candidates_best_job ON candidates(best_match_job_id);
 CREATE INDEX IF NOT EXISTS idx_candidates_sector ON candidates(sector_id);
+CREATE INDEX IF NOT EXISTS idx_candidates_applied_job ON candidates(applied_job_id);
+
+COMMENT ON TABLE candidates IS
+    'One row per application: a person, identified by email, applying to one job.';
+COMMENT ON COLUMN candidates.applied_job_id IS
+    'The job this application is for. Set when the application is stored and never changed.';
+COMMENT ON COLUMN candidates.best_match_job_id IS
+    'The open job the matcher currently ranks highest for this resume; a suggestion only.';
 
 -- Job Descriptions: Job postings with skills and requirements
 CREATE TABLE IF NOT EXISTS job_descriptions (
@@ -138,7 +150,7 @@ CREATE INDEX IF NOT EXISTS idx_job_descriptions_status ON job_descriptions(statu
 CREATE INDEX IF NOT EXISTS idx_job_descriptions_level ON job_descriptions(experience_level);
 CREATE INDEX IF NOT EXISTS idx_job_descriptions_created_by ON job_descriptions(created_by);
 
--- Add candidates FK to job_descriptions (after both tables exist)
+-- Add candidates FKs to job_descriptions (after both tables exist)
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -151,6 +163,50 @@ BEGIN
             ADD CONSTRAINT candidates_best_match_job_id_fkey
             FOREIGN KEY (best_match_job_id)
             REFERENCES job_descriptions(id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = 'candidates'::regclass
+          AND conname = 'candidates_applied_job_id_fkey'
+    ) THEN
+        ALTER TABLE candidates
+            ADD CONSTRAINT candidates_applied_job_id_fkey
+            FOREIGN KEY (applied_job_id)
+            REFERENCES job_descriptions(id) ON DELETE SET NULL;
+    END IF;
+END
+$$;
+
+-- Releases before migration 0002 store an application with only
+-- best_match_job_id; record that job as the one applied to.
+CREATE OR REPLACE FUNCTION candidates_default_applied_job()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+    NEW.applied_job_id := NEW.best_match_job_id;
+    RETURN NEW;
+END
+$$;
+
+COMMENT ON FUNCTION candidates_default_applied_job() IS
+    'Records the matched job as the job applied to when an insert names no applied job, as releases before migration 0002 do.';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger
+        WHERE tgrelid = 'candidates'::regclass
+          AND tgname = 'candidates_default_applied_job'
+    ) THEN
+        CREATE TRIGGER candidates_default_applied_job
+            BEFORE INSERT ON candidates
+            FOR EACH ROW
+            WHEN (NEW.applied_job_id IS NULL)
+            EXECUTE FUNCTION candidates_default_applied_job();
     END IF;
 END
 $$;

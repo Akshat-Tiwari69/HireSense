@@ -46,6 +46,21 @@ const ScoreBadge = ({ score }) => (
   </Badge>
 );
 
+// The job this application is for, and how many other applications the person has.
+const ApplicationRole = ({ candidate, className = '' }) => {
+  const otherCount = candidate.otherApplications?.length || 0;
+  return (
+    <div className={className}>
+      <p className="text-sm font-medium text-foreground">{candidate.jobTitle || 'Role not recorded'}</p>
+      {otherCount > 0 ? (
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {`${otherCount} other ${otherCount === 1 ? 'application' : 'applications'}`}
+        </p>
+      ) : null}
+    </div>
+  );
+};
+
 const CandidateActions = ({
   candidate,
   rejecting,
@@ -206,6 +221,14 @@ const InterviewerDashboardPage = () => {
           assessmentDecision: c.assessment_decision,
           assessmentScheduled: c.assessment_date || null,
           assessmentId: c.assessment_id || null,
+          jobTitle: c.applied_job_title || null,
+          otherApplications: (Array.isArray(c.other_applications) ? c.other_applications : [])
+            .map((other) => ({
+              id: other.id,
+              jobTitle: other.job_title || null,
+              status: resolveCandidateStatus(other.status),
+              appliedAt: other.applied_at || null,
+            })),
           pros: Array.isArray(c.pros) ? c.pros : (c.pros ? c.pros.split('\n') : []),
           cons: Array.isArray(c.cons) ? c.cons : (c.cons ? c.cons.split('\n') : []),
         };
@@ -259,7 +282,8 @@ const InterviewerDashboardPage = () => {
     return realtimeCandidates.filter((candidate) => {
       const matchesSearch = !normalizedSearch
         || candidate.name?.toLowerCase().includes(normalizedSearch)
-        || candidate.email?.toLowerCase().includes(normalizedSearch);
+        || candidate.email?.toLowerCase().includes(normalizedSearch)
+        || candidate.jobTitle?.toLowerCase().includes(normalizedSearch);
       const matchesStatus = statusFilter === 'all'
         || candidate.status.toLowerCase() === statusFilter.toLowerCase();
       const matchesScore = scoreFilter === 'all'
@@ -545,7 +569,7 @@ const InterviewerDashboardPage = () => {
                 <Input
                   id="candidate-search"
                   type="search"
-                  placeholder="Search name or email"
+                  placeholder="Search name, email or role"
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
                   className="pl-9"
@@ -623,6 +647,7 @@ const InterviewerDashboardPage = () => {
                         <div className="min-w-0">
                           <p className="truncate font-semibold text-foreground">{candidate.name}</p>
                           <p className="mt-1 break-all text-sm text-muted-foreground">{candidate.email}</p>
+                          <ApplicationRole candidate={candidate} className="mt-2" />
                         </div>
                         <ScoreBadge score={candidate.aiMatchScore} />
                       </div>
@@ -646,10 +671,11 @@ const InterviewerDashboardPage = () => {
                 </ul>
 
                 <div className="hidden md:block">
-                  <Table className="min-w-[760px]">
+                  <Table className="min-w-[900px]">
                     <TableHeader>
                       <TableRow className="bg-muted/55 hover:bg-muted/55">
                         <TableHead>Candidate</TableHead>
+                        <TableHead>Role</TableHead>
                         <TableHead>AI match</TableHead>
                         <TableHead>Status</TableHead>
                         <TableHead className="text-right">Actions</TableHead>
@@ -661,6 +687,9 @@ const InterviewerDashboardPage = () => {
                           <TableCell className="min-w-[220px]">
                             <p className="font-semibold text-foreground">{candidate.name}</p>
                             <p className="mt-0.5 text-sm text-muted-foreground">{candidate.email}</p>
+                          </TableCell>
+                          <TableCell className="min-w-[180px]">
+                            <ApplicationRole candidate={candidate} />
                           </TableCell>
                           <TableCell><ScoreBadge score={candidate.aiMatchScore} /></TableCell>
                           <TableCell><StatusBadge status={candidate.status} /></TableCell>
