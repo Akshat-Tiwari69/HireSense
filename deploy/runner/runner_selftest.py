@@ -175,6 +175,8 @@ print(",".join(outcomes))
 
 MEMORY_BOMB_PY = "data = bytearray(1024 * 1024 * 1024)\nprint('allocated')\n"
 MEMORY_BOMB_JS = "const a = []; for (;;) a.push(new Array(1e6).fill(1));\n"
+# Buffers live outside V8's heap, so only the process and service limits stop them.
+BUFFER_BOMB_JS = "const a = []; for (;;) a.push(Buffer.alloc(16 * 1024 * 1024, 1));\n"
 
 
 class Client:
@@ -263,6 +265,18 @@ def main(argv=None) -> int:
     check("a Python memory bomb fails", run["code"] != 0, last_error)
     run = client.execute("javascript", MEMORY_BOMB_JS, timeout_ms=5000)
     check("a JavaScript memory bomb fails", run["code"] != 0, str(run["status"]))
+    bomb = {}
+    thread = threading.Thread(
+        target=lambda: bomb.update(client.execute("javascript", BUFFER_BOMB_JS, timeout_ms=5000)),
+    )
+    thread.start()
+    time.sleep(0.5)
+    hello_works("another candidate's code runs during a JavaScript buffer bomb")
+    thread.join()
+    errors = [line.strip() for line in (bomb.get("stderr") or "").splitlines()
+              if "Error" in line or "ERR_" in line]
+    check("the JavaScript buffer bomb fails", bomb.get("code") not in (None, 0),
+          f"{bomb.get('status')}: {errors[-1][:100] if errors else 'killed'}")
 
     run = client.execute("python", "while True:\n    print('x' * 1000)\n")
     check("an output flood is cut off",

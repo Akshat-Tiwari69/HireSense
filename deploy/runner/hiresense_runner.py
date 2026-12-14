@@ -79,6 +79,12 @@ MIN_MEMORY_BYTES = 64 * 1024 * 1024
 MAX_MEMORY_BYTES = 512 * 1024 * 1024
 MAX_OUTPUT_BYTES = 64 * 1024  # per stream
 MAX_TASKS = 32  # processes and threads under one run's uid; Node uses about 11
+# V8 maps its whole JIT code range as writable memory when Node.js starts (512 MB
+# on x86-64 in Node.js 24, 128 MB on ARM64). RLIMIT_DATA counts that although
+# little of it is ever used, so JavaScript gets this allowance on top of its
+# limit. Its heap is capped by --max-old-space-size, and all real memory by the
+# service's MemoryMax=.
+V8_RESERVATION_BYTES = 1024 * 1024 * 1024
 MAX_OPEN_FILES = 128
 MAX_FILE_BYTES = 1024 * 1024
 
@@ -416,6 +422,13 @@ def drop_to_uid(config: Config, uid: int) -> list[str]:
     ]
 
 
+def data_limit(request: RunRequest) -> int:
+    """RLIMIT_DATA for a run: its memory limit, plus V8's code range for JavaScript."""
+    if request.language.name == "javascript":
+        return request.memory_bytes + V8_RESERVATION_BYTES
+    return request.memory_bytes
+
+
 def build_command(config: Config, uid: int, request: RunRequest, source_path: str) -> list[str]:
     cpu_seconds = max(1, math.ceil(request.cpu_ms / 1000))
     limits = [
@@ -423,7 +436,7 @@ def build_command(config: Config, uid: int, request: RunRequest, source_path: st
         f"--cpu={cpu_seconds}",
         # RLIMIT_DATA caps real allocations without breaking V8's large
         # address-space reservations, which an RLIMIT_AS of this size would.
-        f"--data={request.memory_bytes}",
+        f"--data={data_limit(request)}",
         f"--fsize={MAX_FILE_BYTES}",
         f"--nofile={MAX_OPEN_FILES}",
         "--core=0",

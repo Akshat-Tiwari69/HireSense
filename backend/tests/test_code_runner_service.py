@@ -136,6 +136,18 @@ def test_local_mode_never_switches_uid_or_limits_processes_per_user():
     assert command[-2:] == ["--max-old-space-size=128", "/tmp/x/main.js"]
 
 
+def test_javascript_gets_room_for_v8s_code_range():
+    python = runner_module.parse_request(_request(), VERSIONS)
+    javascript = runner_module.parse_request(_request(language="js"), VERSIONS)
+
+    # Node.js 24 maps a 512 MB code range as writable at startup on x86-64.
+    assert runner_module.data_limit(python) == 256 * 1024 * 1024
+    assert runner_module.data_limit(javascript) == 256 * 1024 * 1024 + 1024**3
+    command = runner_module.build_command(_config(), 61000, javascript, "/run/x/main.js")
+    assert f"--data={256 * 1024 * 1024 + 1024**3}" in command
+    assert "--max-old-space-size=128" in command
+
+
 @pytest.mark.parametrize(
     ("returncode", "reason", "expected"),
     [

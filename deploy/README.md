@@ -125,7 +125,8 @@ everything it starts no network, a read-only system without homes, secrets or
 uploads, a private 64 MB `/tmp` that cannot hold programs, a system-call filter,
 and at most half of one CPU, 640 MB of memory and 96 tasks, so the API always
 keeps the rest. Each program then runs as one of two otherwise unused uids
-(61000 and 61001), with no capabilities, 3 s of time and CPU, 256 MB of memory,
+(61000 and 61001), with no capabilities, 3 s of time and CPU, 256 MB of memory
+(for JavaScript, a 128 MB heap; V8's code range needs extra address space),
 32 processes, 1 MB files and 64 KB of output. When a program ends, everything
 left under its uid is killed and its files are deleted. The runner refuses to
 start unless a self-test proves this on the host.
@@ -152,15 +153,15 @@ sudo systemctl enable --now hiresense-runner.socket hiresense-runner.service
 sudo journalctl -u hiresense-runner.service -n 20   # "Self-test passed (sandbox mode)"
 ```
 
-Then attack it. This sends a fork bomb, memory bombs, an endless loop, an output
-flood, a disk fill, network and secret reads, and attempts to kill the runner or
-outlive a run, and takes about a minute:
+Then attack it. This sends a fork bomb and memory bombs while other code runs,
+an endless loop, an output flood, a disk fill, network and secret reads, and
+attempts to kill the runner or outlive a run, and takes about a minute:
 
 ```bash
 sudo python3 -I /opt/hiresense/current/deploy/runner/runner_selftest.py
 ```
 
-Continue only when it prints `18/18 checks passed`. Then switch coding on in
+Continue only when it prints `20/20 checks passed`. Then switch coding on in
 `/etc/hiresense/hiresense.env`:
 
 ```dotenv
