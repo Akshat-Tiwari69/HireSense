@@ -28,13 +28,8 @@ from assessment_db import (
     get_saved_coding_submission,
     verify_assessment_access_token,
 )
-from questions_bank import (
-    get_coding_problem,
-    get_mcq_questions,
-    get_psychometric_scenarios,
-    normalize_starter_code,
-)
-from ai_question_generator import get_ai_question_generator
+from assessment_questions import generate_assessment_questions
+from questions_bank import normalize_starter_code
 
 
 def _check_assessment_token(assessment_id: int, *, allow_expired: bool = False):
@@ -251,13 +246,16 @@ def start_assessment_with_token():
             applied_job_title, job_required_skills = _fetch_job_for_candidate(
                 assessment['candidate_id'], start_result.get('job_id')
             )
-            mcq_questions, coding_problem, psychometric_scenarios = _generate_questions(
-                candidate_skills, job_required_skills, applied_job_title, is_technical=is_technical_role
+            generated = generate_assessment_questions(
+                candidate_skills=candidate_skills,
+                job_skills=job_required_skills,
+                job_title=applied_job_title,
+                is_technical_role=is_technical_role,
             )
-            save_assessment_questions(assessment_id, {
-                'mcq_questions': mcq_questions, 'coding_problem': coding_problem,
-                'psychometric_scenarios': psychometric_scenarios
-            })
+            mcq_questions = generated['mcq_questions']
+            coding_problem = generated['coding_problem']
+            psychometric_scenarios = generated['psychometric_scenarios']
+            save_assessment_questions(assessment_id, generated)
             logger.info(f"Stored questions for assessment {assessment_id}")
 
         mcq_for_frontend = _strip_answers(mcq_questions)
@@ -383,36 +381,6 @@ def _fetch_job_for_candidate(candidate_id, job_id=None):
             with contextlib.suppress(Exception):
                 return_connection(jconn)
     return applied_job_title, job_required_skills
-
-
-def _generate_questions(candidate_skills, job_required_skills, job_title, is_technical=True):
-    try:
-        ai_generator = get_ai_question_generator()
-        if candidate_skills or job_required_skills:
-            mcq_questions = ai_generator.generate_mcq_questions(
-                candidate_skills, count=10, difficulty="mixed",
-                job_title=job_title, job_skills=job_required_skills
-            )
-            coding_problem = (
-                ai_generator.generate_coding_problem(
-                    candidate_skills, difficulty="medium", job_title=job_title,
-                    is_technical=True, job_skills=job_required_skills
-                ) if is_technical else None
-            )
-        else:
-            mcq_questions = ai_generator._get_fallback_mcq_questions(10)
-            coding_problem = ai_generator._get_fallback_coding_problem("medium") if is_technical else None
-        psychometric_scenarios = ai_generator.generate_psychometric_scenarios(
-            job_role=job_title or "Professional", count=3
-        )
-        return mcq_questions, coding_problem, psychometric_scenarios
-    except Exception as e:
-        logger.warning(f"AI question generation failed, using fallback: {str(e)}")
-        return (
-            get_mcq_questions(count=10),
-            get_coding_problem(difficulty="easy") if is_technical else None,
-            get_psychometric_scenarios(count=3)
-        )
 
 
 def _strip_optimal_choice(scenarios):

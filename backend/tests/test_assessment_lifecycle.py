@@ -114,7 +114,10 @@ def test_coding_answer_is_rejected_before_loading_questions_when_runner_is_disab
 def test_fallback_psychometric_scenario_can_be_scored_and_saved(
     monkeypatch, answers_client
 ):
-    scenarios = questions_bank.get_psychometric_scenarios(count=3)
+    # Stored scenarios are shuffled per assessment; grading follows the moved key.
+    scenarios = questions_bank.shuffle_scenario_options(
+        questions_bank.sample_psychometric_scenarios(3)
+    )
     assert all(
         isinstance(scenario.get("optimal_choice"), int)
         and 0 <= scenario["optimal_choice"] < len(scenario["options"])

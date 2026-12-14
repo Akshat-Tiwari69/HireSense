@@ -70,7 +70,9 @@ transaction and explicit row locks where concurrent requests can race.
    calls `candidate_db.py` to create the candidate and selected-job match in one
    transaction.
 2. **Review and schedule.** `interviewer_routes.py` validates ownership and
-   schedule input, generates a bounded question bundle, then
+   schedule input, builds the question set with
+   `assessment_questions.generate_assessment_questions()` (AI-written or sampled
+   from the offline bank, always full length, options shuffled per assessment), then
    `assessment_db.create_scheduled_assessment()` inserts the schedule and moves
    the candidate to `under_review` atomically. The invitation is best-effort
    after commit, so an email failure cannot erase the schedule.
@@ -127,7 +129,7 @@ active only where required for backward compatibility.
 | Dependency | Behavior |
 | --- | --- |
 | PostgreSQL | Startup remains alive for diagnostics; readiness is 503 and DB-backed endpoints return sanitized failures. Transactions roll back and close. |
-| OpenAI | Timeouts, bounded retries/prompts/responses, strict output validation, deterministic fallback, owned-client cleanup. |
+| OpenAI | Timeouts, bounded retries/prompts/responses, strict output validation, owned-client cleanup. Any part that fails or comes back short is filled from the offline bank in `questions_bank.py`. |
 | Email | Resend/SMTP timeout and fallback, duplicate-send protection, one final log record; business transaction remains committed if delivery fails. |
 | Code runner | Language allowlist, input/output bounds, per-call timeout, hidden-test cap, one running program per candidate. A runner outage or busy runner is reported as unavailable (the answer is not saved), never as a failed test; a program stopped at a time, memory or output limit fails its test. Readiness probes it with a trivial program at most every 30 s. |
 | Filesystem/object volume | Upload root is configurable. Production must mount durable private storage and define backup/retention/deletion policy. |

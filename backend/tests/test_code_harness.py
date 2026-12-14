@@ -8,7 +8,6 @@ import pytest
 
 import interviewee_answers
 import questions_bank
-from ai_question_generator import AIQuestionGenerator
 from code_harness import (
     RESULT_MARKER,
     build_wrapper,
@@ -96,18 +95,123 @@ SOLUTIONS = {
             "}\n"
         ),
     },
+    "is_palindrome": {
+        "python": (
+            "def is_palindrome(s):\n"
+            "    kept = [ch.lower() for ch in s if ch.isalnum()]\n"
+            "    return kept == kept[::-1]\n"
+        ),
+        "javascript": (
+            "function isPalindrome(s) {\n"
+            "  const kept = s.toLowerCase().replace(/[^a-z0-9]/g, '');\n"
+            "  return kept === [...kept].reverse().join('');\n"
+            "}\n"
+        ),
+    },
+    "max_profit": {
+        "python": (
+            "def max_profit(prices):\n"
+            "    best, low = 0, float('inf')\n"
+            "    for price in prices:\n"
+            "        low = min(low, price)\n"
+            "        best = max(best, price - low)\n"
+            "    return best\n"
+        ),
+        "javascript": (
+            "function maxProfit(prices) {\n"
+            "  let best = 0, low = Infinity;\n"
+            "  for (const price of prices) {\n"
+            "    low = Math.min(low, price);\n"
+            "    best = Math.max(best, price - low);\n"
+            "  }\n"
+            "  return best;\n"
+            "}\n"
+        ),
+    },
+    "length_of_longest_substring": {
+        "python": (
+            "def length_of_longest_substring(s):\n"
+            "    last, start, best = {}, 0, 0\n"
+            "    for i, ch in enumerate(s):\n"
+            "        if last.get(ch, -1) >= start:\n"
+            "            start = last[ch] + 1\n"
+            "        last[ch] = i\n"
+            "        best = max(best, i - start + 1)\n"
+            "    return best\n"
+        ),
+        "javascript": (
+            "function lengthOfLongestSubstring(s) {\n"
+            "  const last = new Map(); let start = 0, best = 0;\n"
+            "  for (let i = 0; i < s.length; i++) {\n"
+            "    if (last.has(s[i]) && last.get(s[i]) >= start) start = last.get(s[i]) + 1;\n"
+            "    last.set(s[i], i);\n"
+            "    best = Math.max(best, i - start + 1);\n"
+            "  }\n"
+            "  return best;\n"
+            "}\n"
+        ),
+    },
+    "merge_intervals": {
+        "python": (
+            "def merge_intervals(intervals):\n"
+            "    merged = []\n"
+            "    for start, end in sorted(intervals):\n"
+            "        if merged and start <= merged[-1][1]:\n"
+            "            merged[-1][1] = max(merged[-1][1], end)\n"
+            "        else:\n"
+            "            merged.append([start, end])\n"
+            "    return merged\n"
+        ),
+        "javascript": (
+            "function mergeIntervals(intervals) {\n"
+            "  const merged = [];\n"
+            "  for (const [start, end] of [...intervals].sort((a, b) => a[0] - b[0])) {\n"
+            "    const last = merged[merged.length - 1];\n"
+            "    if (last && start <= last[1]) last[1] = Math.max(last[1], end);\n"
+            "    else merged.push([start, end]);\n"
+            "  }\n"
+            "  return merged;\n"
+            "}\n"
+        ),
+    },
+    "trap": {
+        "python": (
+            "def trap(height):\n"
+            "    left, right, left_max, right_max, water = 0, len(height) - 1, 0, 0, 0\n"
+            "    while left < right:\n"
+            "        if height[left] < height[right]:\n"
+            "            left_max = max(left_max, height[left])\n"
+            "            water += left_max - height[left]\n"
+            "            left += 1\n"
+            "        else:\n"
+            "            right_max = max(right_max, height[right])\n"
+            "            water += right_max - height[right]\n"
+            "            right -= 1\n"
+            "    return water\n"
+        ),
+        "javascript": (
+            "function trap(height) {\n"
+            "  let left = 0, right = height.length - 1, leftMax = 0, rightMax = 0, water = 0;\n"
+            "  while (left < right) {\n"
+            "    if (height[left] < height[right]) {\n"
+            "      leftMax = Math.max(leftMax, height[left]);\n"
+            "      water += leftMax - height[left++];\n"
+            "    } else {\n"
+            "      rightMax = Math.max(rightMax, height[right]);\n"
+            "      water += rightMax - height[right--];\n"
+            "    }\n"
+            "  }\n"
+            "  return water;\n"
+            "}\n"
+        ),
+    },
 }
 
 
-def _fallback_problems():
-    generator = AIQuestionGenerator.__new__(AIQuestionGenerator)
-    problems = [generator._get_fallback_coding_problem(level) for level in ("easy", "medium", "hard")]
-    problems += [questions_bank.get_coding_problem(level) for level in ("easy", "medium")]
-    return problems
-
-
 @pytest.mark.parametrize("language", LANGUAGES)
-@pytest.mark.parametrize("problem", _fallback_problems(), ids=lambda problem: problem["title"])
+@pytest.mark.parametrize(
+    "problem", questions_bank.CODING_PROBLEMS, ids=lambda problem: problem["title"]
+)
 def test_correct_solutions_pass_every_fallback_problem(monkeypatch, problem, language):
     starter = questions_bank.normalize_starter_code(problem["starter_code"])
     python_name = questions_bank.get_starter_function_name(starter["python"], "python")
@@ -123,7 +227,7 @@ def test_correct_solutions_pass_every_fallback_problem(monkeypatch, problem, lan
 
 @pytest.mark.parametrize("language", LANGUAGES)
 def test_wrong_and_crashing_solutions_fail(monkeypatch, language):
-    problem = questions_bank.get_coding_problem("easy")
+    problem = next(p for p in questions_bank.CODING_PROBLEMS if p["title"] == "Two Sum")
     starter = questions_bank.normalize_starter_code(problem["starter_code"])
     monkeypatch.setattr(interviewee_answers, "_run_one_piston", run_locally)
     wrong = {
@@ -138,7 +242,7 @@ def test_wrong_and_crashing_solutions_fail(monkeypatch, language):
     for source in (wrong[language], crash[language]):
         assert interviewee_answers._evaluate_server_side(
             source, language, problem["test_cases"], starter
-        ) == (0, 2)
+        ) == (0, len(problem["test_cases"]))
 
 
 @pytest.mark.parametrize("language", LANGUAGES)

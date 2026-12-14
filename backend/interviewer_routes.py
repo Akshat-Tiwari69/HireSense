@@ -6,7 +6,6 @@ Protected routes requiring JWT authentication with 'interviewer' role
 
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timezone
 from functools import wraps
@@ -17,11 +16,11 @@ from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
 from datetime_utils import LOCAL_TIMEZONE, parse_client_datetime
 from db_config import db_connection, get_connection, return_connection
-from ai_question_generator import get_ai_question_generator
 from candidate_db import (
     get_candidate_by_id,
     get_interviewer_candidates,
 )
+from assessment_questions import generate_assessment_questions
 from code_runner_config import code_runner_enabled as _code_runner_enabled
 from assessment_db import (
     AssessmentStateError,
@@ -39,11 +38,6 @@ from email_service import (
     send_rejection_email,
     send_assessment_invitation,
     send_final_decision_email
-)
-from questions_bank import (
-    get_coding_problem,
-    get_mcq_questions,
-    get_psychometric_scenarios,
 )
 from storage_config import get_upload_root, is_within_upload_root
 
@@ -139,77 +133,6 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
         if conn:
             with suppress(Exception):
                 return_connection(conn)
-
-
-def _generate_assessment_questions(
-    candidate_skills,
-    job_required_skills,
-    applied_job_title,
-    is_technical_role,
-):
-    """Generate independent question types concurrently with local fallbacks."""
-    generated = {}
-    has_skills = bool(candidate_skills or job_required_skills)
-
-    try:
-        ai_generator = get_ai_question_generator()
-        futures = {}
-        worker_count = 1
-        if has_skills:
-            worker_count += 1 + int(is_technical_role)
-
-        with ThreadPoolExecutor(
-            max_workers=worker_count,
-            thread_name_prefix="assessment-questions",
-        ) as executor:
-            if has_skills:
-                futures['mcq_questions'] = executor.submit(
-                    ai_generator.generate_mcq_questions,
-                    candidate_skills,
-                    count=10,
-                    difficulty="mixed",
-                    job_title=applied_job_title,
-                    job_skills=job_required_skills,
-                )
-                if is_technical_role:
-                    futures['coding_problem'] = executor.submit(
-                        ai_generator.generate_coding_problem,
-                        candidate_skills,
-                        difficulty="medium",
-                        job_title=applied_job_title,
-                        is_technical=True,
-                        job_skills=job_required_skills,
-                    )
-            futures['psychometric_scenarios'] = executor.submit(
-                ai_generator.generate_psychometric_scenarios,
-                job_role=applied_job_title or "Professional",
-                count=3,
-            )
-
-            for question_type, future in futures.items():
-                try:
-                    generated[question_type] = future.result()
-                except Exception as exc:
-                    logger.warning(
-                        "%s generation failed (%s)",
-                        question_type,
-                        type(exc).__name__,
-                    )
-    except Exception as exc:
-        logger.warning("Question generation failed (%s)", type(exc).__name__)
-
-    return {
-        'mcq_questions': generated.get('mcq_questions') or get_mcq_questions(count=10),
-        'coding_problem': (
-            generated.get('coding_problem') or get_coding_problem(difficulty="medium")
-            if is_technical_role
-            else None
-        ),
-        'psychometric_scenarios': (
-            generated.get('psychometric_scenarios')
-            or get_psychometric_scenarios(count=3)
-        ),
-    }
 
 
 def _reviewer_sector_id(claims):
@@ -702,10 +625,10 @@ def schedule_assessment(candidate_id):
             }), 400
 
         # Pre-cache independent question types before creating the schedule.
-        questions_data = _generate_assessment_questions(
+        questions_data = generate_assessment_questions(
             candidate_skills=candidate_skills,
-            job_required_skills=job_required_skills,
-            applied_job_title=applied_job_title,
+            job_skills=job_required_skills,
+            job_title=applied_job_title,
             is_technical_role=is_technical_role,
         )
         

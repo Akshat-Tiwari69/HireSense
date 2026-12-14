@@ -612,65 +612,28 @@ def send_final_decision_email(candidate_email, candidate_name,
 
 ## questions_bank.py
 
-Assessment questions storage.
+The one offline question bank, and the starter-code helpers the code harness uses.
 
-### Structure
-
-```python
-MCQ_QUESTIONS = [
-    {
-        "id": 1,
-        "question": "Question text",
-        "options": ["A", "B", "C", "D"],
-        "correct_answer": 0,  # Index of correct option
-        "category": "Category",
-        "difficulty": "easy|medium|hard"
-    },
-    ...
-]
-
-CODING_PROBLEMS = [
-    {
-        "id": 1,
-        "title": "Problem Title",
-        "description": "Problem description",
-        "example": "Example input/output",
-        "test_cases": [
-            {"input": "...", "expected": "..."},
-            ...
-        ],
-        "difficulty": "easy|medium|hard",
-        "time_limit": 30  # minutes
-    },
-    ...
-]
-
-PSYCHOMETRIC_SCENARIOS = [
-    {
-        "id": 1,
-        "scenario": "Scenario description",
-        "traits": ["trait1", "trait2"],
-        "expected_behaviors": ["behavior1", "behavior2"]
-    },
-    ...
-]
-```
+- `TECHNICAL_MCQS` (45) and `GENERAL_MCQS` (43): four-option questions with the answer stored as option text, grouped by category.
+- `PSYCHOMETRIC_SCENARIOS` (18): role-neutral workplace scenarios with an `optimal_choice` index and a trait.
+- `CODING_PROBLEMS` (8): easy, medium and hard problems with Python and JavaScript starter code and visible and hidden test cases.
 
 ### Functions
 
-```python
-def get_random_mcq_questions(count=10):
-    """Get random MCQ questions"""
-    return random.sample(MCQ_QUESTIONS, min(count, len(MCQ_QUESTIONS)))
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `sample_mcqs(count, technical=..., rng=None, exclude=())` | `list` | Questions from one track, one per category before any repeats, numbered from 1 |
+| `sample_psychometric_scenarios(count, rng=None, exclude=())` | `list` | Scenarios with different traits, numbered from 1 |
+| `pick_coding_problem(difficulty, rng=None)` | `dict` | A copy of a random problem of that difficulty (medium if unknown) |
+| `shuffle_mcq_options(questions, rng=None)` | `list` | Options in a new order per question, with `correct_index` and `correct_answer` moved to match |
+| `shuffle_scenario_options(scenarios, rng=None)` | `list` | Options in a new order, with `optimal_choice` moved to match |
+| `normalize_starter_code(starter_code)` / `get_starter_function_name(code, language)` | | Canonical starter code and the function the harness calls |
 
-def get_random_coding_problem():
-    """Get random coding problem"""
-    return random.choice(CODING_PROBLEMS)
+Randomness comes from `random.SystemRandom` and is never seeded. Tests pass their own `rng`.
 
-def get_psychometric_scenarios():
-    """Get all psychometric scenarios"""
-    return PSYCHOMETRIC_SCENARIOS
-```
+## assessment_questions.py
+
+`generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role)` builds the stored question set for one assessment: 10 MCQs, 3 psychometric scenarios and, for technical roles, one coding problem. It runs the AI generator's three parts concurrently; each part falls back to the bank on its own, and short results are filled from the bank. The MCQ and scenario options are then shuffled once for this assessment. Scheduling stores the set, and starting an assessment copies it, so the order never changes after a candidate has seen it.
 
 ---
 

@@ -548,7 +548,7 @@ def test_schedule_rejects_requested_job_outside_candidate_scope(
     )
     monkeypatch.setattr(
         interviewer_routes,
-        "_generate_assessment_questions",
+        "generate_assessment_questions",
         lambda **_kwargs: (_ for _ in ()).throw(
             AssertionError("unauthorized job reached question generation")
         ),
@@ -594,7 +594,7 @@ def test_failed_invitation_cancels_schedule_without_exposing_link(
     monkeypatch.setattr(interviewer_routes, "_get_schedule_job_context", lambda *_args: None)
     monkeypatch.setattr(
         interviewer_routes,
-        "_generate_assessment_questions",
+        "generate_assessment_questions",
         lambda **_kwargs: {"mcq_questions": [], "psychometric_scenarios": []},
     )
     monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
@@ -659,7 +659,7 @@ def test_successful_invitation_preserves_schedule_response(monkeypatch, intervie
     monkeypatch.setattr(interviewer_routes, "_get_schedule_job_context", lambda *_args: None)
     monkeypatch.setattr(
         interviewer_routes,
-        "_generate_assessment_questions",
+        "generate_assessment_questions",
         lambda **_kwargs: {"mcq_questions": [], "psychometric_scenarios": []},
     )
     monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
