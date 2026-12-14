@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { EditorView } from '@codemirror/view';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AssessmentPage from './AssessmentPage';
+import { loadCodeDraft, saveCodeDraft } from '../lib/codeDrafts';
 import { api } from '../services/api';
 
 vi.mock('../services/api', () => ({
@@ -45,6 +47,33 @@ const session = (overrides = {}) => ({
   ...overrides,
 });
 
+const problem = {
+  id: 5,
+  title: 'Add two numbers',
+  description: 'Return the sum of a and b.',
+  difficulty: 'easy',
+  starter_code: {
+    python: 'def solve(a, b):\n    pass\n',
+    javascript: 'function solve(a, b) {\n}\n',
+  },
+  test_cases: [{ input: '1, 2', expected: '3', is_hidden: false }],
+};
+const savedCode = 'def solve(a, b):\n    return a + b\n';
+
+const codingSession = (overrides = {}) => session({
+  is_resume: true,
+  is_technical_role: true,
+  mcq_questions: [],
+  coding_problem: problem,
+  saved_coding: { problem_id: 5, language: 'python', code: savedCode, test_cases_passed: 1, total_test_cases: 1 },
+  ...overrides,
+});
+
+const resumeWith = (data) => {
+  verifyWith(verification({ already_started: true, assessment_status: 'in_progress', sections: undefined }));
+  api.post.mockResolvedValue({ data: { status: 'success', data } });
+};
+
 const renderPage = () => render(
   <MemoryRouter>
     <AssessmentPage />
@@ -57,6 +86,7 @@ describe('AssessmentPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.sessionStorage.setItem('assessmentToken', 'candidate-token');
+    window.localStorage.clear();
   });
 
   it('opens the lobby without starting the assessment', async () => {
@@ -159,6 +189,69 @@ describe('AssessmentPage', () => {
     expect(await screen.findByRole('heading', { name: 'Assessment unavailable' })).toBeInTheDocument();
     expect(screen.getByText('This assessment has already been completed.')).toBeInTheDocument();
     await waitFor(() => expect(window.sessionStorage.getItem('assessmentToken')).toBeNull());
+  });
+
+  it('restores unsaved code from this device after a reload', async () => {
+    const draftCode = 'def solve(a, b):\n    return b + a  # unsaved\n';
+    saveCodeDraft(99, {
+      language: 'python',
+      codes: { python: draftCode },
+      savedSolution: { language: 'python', code: savedCode },
+    });
+    resumeWith(codingSession());
+    renderPage();
+
+    const editor = await screen.findByRole('textbox', { name: 'Code solution' });
+    expect(editor).toHaveTextContent('# unsaved');
+    expect(screen.getByText(/Restored your unsaved code from this device/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save solution' })).toBeEnabled();
+  });
+
+  it('prefers a solution saved after the draft was written, for example on another device', async () => {
+    saveCodeDraft(99, {
+      language: 'python',
+      codes: { python: 'stale draft' },
+      savedSolution: { language: 'python', code: 'def solve(a, b):\n    return 0\n' },
+    });
+    resumeWith(codingSession());
+    renderPage();
+
+    const editor = await screen.findByRole('textbox', { name: 'Code solution' });
+    expect(editor).toHaveTextContent('return a + b');
+    expect(editor).not.toHaveTextContent('stale draft');
+    expect(screen.queryByText(/Restored your unsaved code/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Solution saved' })).toBeDisabled();
+  });
+
+  it('keeps the code on this device as the candidate types', async () => {
+    resumeWith(codingSession({ saved_coding: null }));
+    renderPage();
+
+    const editor = await screen.findByRole('textbox', { name: 'Code solution' });
+    const view = EditorView.findFromDOM(editor);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: '# thinking' } });
+
+    await waitFor(() => expect(loadCodeDraft(99, null)?.codes.python).toBe(`${problem.starter_code.python}# thinking`));
+  });
+
+  it('removes the code kept on this device once the assessment is submitted', async () => {
+    resumeWith(codingSession());
+    renderPage();
+
+    const editor = await screen.findByRole('textbox', { name: 'Code solution' });
+    const view = EditorView.findFromDOM(editor);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: '# final' } });
+    await waitFor(() => expect(window.localStorage.getItem('hiresense:code-draft:99')).toContain('# final'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Submit assessment' }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/interviewee/assessment/99/complete'));
+    expect(api.post).toHaveBeenCalledWith('/api/interviewee/assessment/99/submit-answer', expect.objectContaining({
+      type: 'coding',
+      code: `${savedCode}# final`,
+    }));
+    await waitFor(() => expect(window.localStorage.getItem('hiresense:code-draft:99')).toBeNull());
   });
 
   it('explains a missed start window instead of showing the lobby', async () => {

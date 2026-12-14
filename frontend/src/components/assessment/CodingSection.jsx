@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -13,6 +14,18 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { CODE_LANGUAGE_OPTIONS, getCodeLanguages } from '../../lib/assessment';
+import PlainCodeEditor from './PlainCodeEditor';
+
+// CodeMirror downloads only when a coding section is shown. If it cannot be
+// downloaded, a plain text area keeps the exercise usable.
+const CodeEditor = lazy(() => import('./CodeEditor').catch(() => ({ default: PlainCodeEditor })));
+
+const EditorLoading = () => (
+  <div className="flex h-full items-center justify-center gap-2 text-sm text-slate-400" role="status">
+    <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+    Loading the code editor
+  </div>
+);
 
 const CodingSection = ({
   problem,
@@ -23,6 +36,7 @@ const CodingSection = ({
   output,
   isRunning,
   codeSaved,
+  draftRestored = false,
   onRunCode,
   onRunTests,
   onSubmitCode,
@@ -92,7 +106,10 @@ const CodingSection = ({
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
             <div>
               <p className="text-sm font-semibold text-slate-950">Solution</p>
-              <p className="text-xs text-slate-500">Changes are saved only when you select Save solution.</p>
+              <p className="text-xs text-slate-500">
+                {draftRestored ? 'Restored your unsaved code from this device. ' : ''}
+                Your code is kept on this device as you type. Save solution sends it for scoring.
+              </p>
             </div>
             <Select value={language} onValueChange={onLanguageChange} disabled={!languageOptions.length}>
               <SelectTrigger className="w-40" aria-label="Programming language">
@@ -104,16 +121,12 @@ const CodingSection = ({
             </Select>
           </div>
 
-          <textarea
-            data-code-editor="true"
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-            spellCheck="false"
-            rows={19}
-            maxLength={100000}
-            aria-label="Code solution"
-            className="block w-full resize-y border-0 bg-slate-950 px-4 py-4 font-mono text-[13px] leading-6 text-slate-100 outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500"
-          />
+          <div className="h-[30rem] min-h-[14rem] resize-y overflow-hidden bg-slate-950">
+            <Suspense fallback={<EditorLoading />}>
+              {/* A new editor per language keeps each language's undo history apart. */}
+              <CodeEditor key={language} value={code} onChange={setCode} language={language} label="Code solution" />
+            </Suspense>
+          </div>
 
           <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 px-4 py-3">
             <Button type="button" variant="outline" onClick={onRunCode} disabled={isRunning || !code.trim()}>
