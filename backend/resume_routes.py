@@ -21,6 +21,7 @@ from candidate_db import (
     insert_candidate_application,
 )
 from db_config import db_connection
+from document_text import DocumentTextError
 from user_db import DatabaseError
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,21 @@ MAX_PHONE_LENGTH = 32
 EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$'
 DUPLICATE_APPLICATION_MESSAGE = (
     "You have already applied for this role. You can still apply for other open roles."
+)
+UNREADABLE_RESUME_MESSAGE = "The resume could not be parsed as a valid PDF or DOCX file."
+# Why a resume could not be read (document_text reasons), in words for applicants.
+RESUME_READ_MESSAGES = {
+    'too_slow': (
+        "Your resume took too long to read. Please save it again as a simple PDF "
+        "or DOCX and upload it once more."
+    ),
+    'too_large': (
+        "Your resume is too large or complex to read. Please upload a shorter "
+        "PDF or DOCX."
+    ),
+}
+RESUME_READER_BUSY_MESSAGE = (
+    "We are reading many resumes right now. Please try again in a minute."
 )
 
 
@@ -319,12 +335,21 @@ def upload_resume():
                 "recommendation": "Pending Review", "confidence_score": 0
             }
 
+    except DocumentTextError as exc:
+        logger.warning("[UPLOAD] Resume could not be read (%s)", exc.reason)
+        _delete_file(filepath)
+        if exc.reason == 'busy':
+            return jsonify({"status": "error", "message": RESUME_READER_BUSY_MESSAGE}), 503
+        return jsonify({
+            "status": "error",
+            "message": RESUME_READ_MESSAGES.get(exc.reason, UNREADABLE_RESUME_MESSAGE),
+        }), 400
     except Exception as e:
         logger.warning("[UPLOAD] Resume parsing failed (%s)", type(e).__name__)
         _delete_file(filepath)
         return jsonify({
             "status": "error",
-            "message": "The resume could not be parsed as a valid PDF or DOCX file.",
+            "message": UNREADABLE_RESUME_MESSAGE,
         }), 400
 
     try:

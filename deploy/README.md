@@ -144,6 +144,30 @@ in-process Socket.IO room state. Public WebRTC currently uses STUN only; a TURN
 service is still required for reliable proctor video across restrictive or
 symmetric NAT networks.
 
+## Uploaded documents
+
+Resumes (public applications and bulk uploads) and question banks are read by a
+short-lived child Python process (`backend/document_text.py`), never inside the
+Gunicorn worker. The worker waits on a pipe, so a slow or hostile file cannot
+stall other requests or live proctoring, and a reader that hits a limit is
+killed. The applicant or admin sees why the file was refused and can upload a
+simpler copy. These settings in `/etc/hiresense/hiresense.env` are optional:
+
+| Setting | Default | Limit per file |
+| --- | --- | --- |
+| `DOCUMENT_PARSE_TIMEOUT_SECONDS` | 20 | Wall-clock time |
+| `DOCUMENT_PARSE_CPU_SECONDS` | 15 | CPU time |
+| `DOCUMENT_PARSE_MEMORY_MB` | 512 | Address space |
+| `DOCUMENT_PARSE_MAX_PAGES` | 100 | PDF pages read (question banks over it are refused) |
+| `DOCUMENT_PARSE_MAX_CONCURRENT` | 2 | Files read at once; others wait |
+
+Keep `DOCUMENT_PARSE_MAX_CONCURRENT` times `DOCUMENT_PARSE_MEMORY_MB` within the
+host's free memory. The backend refuses to start with a value outside its range.
+The reader inherits this unit's sandbox, cannot write files or dump core, and
+refuses network calls from Python. These limits contain resource use; they are
+not a security boundary against an exploit in the PDF or DOCX libraries, which
+the dependency audit in CI keeps patched.
+
 ## Code runner
 
 Coding questions run candidate code in `deploy/runner/hiresense_runner.py`, a

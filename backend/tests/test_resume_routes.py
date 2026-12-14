@@ -245,7 +245,6 @@ def test_upload_rejects_oversized_manual_fields_before_database_or_parsing(
 def test_unique_constraint_race_returns_the_same_generic_conflict(
     tmp_path, monkeypatch
 ):
-    import pypdf
     import resume_analyzer
 
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
@@ -263,13 +262,7 @@ def test_unique_constraint_race_returns_the_same_generic_conflict(
         },
     )
 
-    class PdfReader:
-        pages = []
-
-        def __init__(self, _file):
-            pass
-
-    monkeypatch.setattr(pypdf, "PdfReader", PdfReader)
+    monkeypatch.setattr(resume_routes, "read_resume_text", lambda _path: "")
     monkeypatch.setattr(
         resume_analyzer.ResumeAnalyzer,
         "extract_resume_data",
@@ -315,7 +308,6 @@ def test_unique_constraint_race_returns_the_same_generic_conflict(
 def test_successful_public_upload_returns_only_a_minimal_application_receipt(
     tmp_path, monkeypatch
 ):
-    import pypdf
     import resume_analyzer
 
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
@@ -333,13 +325,7 @@ def test_successful_public_upload_returns_only_a_minimal_application_receipt(
         },
     )
 
-    class PdfReader:
-        pages = []
-
-        def __init__(self, _file):
-            pass
-
-    monkeypatch.setattr(pypdf, "PdfReader", PdfReader)
+    monkeypatch.setattr(resume_routes, "read_resume_text", lambda _path: "")
     monkeypatch.setattr(
         resume_analyzer.ResumeAnalyzer,
         "extract_resume_data",
@@ -389,3 +375,42 @@ def test_resume_upload_logging_does_not_include_candidate_pii():
 
     assert "Name: {name}" not in source
     assert "Email: {email}" not in source
+
+
+@pytest.mark.parametrize(
+    ("reason", "status", "message"),
+    [
+        ("too_slow", 400, resume_routes.RESUME_READ_MESSAGES["too_slow"]),
+        ("too_large", 400, resume_routes.RESUME_READ_MESSAGES["too_large"]),
+        ("unreadable", 400, resume_routes.UNREADABLE_RESUME_MESSAGE),
+        ("busy", 503, resume_routes.RESUME_READER_BUSY_MESSAGE),
+    ],
+)
+def test_a_resume_the_reader_gives_up_on_is_refused_with_its_reason(
+    tmp_path, monkeypatch, reason, status, message
+):
+    from document_text import DocumentTextError
+
+    monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
+    monkeypatch.setattr(resume_routes, "get_application_for_job", lambda _email, _job_id: None)
+    monkeypatch.setattr(resume_routes, "parse_resume", lambda _path, _job: {})
+
+    def give_up(_path):
+        raise DocumentTextError(reason)
+
+    monkeypatch.setattr(resume_routes, "read_resume_text", give_up)
+    monkeypatch.setattr(
+        resume_routes,
+        "insert_candidate_application",
+        lambda **_kwargs: pytest.fail("an unreadable resume must not be stored"),
+    )
+
+    response = _resume_client(tmp_path).post(
+        "/resume/upload",
+        data=_valid_pdf_upload(name="Candidate", email="candidate@example.test"),
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == status
+    assert response.get_json() == {"status": "error", "message": message}
+    assert list(tmp_path.iterdir()) == []

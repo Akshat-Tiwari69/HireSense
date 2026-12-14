@@ -110,22 +110,14 @@ def test_bulk_upload_rejects_rar_archives():
 
 
 def test_unreadable_bulk_resume_has_no_fake_shortlist_decision(monkeypatch, tmp_path):
-    import pypdf
     import resume_parser
 
     resume_path = tmp_path / "unreadable.pdf"
     resume_path.write_bytes(b"not-a-real-pdf")
     captured = {}
 
-    class Page:
-        @staticmethod
-        def extract_text():
-            return ""
-
-    class Reader:
-        pages = [Page()]
-
-    monkeypatch.setattr(pypdf, "PdfReader", lambda _stream: Reader())
+    # A scanned resume: the file opens but holds no text.
+    monkeypatch.setattr(resume_parser, "read_resume_text", lambda _path: "")
     monkeypatch.setattr(resume_parser, "parse_resume", lambda *_args: {})
 
     def fake_insert_candidate_application(**kwargs):
@@ -227,22 +219,17 @@ def test_question_bank_mcqs_parse_without_an_ai_provider():
 
 
 def _readable_bulk_resume(monkeypatch, tmp_path):
-    import pypdf
     import resume_analyzer
     import resume_parser
 
     resume_path = tmp_path / "asha.pdf"
     resume_path.write_bytes(b"%PDF-1.7 fixture")
 
-    class Page:
-        @staticmethod
-        def extract_text():
-            return "Asha Verma, asha@example.test, Python and PostgreSQL. " * 3
-
-    class Reader:
-        pages = [Page()]
-
-    monkeypatch.setattr(pypdf, "PdfReader", lambda _stream: Reader())
+    monkeypatch.setattr(
+        resume_parser,
+        "read_resume_text",
+        lambda _path: "Asha Verma, asha@example.test, Python and PostgreSQL. " * 3,
+    )
     monkeypatch.setattr(
         resume_parser,
         "parse_resume",
@@ -304,3 +291,89 @@ def test_bulk_upload_reports_a_concurrent_duplicate_instead_of_failing(monkeypat
     assert result["status"] == "duplicate"
     assert result["error"] == "Already applied for this role"
     assert not resume_path.exists()
+
+
+def test_a_bulk_resume_the_reader_gives_up_on_is_reported_and_removed(monkeypatch, tmp_path):
+    import resume_parser
+    from document_text import DocumentTextError
+
+    resume_path = tmp_path / "slow.pdf"
+    resume_path.write_bytes(b"%PDF-1.7 fixture")
+
+    def give_up(_path):
+        raise DocumentTextError("too_slow")
+
+    monkeypatch.setattr(resume_parser, "read_resume_text", give_up)
+    monkeypatch.setattr(resume_parser, "parse_resume", lambda *_args: {})
+    monkeypatch.setattr(
+        admin_content,
+        "insert_candidate_application",
+        lambda **_kwargs: pytest.fail("an unread resume must not be stored"),
+    )
+
+    result = _process_single_resume(
+        str(resume_path), "slow.pdf", {"skills": [], "min_experience": 0}, {"title": "Engineer"}, 3
+    )
+
+    assert result["status"] == "error"
+    assert result["error"] == "Could not read this resume. The file took too long to read."
+    assert not resume_path.exists()
+
+
+def test_question_bank_text_includes_tables_and_skips_blank_lines(tmp_path):
+    from docx import Document
+
+    document = Document()
+    for paragraph in ("1. What is Python?", "", "A) A language"):
+        document.add_paragraph(paragraph)
+    table = document.add_table(rows=1, cols=1)
+    table.rows[0].cells[0].text = "Answer: A"
+    path = tmp_path / "bank.docx"
+    document.save(path)
+
+    assert admin_content._extract_text_from_file(str(path)) == (
+        "1. What is Python?\nA) A language\nAnswer: A"
+    )
+
+
+def test_an_oversized_question_bank_is_refused(monkeypatch, tmp_path):
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph("Q" * 200)
+    path = tmp_path / "bank.docx"
+    document.save(path)
+    monkeypatch.setattr(admin_content, "MAX_QUESTION_TEXT_CHARS", 100)
+    monkeypatch.delenv("DOCUMENT_PARSE_MAX_PAGES", raising=False)
+
+    with pytest.raises(ValueError, match="too large. Keep it under 100 characters and 100 pages"):
+        admin_content._extract_text_from_file(str(path))
+
+
+@pytest.mark.parametrize(("reason", "status"), [("busy", 503), ("too_slow", 400)])
+def test_a_question_bank_the_reader_gives_up_on_is_refused(monkeypatch, tmp_path, reason, status):
+    from document_text import DocumentTextError
+
+    def give_up(*_args):
+        raise DocumentTextError(reason)
+
+    monkeypatch.setattr(
+        admin_content, "get_upload_subdirectory", lambda *args, **kwargs: tmp_path
+    )
+    monkeypatch.setattr(admin_content, "_extract_text_from_file", give_up)
+    with app.app_context():
+        token = create_access_token(
+            identity="1",
+            additional_claims={"role": "admin", "name": "Admin"},
+        )
+
+    response = app.test_client().post(
+        "/api/admin/question-bank/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"file": (io.BytesIO(b"question bank"), "questions.pdf")},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == status
+    assert response.get_json()["message"] == str(DocumentTextError(reason))
+    assert list(tmp_path.iterdir()) == []

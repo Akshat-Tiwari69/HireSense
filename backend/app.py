@@ -10,6 +10,7 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from storage_config import get_upload_root
 from code_runner_config import code_runner_status
 from demo_mode import demo_mode_enabled
+from document_text import parse_limits
 
 # Load environment variables
 # Priority: local.env (for local development) > .env (for production)
@@ -99,6 +100,8 @@ def _get_jwt_access_token_expires():
 
 app.config['JWT_SECRET_KEY'] = _get_jwt_secret()
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = _get_jwt_access_token_expires()
+# Refuse to start with an invalid DOCUMENT_PARSE_* limit rather than fail uploads.
+parse_limits()
 app.config['JWT_ALGORITHM'] = 'HS256'
 # The frontend uses Authorization: Bearer. Keeping a second cookie-based JWT
 # path would require CSRF tokens on every mutation and creates inconsistent auth.

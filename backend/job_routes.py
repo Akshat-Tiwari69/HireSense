@@ -15,6 +15,7 @@ import psycopg2
 
 from candidate_db import shortlist_for_score
 from db_config import db_connection
+from document_text import SUPPORTED_SUFFIXES, DocumentTextError, read_document
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from storage_config import get_upload_root
 from psycopg2.extras import RealDictCursor
@@ -40,6 +41,8 @@ ROLE_HIERARCHY = {
 GLOBAL_JOB_ROLES = {'super_admin', 'admin'}
 SECTOR_JOB_ROLES = {'sector_admin', 'recruiter'}
 JOB_STATUSES = {'active', 'paused', 'closed', 'draft'}
+# Resume excerpt length the matcher sees.
+MATCH_RESUME_CHARS = 20_000
 EMPLOYMENT_TYPES = {'full-time', 'part-time', 'contract', 'internship'}
 EXPERIENCE_LEVELS = {'junior', 'mid', 'senior', 'lead', 'principal'}
 WORK_MODES = ('Remote', 'On-Site', 'Hybrid')
@@ -360,23 +363,21 @@ def _extract_resume_text(resume_path, candidate_id):
             return ''
 
         extension = path.suffix.lower()
-        if extension == '.pdf':
-            from pypdf import PdfReader
-            with path.open('rb') as file_handle:
-                pdf = PdfReader(file_handle)
-                text = ' '.join(page.extract_text() or '' for page in pdf.pages)
-        elif extension == '.docx':
-            from docx import Document
-            document = Document(str(path))
-            text = ' '.join(paragraph.text for paragraph in document.paragraphs)
-        else:
+        if extension not in SUPPORTED_SUFFIXES:
             logger.warning(
                 "[MATCH] Unsupported resume extension %s for candidate %s",
                 extension,
                 candidate_id,
             )
             return ''
-        return ' '.join(text.split())[:20_000]
+        # Read in a limited child process; whitespace is collapsed below.
+        text = ' '.join(read_document(path, max_chars=MATCH_RESUME_CHARS * 2).blocks)
+        return ' '.join(text.split())[:MATCH_RESUME_CHARS]
+    except DocumentTextError as error:
+        logger.warning(
+            "[MATCH] Could not read resume for candidate %s (%s)", candidate_id, error.reason
+        )
+        return ''
     except Exception:
         logger.exception("[MATCH] Could not read resume for candidate %s", candidate_id)
         return ''

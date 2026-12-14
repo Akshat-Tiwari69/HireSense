@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 
 import psycopg2
+import pytest
 from flask_jwt_extended import create_access_token
 
 import job_matcher
@@ -607,3 +608,44 @@ def test_audit_log_limit_is_bounded_before_database_access():
     )
 
     assert response.status_code == 400
+
+
+def test_matching_reads_an_uploaded_resume_through_the_limited_reader(monkeypatch, tmp_path):
+    from docx import Document
+
+    document = Document()
+    for paragraph in ("Asha   Verma", "", "Python\tand PostgreSQL"):
+        document.add_paragraph(paragraph)
+    resume = tmp_path / "resume.docx"
+    document.save(resume)
+    monkeypatch.setattr(job_routes, "get_upload_root", lambda: tmp_path)
+
+    assert job_routes._extract_resume_text(str(resume), 7) == "Asha Verma Python and PostgreSQL"
+
+
+def test_matching_continues_without_text_when_the_reader_gives_up(monkeypatch, tmp_path):
+    from document_text import DocumentTextError
+
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"%PDF-1.7 fixture")
+    monkeypatch.setattr(job_routes, "get_upload_root", lambda: tmp_path)
+
+    def give_up(*_args, **_kwargs):
+        raise DocumentTextError("too_slow")
+
+    monkeypatch.setattr(job_routes, "read_document", give_up)
+
+    assert job_routes._extract_resume_text(str(resume), 7) == ""
+
+
+def test_matching_never_reads_a_file_outside_the_upload_folder(monkeypatch, tmp_path):
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    outside = tmp_path / "secret.docx"
+    outside.write_bytes(b"PK")
+    monkeypatch.setattr(job_routes, "get_upload_root", lambda: uploads)
+    monkeypatch.setattr(
+        job_routes, "read_document", lambda *_a, **_k: pytest.fail("read outside uploads")
+    )
+
+    assert job_routes._extract_resume_text(str(outside), 7) == ""

@@ -25,6 +25,7 @@ from candidate_db import (
 )
 from resume_parser import job_skill_list
 from admin_middleware import require_admin_role
+from document_text import DocumentTextError, parse_limits, read_document
 from storage_config import get_upload_root, get_upload_subdirectory
 
 logger = logging.getLogger(__name__)
@@ -219,7 +220,14 @@ def _process_single_resume(filepath, filename, job_description, job_info, job_id
     try:
         parsed_data = parse_resume(filepath, job_description)
 
-        resume_text = read_resume_text(filepath)
+        try:
+            resume_text = read_resume_text(filepath)
+        except DocumentTextError as error:
+            logger.warning("[BULK] Resume could not be read (%s)", error.reason)
+            result['error'] = f'Could not read this resume. {error}'
+            with contextlib.suppress(OSError):
+                os.remove(filepath)
+            return result
 
         if not resume_text or len(resume_text.strip()) < 50:
             result['missing'] = ['name', 'email']
@@ -353,37 +361,19 @@ def _process_single_resume(filepath, filename, job_description, job_info, job_id
 # ============================================================================
 
 def _extract_text_from_file(filepath):
-    chunks = []
-    total_chars = 0
-
-    def append_text(value):
-        nonlocal total_chars
-        if not value:
-            return
-        total_chars += len(value) + 1
-        if total_chars > MAX_QUESTION_TEXT_CHARS:
-            raise ValueError('Extracted question-bank text is too large')
-        chunks.append(value)
-
-    if filepath.lower().endswith('.pdf'):
-        from pypdf import PdfReader
-        with open(filepath, 'rb') as f:
-            pdf = PdfReader(f)
-            for page in pdf.pages:
-                if page_text := page.extract_text():
-                    append_text(page_text)
-    elif filepath.lower().endswith('.docx'):
-        from docx import Document
-        doc = Document(filepath)
-        for para in doc.paragraphs:
-            if para.text.strip():
-                append_text(para.text)
-        for table in doc.tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    if cell.text.strip():
-                        append_text(cell.text)
-    return "\n".join(chunks).strip()
+    """A question bank's text, read in a limited child process (document_text)."""
+    document = read_document(
+        filepath,
+        max_chars=MAX_QUESTION_TEXT_CHARS,
+        include_tables=True,
+        skip_blank=True,
+    )
+    if not document.complete:
+        raise ValueError(
+            f'The question bank is too large. Keep it under {MAX_QUESTION_TEXT_CHARS:,} '
+            f'characters and {parse_limits().max_pages} pages.'
+        )
+    return "\n".join(document.blocks).strip()
 
 
 _MCQ_QUESTION_RE = re.compile(r"^(?:Q\s*)?\d+\s*[.)]\s*(.+)$", re.IGNORECASE)
@@ -772,6 +762,9 @@ def upload_question_bank():
             }
         }), 201
 
+    except DocumentTextError as error:
+        logger.warning("[CUSTOM QB] File could not be read (%s)", error.reason)
+        return jsonify({'status': 'error', 'message': str(error)}), 503 if error.reason == 'busy' else 400
     except ValueError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 400
     except Exception:
