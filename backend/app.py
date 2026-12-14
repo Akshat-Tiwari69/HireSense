@@ -43,10 +43,13 @@ from proctor_routes import proctor_bp
 from job_routes import jobs_bp
 from resume_routes import resume_bp
 from db_config import get_connection, return_connection
+from json_provider import IsoJSONProvider
 from user_db import get_user_by_id, user_auth_version
 
 # Initialize Flask app
 app = Flask(__name__)
+# Every API date is ISO 8601 with its offset, not Flask's default HTTP date.
+app.json = IsoJSONProvider(app)
 configure_proxy_headers(app)
 
 # Configure logging

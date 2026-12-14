@@ -31,11 +31,7 @@ from assessment_db import (
     get_saved_coding_submission,
     verify_assessment_access_token,
 )
-from assessment_questions import (
-    MCQ_COUNT,
-    PSYCHOMETRIC_COUNT,
-    generate_assessment_questions,
-)
+from assessment_questions import generate_assessment_questions, section_outline
 from questions_bank import normalize_starter_code
 
 
@@ -179,29 +175,8 @@ def _start_window(seconds_until_start):
 
 
 def _section_outline(scheduled_assessment_id):
-    """The sections the candidate will see once started, with each one's item count.
-
-    Mirrors how starting picks the questions: the schedule's stored set when it
-    has one, otherwise a freshly generated set of the standard size.
-    """
-    questions, is_technical_role = _load_scheduled_configuration(scheduled_assessment_id)
-    if questions:
-        counts = {
-            'knowledge': _list_length(questions.get('mcq_questions')),
-            'coding': int(bool(is_technical_role and questions.get('coding_problem'))),
-            'workstyle': _list_length(questions.get('psychometric_scenarios')),
-        }
-    else:
-        counts = {
-            'knowledge': MCQ_COUNT,
-            'coding': int(is_technical_role),
-            'workstyle': PSYCHOMETRIC_COUNT,
-        }
-    return [{'key': key, 'count': count} for key, count in counts.items() if count]
-
-
-def _list_length(value):
-    return len(value) if isinstance(value, list) else 0
+    """The sections the candidate will see once started, with each one's item count."""
+    return section_outline(*_load_scheduled_configuration(scheduled_assessment_id))
 
 
 _RULES_REQUIRED_MESSAGE = 'Review and accept the assessment rules before you start.'
@@ -256,7 +231,7 @@ def start_assessment_with_token():
                     'Please contact your recruiter to reschedule.'
                 ),
                 'data': {
-                    'scheduled_time': str(assessment['scheduled_time']),
+                    'scheduled_time': _isoformat(assessment['scheduled_time']),
                     'minutes_away': abs(minutes_diff),
                     'expired': True,
                 },
@@ -265,7 +240,7 @@ def start_assessment_with_token():
             return jsonify({
                 'status': 'error',
                 'message': f'Assessment can only be started within ±30 minutes of scheduled time. Currently {abs(minutes_diff)} minutes away.',
-                'data': {'scheduled_time': str(assessment['scheduled_time']), 'minutes_away': abs(minutes_diff)}
+                'data': {'scheduled_time': _isoformat(assessment['scheduled_time']), 'minutes_away': abs(minutes_diff)}
             }), 403
 
         if rules_version is not None and rules_version != ASSESSMENT_RULES_VERSION:

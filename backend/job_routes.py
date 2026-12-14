@@ -14,7 +14,7 @@ import logging
 import psycopg2
 
 from db_config import db_connection
-from datetime_utils import parse_client_datetime
+from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from storage_config import get_upload_root
 from psycopg2.extras import RealDictCursor
 
@@ -299,6 +299,10 @@ def _validate_job_data(data, current=None, partial=False):
 def _parse_datetime(value, field_name):
     try:
         return parse_client_datetime(value)
+    except NaiveDatetimeError as exc:
+        raise ValueError(
+            f'{field_name} must include a UTC offset, such as 2026-12-31T18:30:00Z'
+        ) from exc
     except (TypeError, ValueError) as exc:
         raise ValueError(f'{field_name} must be an ISO datetime string') from exc
 

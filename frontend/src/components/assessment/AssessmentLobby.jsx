@@ -17,6 +17,7 @@ import {
 import Logo from '../Logo';
 import { Button } from '../ui/button';
 import { describeCameraError, formatWaitTime } from '../../lib/assessment';
+import { formatLocalDateTime } from '../../lib/datetime';
 
 // The wording on this screen is the assessment rules version that the server
 // names in verification.rules_version (ASSESSMENT_RULES_VERSION in
@@ -34,13 +35,6 @@ const SECTION_COPY = {
 };
 
 const formatClockTime = (timestamp) => new Date(timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-
-const formatScheduledTime = (value) => {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? null
-    : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-};
 
 const Rule = ({ icon: Icon, title, children }) => (
   <li className="flex gap-3">
@@ -84,7 +78,8 @@ const AssessmentLobby = ({ verification, onStart, starting = false, startError =
   const proctored = Boolean(verification.proctoring_enabled);
   const durationMinutes = Number(verification.duration_minutes) || 60;
   const sections = Array.isArray(verification.sections) ? verification.sections : [];
-  const scheduledFor = formatScheduledTime(verification.scheduled_time);
+  // The candidate's own time zone, whatever zone the invitation used.
+  const scheduledFor = formatLocalDateTime(verification.scheduled_time, { withYear: true });
 
   const [receivedAt] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
@@ -189,7 +184,7 @@ const AssessmentLobby = ({ verification, onStart, starting = false, startError =
           {scheduledFor && (
             <p className="mt-3 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700">
               <CalendarClock className="h-4 w-4 text-slate-500" aria-hidden="true" />
-              Scheduled for {scheduledFor}
+              Scheduled for {scheduledFor} (your time)
             </p>
           )}
         </header>

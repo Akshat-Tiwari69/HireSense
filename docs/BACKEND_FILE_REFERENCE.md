@@ -595,10 +595,14 @@ def send_rejection_email(candidate_email, candidate_name, reason=None):
     """Send rejection email"""
     ...
 
-def send_assessment_invitation(candidate_email, candidate_name, 
-                               assessment_link, scheduled_time, 
-                               interviewer_name=None):
-    """Send assessment invitation email"""
+def send_assessment_invitation(candidate_email, candidate_name,
+                               assessment_link, scheduled_time,
+                               interviewer_name=None, additional_info=None, *,
+                               time_zone=None, sections=None,
+                               job_title=None, schedule_id=None):
+    """Send the invitation: the time in time_zone and UTC, the start window,
+    the 60-minute limit, the sections and an assessment.ics calendar file.
+    scheduled_time is an aware datetime or an ISO string with an offset."""
     ...
 
 def send_final_decision_email(candidate_email, candidate_name, 

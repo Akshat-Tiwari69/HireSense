@@ -14,13 +14,13 @@ from urllib.parse import urlsplit
 from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
-from datetime_utils import LOCAL_TIMEZONE, parse_client_datetime
+from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from db_config import db_connection, get_connection, return_connection
 from candidate_db import (
     get_candidate_by_id,
     get_interviewer_candidates,
 )
-from assessment_questions import generate_assessment_questions
+from assessment_questions import generate_assessment_questions, section_outline
 from code_runner_config import code_runner_enabled as _code_runner_enabled
 from assessment_db import (
     AssessmentStateError,
@@ -530,7 +530,10 @@ def schedule_assessment(candidate_id):
     Schedule assessment for a candidate and generate questions immediately.
     
     Request Body:
-        - scheduled_time: ISO datetime string or formatted time
+        - scheduled_time: ISO 8601 datetime with a UTC offset (for example
+          "2026-12-15T05:00:00.000Z"); a time without one is rejected
+        - time_zone: Optional IANA time zone of the interviewer, used to show
+          the time in the invitation (default: DEFAULT_TIME_ZONE)
         - is_technical_role: Boolean (default True) - if False, no coding questions
         - additional_info: Optional custom instructions
     
@@ -546,24 +549,10 @@ def schedule_assessment(candidate_id):
                 'message': 'scheduled_time is required'
             }), 400
         
-        scheduled_time_input = data['scheduled_time']
-        if not isinstance(scheduled_time_input, str) or not scheduled_time_input.strip():
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be a valid ISO datetime string'
-            }), 400
         try:
-            scheduled_time = parse_client_datetime(scheduled_time_input)
-        except ValueError:
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be a valid ISO datetime string'
-            }), 400
-        if scheduled_time <= datetime.now(timezone.utc):
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be in the future'
-            }), 400
+            scheduled_time = _parse_future_schedule_time(data['scheduled_time'])
+        except ValueError as error:
+            return jsonify({'status': 'error', 'message': str(error)}), 400
 
         try:
             frontend_url = _assessment_frontend_url()
@@ -659,15 +648,18 @@ def schedule_assessment(candidate_id):
         claims = get_jwt()
         interviewer_name = claims.get('name', 'The Hiring Team')
         
-        # Send invitation email (use original IST time for display)
         try:
             email_sent = send_assessment_invitation(
                 candidate_email=candidate['email'],
                 candidate_name=candidate['name'],
                 assessment_link=assessment_link,
-                scheduled_time=scheduled_time_input,
+                scheduled_time=scheduled_time,
                 interviewer_name=interviewer_name,
-                additional_info=additional_info
+                additional_info=additional_info,
+                time_zone=data.get('time_zone'),
+                sections=section_outline(questions_data, is_technical_role),
+                job_title=applied_job_title or None,
+                schedule_id=scheduled_assessment_id,
             )
         except Exception as exc:
             logger.error(
@@ -708,7 +700,7 @@ def schedule_assessment(candidate_id):
                 'candidate_name': candidate['name'],
                 'scheduled_assessment_id': scheduled_assessment_id,
                 'job_id': selected_job_id,
-                'scheduled_time': scheduled_time_input,  # Return original IST time for frontend display
+                'scheduled_time': scheduled_time.isoformat(),
                 'scheduled_time_utc': scheduled_time.isoformat(),
                 'assessment_link': assessment_link,
                 'status': 'under_review',
@@ -733,32 +725,35 @@ def schedule_assessment(candidate_id):
         }), 500
 
 
-def _local_invitation_time(value):
-    """Format a stored schedule time the way invitation emails show it (local, naive)."""
-    return value.astimezone(LOCAL_TIMEZONE).strftime('%Y-%m-%dT%H:%M:00')
+def _parse_future_schedule_time(value):
+    """The requested assessment time as aware UTC.
+
+    Raises ValueError with a message for the client. A time without a UTC
+    offset is refused: it could mean any time zone.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('scheduled_time must be a valid ISO datetime string')
+    try:
+        scheduled_time = parse_client_datetime(value)
+    except NaiveDatetimeError:
+        raise ValueError(
+            'scheduled_time must include a UTC offset, such as 2026-12-15T05:00:00Z'
+        ) from None
+    except ValueError:
+        raise ValueError('scheduled_time must be a valid ISO datetime string') from None
+    if scheduled_time <= datetime.now(timezone.utc):
+        raise ValueError('scheduled_time must be in the future')
+    return scheduled_time
 
 
-def _reissue_invitation(candidate_id, scheduled_time_input=None):
+def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None):
     """Give an unstarted schedule a new link (and optionally a new time) and email it."""
     scheduled_time = None
     if scheduled_time_input is not None:
-        if not isinstance(scheduled_time_input, str) or not scheduled_time_input.strip():
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be a valid ISO datetime string',
-            }), 400
         try:
-            scheduled_time = parse_client_datetime(scheduled_time_input)
-        except ValueError:
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be a valid ISO datetime string',
-            }), 400
-        if scheduled_time <= datetime.now(timezone.utc):
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be in the future',
-            }), 400
+            scheduled_time = _parse_future_schedule_time(scheduled_time_input)
+        except ValueError as error:
+            return jsonify({'status': 'error', 'message': str(error)}), 400
     try:
         frontend_url = _assessment_frontend_url()
     except RuntimeError:
@@ -782,14 +777,19 @@ def _reissue_invitation(candidate_id, scheduled_time_input=None):
 
     # The token travels only in the URL fragment and is never logged.
     assessment_link = f"{frontend_url}/assessment#token={access_token}"
-    display_time = scheduled_time_input or _local_invitation_time(schedule['scheduled_time'])
     try:
         email_sent = send_assessment_invitation(
             candidate_email=schedule['candidate_email'],
             candidate_name=schedule['candidate_name'],
             assessment_link=assessment_link,
-            scheduled_time=display_time,
+            scheduled_time=schedule['scheduled_time'],
             interviewer_name=get_jwt().get('name', 'The Hiring Team'),
+            time_zone=time_zone,
+            sections=section_outline(
+                schedule.get('questions_data'), schedule.get('is_technical_role')
+            ),
+            job_title=schedule.get('job_title'),
+            schedule_id=schedule['schedule_id'],
         )
     except Exception as exc:
         logger.error(
@@ -811,7 +811,7 @@ def _reissue_invitation(candidate_id, scheduled_time_input=None):
         'data': {
             'candidate_id': candidate_id,
             'scheduled_assessment_id': schedule['schedule_id'],
-            'scheduled_time': display_time,
+            'scheduled_time': schedule['scheduled_time'].isoformat(),
             'scheduled_time_utc': schedule['scheduled_time'].isoformat(),
             'assessment_link': assessment_link,
             'email_sent': email_sent,
@@ -829,7 +829,7 @@ def reschedule_assessment(candidate_id):
     if not isinstance(data, dict) or 'scheduled_time' not in data:
         return jsonify({'status': 'error', 'message': 'scheduled_time is required'}), 400
     try:
-        return _reissue_invitation(candidate_id, data['scheduled_time'])
+        return _reissue_invitation(candidate_id, data['scheduled_time'], data.get('time_zone'))
     except Exception as error:
         logger.error(
             "Rescheduling failed for candidate id=%s (%s)", candidate_id, type(error).__name__
@@ -843,8 +843,12 @@ def reschedule_assessment(candidate_id):
 @require_candidate_schedule_access
 def resend_assessment_invitation(candidate_id):
     """Email a fresh link for the same time; the previous link stops working."""
+    data = request.get_json(silent=True)
     try:
-        return _reissue_invitation(candidate_id)
+        return _reissue_invitation(
+            candidate_id,
+            time_zone=data.get('time_zone') if isinstance(data, dict) else None,
+        )
     except Exception as error:
         logger.error(
             "Resending the invitation failed for candidate id=%s (%s)",

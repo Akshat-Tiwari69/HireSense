@@ -14,6 +14,7 @@ always point at the options the candidate saw.
 
 from __future__ import annotations
 
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
@@ -113,3 +114,34 @@ def generate_assessment_questions(candidate_skills, job_skills, job_title, is_te
         "coding_problem": coding_problem,
         "psychometric_scenarios": shuffle_scenario_options(psychometric_scenarios),
     }
+
+
+def _list_length(value):
+    return len(value) if isinstance(value, list) else 0
+
+
+def section_outline(questions_data, is_technical_role):
+    """The sections a candidate will see, each with its item count; empty ones are left out.
+
+    Mirrors how starting picks the questions: the schedule's stored set when it
+    has one, otherwise a freshly generated set of the standard size.
+    """
+    technical = True if is_technical_role is None else bool(is_technical_role)
+    if isinstance(questions_data, str):
+        try:
+            questions_data = json.loads(questions_data)
+        except ValueError:
+            questions_data = None
+    if isinstance(questions_data, dict) and questions_data:
+        counts = {
+            "knowledge": _list_length(questions_data.get("mcq_questions")),
+            "coding": int(bool(technical and questions_data.get("coding_problem"))),
+            "workstyle": _list_length(questions_data.get("psychometric_scenarios")),
+        }
+    else:
+        counts = {
+            "knowledge": MCQ_COUNT,
+            "coding": int(technical),
+            "workstyle": PSYCHOMETRIC_COUNT,
+        }
+    return [{"key": key, "count": count} for key, count in counts.items() if count]

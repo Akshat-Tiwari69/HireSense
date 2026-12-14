@@ -88,7 +88,7 @@ def get_absence_of_details():
                 'phone': phone or '',
                 'match_score': match_score or 0,
                 'status': status,
-                'created_at': str(created_at) if created_at else None,
+                'created_at': created_at.isoformat() if hasattr(created_at, 'isoformat') else created_at,
                 'job_id': job_id,
                 'job_title': job_title or 'N/A',
                 'missing_fields': missing,

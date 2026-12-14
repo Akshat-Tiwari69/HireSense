@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import ScheduleModal from './ScheduleModal';
 
@@ -19,7 +19,24 @@ const renderModal = (props = {}) => render(
   />,
 );
 
+const originalTimeZone = process.env.TZ;
+
+afterEach(() => {
+  if (originalTimeZone === undefined) delete process.env.TZ;
+  else process.env.TZ = originalTimeZone;
+});
+
 describe('ScheduleModal', () => {
+  it('says which time zone the picked time is in', () => {
+    process.env.TZ = 'America/New_York';
+    renderModal({ scheduleDate: '2099-01-15', scheduleTime: '09:30' });
+
+    expect(screen.getByText(/times are in your time zone, america\/new york \(gmt-5\)/i)).toBeInTheDocument();
+    const time = screen.getByText(/9:30/).closest('time');
+    expect(time).toHaveAttribute('dateTime', '2099-01-15T14:30:00.000Z');
+    expect(time).toHaveTextContent(/EST|GMT-5/);
+  });
+
   it('offers the coding exercise when scheduling', () => {
     renderModal();
 

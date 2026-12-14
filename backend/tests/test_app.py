@@ -162,3 +162,21 @@ def test_staff_token_is_revoked_after_user_update(monkeypatch):
         "role": "admin",
         "user_auth_version": "2026-07-13T04:00:00+00:00",
     }) is True
+
+
+def test_api_dates_are_iso_8601():
+    from datetime import date, datetime, timedelta, timezone
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    with app.app_context():
+        body = app.json.dumps({
+            "aware": datetime(2026, 12, 15, 10, 30, tzinfo=ist),
+            "naive": datetime(2026, 12, 15, 5, 0),
+            "day": date(2026, 12, 15),
+        })
+
+    assert app.json.loads(body) == {
+        "aware": "2026-12-15T10:30:00+05:30",
+        "naive": "2026-12-15T05:00:00+00:00",
+        "day": "2026-12-15",
+    }

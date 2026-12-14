@@ -1222,9 +1222,10 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
         """
         SELECT sa.id, sa.scheduled_time,
                sa.scheduled_time < CURRENT_TIMESTAMP - make_interval(mins => %s),
-               c.name, c.email
+               c.name, c.email, sa.is_technical_role, sa.questions_data, j.title
         FROM scheduled_assessments sa
         JOIN candidates c ON c.id = sa.candidate_id
+        LEFT JOIN job_descriptions j ON j.id = sa.job_id
         WHERE sa.candidate_id = %s
           AND sa.interviewer_id = %s
           AND sa.status = 'scheduled'
@@ -1242,13 +1243,17 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
         raise AssessmentStateError(
             "Only an assessment that has not started can be changed"
         )
-    schedule_id, scheduled_time, window_passed, name, email = row
+    (schedule_id, scheduled_time, window_passed, name, email,
+     is_technical_role, questions_data, job_title) = row
     return {
         'schedule_id': schedule_id,
         'scheduled_time': scheduled_time,
         'window_passed': bool(window_passed),
         'candidate_name': name,
         'candidate_email': email,
+        'is_technical_role': is_technical_role,
+        'questions_data': questions_data,
+        'job_title': job_title,
     }
 
 
@@ -1564,10 +1569,12 @@ def get_scheduled_assessment_by_id(scheduled_assessment_id):
         if not row:
             return None
         scheduled_time_raw = row[3]
-        scheduled_time = (
-            scheduled_time_raw.replace(' ', 'T') if isinstance(scheduled_time_raw, str)
-            else (scheduled_time_raw.strftime('%Y-%m-%dT%H:%M:%S') if scheduled_time_raw else None)
-        )
+        if hasattr(scheduled_time_raw, 'isoformat'):
+            scheduled_time = scheduled_time_raw.isoformat()
+        elif isinstance(scheduled_time_raw, str):
+            scheduled_time = scheduled_time_raw.replace(' ', 'T')
+        else:
+            scheduled_time = None
         questions_data = row[7]
         if isinstance(questions_data, str):
             try:

@@ -28,6 +28,7 @@ import WorkspaceShell from '../components/workspace/WorkspaceShell';
 import MetricCard from '../components/workspace/MetricCard';
 import StatusBadge from '../components/workspace/StatusBadge';
 import { resolveCandidateStatus } from '../lib/assessment';
+import { browserTimeZone, formatLocalDateTime, localDateTimeToIso } from '../lib/datetime';
 
 const getScoreBadgeColor = (score) => {
   if (score >= 85) return 'border-emerald-200 bg-emerald-50 text-emerald-700';
@@ -307,7 +308,9 @@ const InterviewerDashboardPage = () => {
   const handleResend = useCallback(async (candidate) => {
     setBusyCandidateId(candidate.id);
     try {
-      const response = await api.post(`/api/interviewer/candidates/${candidate.id}/schedule/resend`);
+      const response = await api.post(`/api/interviewer/candidates/${candidate.id}/schedule/resend`, {
+        time_zone: browserTimeZone(),
+      });
       const data = response?.data?.data || {};
       showLinkToast(
         data.email_sent ? 'New link sent' : 'New link created',
@@ -376,7 +379,10 @@ const InterviewerDashboardPage = () => {
   }, [setRealtimeCandidates, toast]);
 
   const handleSchedule = useCallback(async () => {
-    if (!scheduleDate || !scheduleTime) {
+    // The picked date and time are the interviewer's local time. The API gets
+    // the UTC instant, and the time zone so the invitation can name it.
+    const scheduledAt = localDateTimeToIso(scheduleDate, scheduleTime);
+    if (!scheduledAt) {
       toast({
         variant: 'destructive',
         title: 'Missing information',
@@ -386,15 +392,17 @@ const InterviewerDashboardPage = () => {
     }
 
     setSchedulingLoading(true);
-    const scheduledDateTime = `${scheduleDate}T${scheduleTime}:00`;
+    const timeZone = browserTimeZone();
     const isReschedule = scheduleMode === 'reschedule';
     try {
       const response = isReschedule
         ? await api.post(`/api/interviewer/candidates/${selectedCandidate.id}/schedule/reschedule`, {
-          scheduled_time: scheduledDateTime,
+          scheduled_time: scheduledAt,
+          time_zone: timeZone,
         })
         : await api.post(`/api/interviewer/candidates/${selectedCandidate.id}/schedule`, {
-          scheduled_time: scheduledDateTime,
+          scheduled_time: scheduledAt,
+          time_zone: timeZone,
           is_technical_role: codingAvailable && includeCoding,
         });
       setRealtimeCandidates(prev => prev.map(c =>
@@ -402,7 +410,7 @@ const InterviewerDashboardPage = () => {
           ? {
             ...c,
             status: 'Scheduled',
-            assessmentScheduled: scheduledDateTime,
+            assessmentScheduled: response?.data?.data?.scheduled_time || scheduledAt,
             ...(isReschedule ? {} : { isTechnicalRole: codingAvailable && includeCoding }),
           }
           : c
@@ -413,7 +421,7 @@ const InterviewerDashboardPage = () => {
         : 'You can also share the link directly.';
       showLinkToast(
         isReschedule ? 'Assessment rescheduled' : 'Assessment scheduled',
-        `${isReschedule ? 'Moved to' : 'Invitation sent for'} ${scheduleDate} at ${scheduleTime}. ${emailNote}`,
+        `${isReschedule ? 'Moved to' : 'Invitation sent for'} ${formatLocalDateTime(scheduledAt)}. ${emailNote}`,
         data.assessment_link,
       );
     } catch (err) {

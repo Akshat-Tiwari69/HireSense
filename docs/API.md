@@ -214,8 +214,26 @@ Schedule an assessment and generate AI-tailored questions.
 | `scheduled_time` | string | Yes | ISO 8601 datetime |
 | `is_technical_role` | boolean | No | Default `true`. Disables coding section when `false` |
 | `additional_info` | string | No | Extra context for AI question generation |
+| `time_zone` | string | No | The interviewer's IANA time zone, such as `Europe/London`. The invitation shows the time in it and in UTC. Default: `DEFAULT_TIME_ZONE`, else `Asia/Kolkata` |
 
-**Response:** `data.{scheduled_assessment_id, assessment_link, email_sent}`
+**Response:** `data.{scheduled_assessment_id, scheduled_time, assessment_link, email_sent}`,
+with `scheduled_time` in ISO 8601 UTC.
+
+`scheduled_time` must include a UTC offset, such as `2026-12-15T05:00:00.000Z`
+(what `Date.toISOString()` sends). A time without an offset is rejected, since
+it could mean any time zone.
+
+The invitation email names the role, the time with its zone, the start window,
+the 60-minute limit and the sections, and attaches `assessment.ics`. The calendar
+file never contains the assessment link.
+
+| Method | Path | Body | Description |
+|--------|------|------|-------------|
+| `POST` | `/api/interviewer/candidates/:candidate_id/schedule/reschedule` | `scheduled_time`, optional `time_zone` | Move an unstarted or missed assessment; emails a new link |
+| `POST` | `/api/interviewer/candidates/:candidate_id/schedule/resend` | optional `time_zone` | Email a new link for the same time; the old link stops working |
+| `POST` | `/api/interviewer/candidates/:candidate_id/schedule/cancel` | none | Cancel an unstarted or missed assessment |
+
+All API dates and times are ISO 8601 with their offset.
 
 ### Assessment results
 
@@ -368,7 +386,7 @@ Finalize the assessment and calculate scores.
 | `employment_type` | string | No |
 | `experience_level` | string | No |
 | `salary_range` | string | No |
-| `closes_at` | ISO datetime string | No; active roles must close in the future |
+| `closes_at` | ISO 8601 datetime with a UTC offset | No; active roles must close in the future |
 | `role_complexity_level` | string | No; defaults to `intermediate` |
 
 `location` was a misleading legacy name and is rejected by write endpoints.

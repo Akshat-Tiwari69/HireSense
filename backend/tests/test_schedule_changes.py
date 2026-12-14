@@ -52,7 +52,7 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
     install, holder = fake_db
     new_time = SCHEDULE_TIME + timedelta(days=1)
     cursor = install([
-        (11, SCHEDULE_TIME, True, "Asha", "asha@example.test"),
+        (11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst"),
         (new_time,),
     ])
 
@@ -62,6 +62,7 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
 
     lock_sql, lock_params = cursor.executed[0]
     assert "sa.status = 'scheduled'" in lock_sql and "FOR UPDATE OF sa, c" in lock_sql
+    assert "LEFT JOIN job_descriptions j ON j.id = sa.job_id" in lock_sql
     assert lock_params == (assessment_db.START_WINDOW_MINUTES, 5, 7)
     update_sql, update_params = cursor.executed[1]
     assert update_sql.startswith("UPDATE scheduled_assessments SET scheduled_time = COALESCE")
@@ -73,11 +74,13 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
     assert holder["committed"] is True
     assert result["scheduled_time"] == new_time
     assert result["candidate_email"] == "asha@example.test"
+    assert result["job_title"] == "Data Analyst"
+    assert result["is_technical_role"] is True
 
 
 def test_resend_without_a_new_time_needs_an_open_start_window(fake_db):
     install, holder = fake_db
-    install([(11, SCHEDULE_TIME, True, "Asha", "asha@example.test")])
+    install([(11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst")])
 
     with pytest.raises(assessment_db.AssessmentStateError, match="start window has passed"):
         assessment_db.reissue_assessment_invitation(5, 7, "new-token")
@@ -93,7 +96,7 @@ def test_started_or_missing_schedules_cannot_be_changed(fake_db):
 
 def test_cancel_invalidates_the_link_frees_the_candidate_and_audits(fake_db):
     install, holder = fake_db
-    cursor = install([(11, SCHEDULE_TIME, False, "Asha", "asha@example.test")])
+    cursor = install([(11, SCHEDULE_TIME, False, "Asha", "asha@example.test", True, None, None)])
 
     schedule = assessment_db.cancel_scheduled_assessment(5, 7, ip_address="203.0.113.9")
 
@@ -188,6 +191,8 @@ def test_reschedule_emails_a_new_link_for_the_new_time(monkeypatch, interviewer_
         return {
             "schedule_id": 11, "scheduled_time": scheduled_time, "window_passed": True,
             "candidate_name": "Asha", "candidate_email": "asha@example.test",
+            "is_technical_role": False, "job_title": "Data Analyst",
+            "questions_data": {"mcq_questions": [{}] * 10, "psychometric_scenarios": [{}] * 3},
         }
 
     monkeypatch.setattr(interviewer_routes, "reissue_assessment_invitation", reissue)
@@ -196,10 +201,15 @@ def test_reschedule_emails_a_new_link_for_the_new_time(monkeypatch, interviewer_
         lambda **kwargs: calls.setdefault("email", kwargs) is not None,
     )
 
+    # A browser in New York sends its local time with its offset.
+    new_york = timezone(timedelta(hours=-5))
     response = interviewer_app.test_client().post(
         "/api/interviewer/candidates/5/schedule/reschedule",
         headers=_headers(interviewer_app),
-        json={"scheduled_time": future.isoformat()},
+        json={
+            "scheduled_time": future.astimezone(new_york).isoformat(),
+            "time_zone": "America/New_York",
+        },
     )
 
     assert response.status_code == 200
@@ -207,8 +217,17 @@ def test_reschedule_emails_a_new_link_for_the_new_time(monkeypatch, interviewer_
     token = calls["reissue"][2]
     assert calls["reissue"][:2] == (5, 7) and calls["reissue"][3] == future
     assert data["assessment_link"] == f"https://hiresense.example.test/assessment#token={token}"
-    assert calls["email"]["assessment_link"] == data["assessment_link"]
-    assert calls["email"]["interviewer_name"] == "Riya"
+    assert data["scheduled_time"] == future.isoformat()
+    email = calls["email"]
+    assert email["assessment_link"] == data["assessment_link"]
+    assert email["interviewer_name"] == "Riya"
+    assert email["scheduled_time"] == future
+    assert email["time_zone"] == "America/New_York"
+    assert email["job_title"] == "Data Analyst"
+    assert email["schedule_id"] == 11
+    assert email["sections"] == [
+        {"key": "knowledge", "count": 10}, {"key": "workstyle", "count": 3},
+    ]
     assert data["email_sent"] is True
 
 
@@ -217,7 +236,12 @@ def test_reschedule_emails_a_new_link_for_the_new_time(monkeypatch, interviewer_
     [
         ({}, "scheduled_time is required"),
         ({"scheduled_time": "not a date"}, "scheduled_time must be a valid ISO datetime string"),
-        ({"scheduled_time": "2020-01-01T10:00:00"}, "scheduled_time must be in the future"),
+        ({"scheduled_time": 1734238800}, "scheduled_time must be a valid ISO datetime string"),
+        (
+            {"scheduled_time": "2099-01-01T10:00:00"},
+            "scheduled_time must include a UTC offset, such as 2026-12-15T05:00:00Z",
+        ),
+        ({"scheduled_time": "2020-01-01T10:00:00Z"}, "scheduled_time must be in the future"),
     ],
 )
 def test_reschedule_validates_the_new_time(monkeypatch, interviewer_app, body, message):
@@ -252,15 +276,22 @@ def test_resend_keeps_the_time_and_returns_the_link_when_email_fails(monkeypatch
     monkeypatch.setattr(interviewer_routes, "send_assessment_invitation", failing_email)
 
     response = interviewer_app.test_client().post(
-        "/api/interviewer/candidates/5/schedule/resend", headers=_headers(interviewer_app)
+        "/api/interviewer/candidates/5/schedule/resend",
+        headers=_headers(interviewer_app),
+        json={"time_zone": "Europe/London"},
     )
 
     assert response.status_code == 200
     data = response.get_json()["data"]
     assert data["email_sent"] is False
     assert data["assessment_link"].startswith("https://hiresense.example.test/assessment#token=")
-    # 05:00 UTC is 10:30 in the invitation's local time.
-    assert sent["scheduled_time"] == "2026-12-20T10:30:00"
+    assert data["scheduled_time"] == "2026-12-20T05:00:00+00:00"
+    # The email gets the stored instant and shows it in the interviewer's zone.
+    assert sent["scheduled_time"] == SCHEDULE_TIME
+    assert sent["time_zone"] == "Europe/London"
+    assert sent["schedule_id"] == 11
+    # Without a stored question set, the standard technical outline is described.
+    assert [section["key"] for section in sent["sections"]] == ["knowledge", "coding", "workstyle"]
 
 
 def test_resend_after_the_window_passed_asks_for_a_new_time(monkeypatch, interviewer_app):

@@ -1,0 +1,77 @@
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  browserTimeZone,
+  describeTimeZone,
+  isoToLocalInputValue,
+  localDateTimeToIso,
+  localInputValueToIso,
+} from './datetime';
+
+const originalTimeZone = process.env.TZ;
+
+// Node applies a new TZ to Date and Intl as soon as it is assigned.
+const useTimeZone = (zone) => {
+  process.env.TZ = zone;
+};
+
+afterEach(() => {
+  if (originalTimeZone === undefined) delete process.env.TZ;
+  else process.env.TZ = originalTimeZone;
+});
+
+describe('scheduling from browsers in different time zones', () => {
+  it.each([
+    ['Asia/Kolkata', '2026-12-15T05:00:00.000Z'],
+    ['America/New_York', '2026-12-15T15:30:00.000Z'],
+    ['Europe/London', '2026-12-15T10:30:00.000Z'],
+    ['Australia/Sydney', '2026-12-14T23:30:00.000Z'],
+  ])('sends 10:30 on 15 Dec in %s as the right UTC instant', (zone, instant) => {
+    useTimeZone(zone);
+    expect(browserTimeZone()).toBe(zone);
+    expect(localDateTimeToIso('2026-12-15', '10:30')).toBe(instant);
+    expect(localInputValueToIso('2026-12-15T10:30')).toBe(instant);
+  });
+
+  it('follows summer time', () => {
+    useTimeZone('Europe/London');
+    expect(localDateTimeToIso('2026-07-01', '10:30')).toBe('2026-07-01T09:30:00.000Z');
+  });
+
+  it('turns missing or malformed input into null', () => {
+    expect(localDateTimeToIso('', '10:30')).toBeNull();
+    expect(localDateTimeToIso('2026-12-15', '')).toBeNull();
+    expect(localInputValueToIso('')).toBeNull();
+    expect(localInputValueToIso('tomorrow')).toBeNull();
+    expect(localInputValueToIso('2026-12-15T10:30:00Z')).toBeNull();
+  });
+});
+
+describe('isoToLocalInputValue', () => {
+  it('shows a stored instant as local wall time', () => {
+    useTimeZone('America/New_York');
+    expect(isoToLocalInputValue('2026-07-16T10:00:00+00:00')).toBe('2026-07-16T06:00');
+    useTimeZone('Asia/Kolkata');
+    expect(isoToLocalInputValue('2026-07-16T10:00:00Z')).toBe('2026-07-16T15:30');
+  });
+
+  it('round-trips through the form', () => {
+    useTimeZone('Australia/Sydney');
+    const stored = '2026-12-14T23:30:00.000Z';
+    expect(localInputValueToIso(isoToLocalInputValue(stored))).toBe(stored);
+  });
+
+  it('keeps empty and invalid values out of datetime-local inputs', () => {
+    expect(isoToLocalInputValue(null)).toBe('');
+    expect(isoToLocalInputValue('not-a-date')).toBe('');
+  });
+});
+
+describe('describeTimeZone', () => {
+  it('names the zone and its offset', () => {
+    useTimeZone('Asia/Kolkata');
+    expect(describeTimeZone(new Date('2026-12-15T05:00:00Z'))).toBe('Asia/Kolkata (GMT+5:30)');
+    useTimeZone('America/New_York');
+    expect(describeTimeZone(new Date('2026-12-15T05:00:00Z'))).toBe('America/New York (GMT-5)');
+  });
+});

@@ -1,6 +1,7 @@
 """Least-privilege contracts for interviewer candidate access."""
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 import pytest
 from flask import Flask
@@ -656,29 +657,57 @@ def test_successful_invitation_preserves_schedule_response(monkeypatch, intervie
             "skills": [],
         },
     )
-    monkeypatch.setattr(interviewer_routes, "_get_schedule_job_context", lambda *_args: None)
+    monkeypatch.setattr(
+        interviewer_routes,
+        "_get_schedule_job_context",
+        lambda *_args: {"id": 4, "title": "Data Analyst", "required_skills": []},
+    )
     monkeypatch.setattr(
         interviewer_routes,
         "generate_assessment_questions",
-        lambda **_kwargs: {"mcq_questions": [], "psychometric_scenarios": []},
+        lambda **_kwargs: {
+            "mcq_questions": [{}] * 10, "coding_problem": None, "psychometric_scenarios": [{}] * 3,
+        },
     )
     monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
-    monkeypatch.setattr(interviewer_routes, "create_scheduled_assessment", lambda **_kwargs: 17)
-    monkeypatch.setattr(interviewer_routes, "send_assessment_invitation", lambda **_kwargs: True)
+    created = {}
+    monkeypatch.setattr(
+        interviewer_routes,
+        "create_scheduled_assessment",
+        lambda **kwargs: created.update(kwargs) or 17,
+    )
+    emails = []
+    monkeypatch.setattr(
+        interviewer_routes,
+        "send_assessment_invitation",
+        lambda **kwargs: emails.append(kwargs) or True,
+    )
 
+    # A browser in Los Angeles: midnight there is 08:00 UTC.
     response = interviewer_app.test_client().post(
         "/api/interviewer/candidates/3/schedule",
         headers=_headers(interviewer_app, user_id=7),
         json={
-            "scheduled_time": "2099-01-01T00:00:00Z",
+            "scheduled_time": "2099-01-01T00:00:00-08:00",
+            "time_zone": "America/Los_Angeles",
             "is_technical_role": False,
         },
     )
 
     assert response.status_code == 201
-    assert response.get_json()["data"]["assessment_link"] == (
-        "https://hire.example.test/assessment#token=secret"
-    )
+    data = response.get_json()["data"]
+    assert data["assessment_link"] == "https://hire.example.test/assessment#token=secret"
+    instant = datetime(2099, 1, 1, 8, 0, tzinfo=timezone.utc)
+    assert created["scheduled_time"] == instant
+    assert data["scheduled_time"] == "2099-01-01T08:00:00+00:00"
+    (email,) = emails
+    assert email["scheduled_time"] == instant
+    assert email["time_zone"] == "America/Los_Angeles"
+    assert email["job_title"] == "Data Analyst"
+    assert email["schedule_id"] == 17
+    assert email["sections"] == [
+        {"key": "knowledge", "count": 10}, {"key": "workstyle", "count": 3},
+    ]
 
 
 def test_resume_download_rejects_database_path_outside_upload_root(

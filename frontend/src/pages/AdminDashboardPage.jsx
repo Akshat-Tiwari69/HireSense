@@ -6,7 +6,7 @@ import {
   AlertTriangle, Upload, BookOpen,
 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
-import { toJobClosingInputValue } from '../lib/jobs';
+import { isoToLocalInputValue, localInputValueToIso } from '../lib/datetime';
 import { api } from '../services/api';
 import LoadingScreen from '../components/common/LoadingScreen';
 import { useAuth } from '../contexts/AuthContext';
@@ -503,7 +503,8 @@ const AdminDashboardPage = () => {
         min_experience: parseInt(jobForm.min_experience) || 0,
         max_experience: jobForm.max_experience ? parseInt(jobForm.max_experience) : null,
         sector_id: jobForm.sector_id && jobForm.sector_id !== 'none' ? parseInt(jobForm.sector_id) : null,
-        closes_at: jobForm.closes_at || null
+        // The form shows local time; the API stores the instant.
+        closes_at: localInputValueToIso(jobForm.closes_at)
       };
       if (editingJob) {
         await api.put(`/api/jobs/postings/${editingJob.id}`, payload);
@@ -539,7 +540,7 @@ const AdminDashboardPage = () => {
       sector_id: job.sector_id ? String(job.sector_id) : '',
       status: job.status || 'active', employment_type: job.employment_type || 'full-time',
       experience_level: job.experience_level || 'mid', salary_range: job.salary_range || '',
-      closes_at: toJobClosingInputValue(job.closes_at),
+      closes_at: isoToLocalInputValue(job.closes_at),
       role_complexity_level: job.role_complexity_level || 'intermediate'
     });
     setJobModalOpen(true);

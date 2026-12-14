@@ -1,4 +1,4 @@
-import { Calendar, CheckCircle, Clock, Code, Loader } from 'lucide-react';
+import { Calendar, CheckCircle, Clock, Code, Globe, Loader } from 'lucide-react';
 
 import { Button } from '../ui/button';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
+import { describeTimeZone, formatLocalDateTime } from '../../lib/datetime';
 
 const getLocalDateInputValue = (date) => {
   const localDate = new Date(date.getTime() - (date.getTimezoneOffset() * 60_000));
@@ -114,6 +115,14 @@ const ScheduleModal = ({
             </div>
           </div>
 
+          <p className="-mt-2 flex items-start gap-2 text-xs text-muted-foreground">
+            <Globe className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              Times are in your time zone, {describeTimeZone(scheduledDateTime || now)}. The
+              invitation names it, and the candidate&apos;s link shows the time in their own zone.
+            </span>
+          </p>
+
           {isReschedule ? null : (
             <label
               htmlFor="assessment-include-coding"
@@ -151,16 +160,10 @@ const ScheduleModal = ({
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.12em] text-emerald-700">Assessment time</p>
                 <time
-                  dateTime={`${scheduleDate}T${scheduleTime}`}
+                  dateTime={scheduledDateTime.toISOString()}
                   className="mt-1 block text-sm font-medium text-emerald-950"
                 >
-                  {scheduledDateTime.toLocaleString(undefined, {
-                    weekday: 'long',
-                    month: 'short',
-                    day: 'numeric',
-                    hour: 'numeric',
-                    minute: '2-digit',
-                  })}
+                  {formatLocalDateTime(scheduledDateTime)}
                 </time>
               </div>
             </div>
