@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from storage_config import get_upload_root
-from code_runner_config import code_runner_enabled
+from code_runner_config import code_runner_status
 from demo_mode import demo_mode_enabled
 
 # Load environment variables
@@ -294,14 +294,14 @@ def readiness_check():
         return jsonify({
             'status': 'ready',
             'database': 'ok',
-            'code_runner': 'enabled' if code_runner_enabled() else 'disabled',
+            'code_runner': code_runner_status(),
         }), 200
     except Exception:
         logger.warning("Readiness check failed: database unavailable", exc_info=True)
         return jsonify({
             'status': 'not_ready',
             'database': 'unavailable',
-            'code_runner': 'enabled' if code_runner_enabled() else 'disabled',
+            'code_runner': code_runner_status(),
         }), 503
     finally:
         if conn:

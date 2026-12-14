@@ -1,5 +1,7 @@
 """Application-level smoke and health-contract tests."""
 
+import pytest
+
 import app as app_module
 from app import app
 
@@ -80,6 +82,36 @@ def test_readiness_reports_database_success_and_disabled_code_runner(monkeypatch
         "code_runner": "disabled",
     }
     assert connection.closed is True
+
+
+@pytest.mark.parametrize("runner_status", ["enabled", "unavailable", "checking"])
+def test_readiness_reports_the_runner_probe_without_failing_on_it(monkeypatch, runner_status):
+    class Cursor:
+        def execute(self, query):
+            assert query == "SELECT 1"
+
+        def fetchone(self):
+            return (1,)
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_module, "get_connection", Connection)
+    monkeypatch.setattr(app_module, "code_runner_status", lambda: runner_status)
+
+    response = app.test_client().get("/api/health/ready")
+
+    # A broken runner only blocks coding; the deploy must not roll back for it.
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "status": "ready",
+        "database": "ok",
+        "code_runner": runner_status,
+    }
 
 
 def test_readiness_reports_database_failure(monkeypatch):

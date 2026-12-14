@@ -1,0 +1,59 @@
+name: Production health
+
+# Checks the live site's readiness every 30 minutes. A failed run means the
+# database is unreachable or the code runner is switched on but not running
+# programs; GitHub emails a failed scheduled run to whoever last changed the
+# schedule below. A deliberately disabled runner ("disabled") is not a failure.
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: production-health
+  cancel-in-progress: false
+
+jobs:
+  readiness:
+    if: github.repository == 'Akshat-Tiwari69/HireSense'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check readiness and the code runner
+        env:
+          HEALTH_URL: ${{ vars.HIRESENSE_HEALTH_URL || 'https://hiresense.tiwaribabu.in/api/health/ready' }}
+        shell: python
+        run: |
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.request
+
+          url = os.environ["HEALTH_URL"]
+          problem = "no answer"
+          # The runner probe is cached for 30 s, so retries span a fresh probe.
+          for attempt in range(3):
+              if attempt:
+                  time.sleep(40)
+              try:
+                  with urllib.request.urlopen(url, timeout=20) as response:
+                      body = json.load(response)
+              except urllib.error.HTTPError as error:
+                  problem = f"HTTP {error.code}"
+                  continue
+              except (OSError, ValueError) as error:
+                  problem = f"{type(error).__name__}: {error}"
+                  continue
+              runner = body.get("code_runner")
+              if body.get("status") == "ready" and runner in ("enabled", "disabled"):
+                  print(f"Ready. Database {body.get('database')}, code runner {runner}.")
+                  raise SystemExit(0)
+              problem = (
+                  f"status={body.get('status')} database={body.get('database')} "
+                  f"code_runner={runner}"
+              )
+          print(f"::error::Production is unhealthy ({problem}). See deploy/README.md.")
+          raise SystemExit(1)

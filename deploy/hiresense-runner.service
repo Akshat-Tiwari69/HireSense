@@ -1,0 +1,75 @@
+[Unit]
+Description=HireSense code runner (sandboxed Python and JavaScript)
+Documentation=file:///opt/hiresense/current/deploy/README.md
+Requires=hiresense-runner.socket
+After=hiresense-runner.socket
+
+[Service]
+Type=simple
+User=hiresense-runner
+Group=hiresense-runner
+ExecStart=/usr/bin/python3 -I /usr/local/lib/hiresense-runner/hiresense_runner.py
+# Two slots run as uids 61000 and 61001. They must not belong to any account.
+Environment=RUNNER_UID_BASE=61000 RUNNER_SLOTS=2
+Environment=RUNNER_PYTHON=/usr/bin/python3 RUNNER_NODE=/usr/bin/node
+RuntimeDirectory=hiresense-runner
+RuntimeDirectoryMode=0711
+UMask=0077
+Restart=on-failure
+RestartSec=2s
+# 78 means the self-test found an unsafe host; restarting cannot fix that.
+RestartPreventExitStatus=78
+TimeoutStopSec=10s
+
+# Everything below also confines candidate code, which runs as children of
+# this service.
+
+# Only switching to the slot uids; candidate code drops even these.
+AmbientCapabilities=CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+
+# No network at all: no interfaces, and no new IP sockets.
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+
+# Read-only system; no homes, HireSense secrets, uploads or TLS keys; a small
+# private /tmp and /dev/shm that cannot hold executables.
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=-/etc/hiresense -/var/lib/hiresense -/opt/hiresense -/var/lib/caddy -/etc/caddy
+TemporaryFileSystem=/tmp:mode=1777,size=64M,nosuid,nodev,noexec
+TemporaryFileSystem=/dev/shm:mode=1777,size=16M,nosuid,nodev,noexec
+PrivateDevices=true
+PrivateIPC=true
+RemoveIPC=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Caps for the runner and all candidate code together, so the API on this
+# one-vCPU host always keeps CPU and memory. Lower MemoryMax= (or the slots)
+# on hosts with less than 2 GB of RAM.
+CPUQuota=50%
+MemoryMax=640M
+MemorySwapMax=0
+TasksMax=96
+LimitNOFILE=1024
+# The kernel's OOM killer prefers candidate code (it runs with oom_score_adj
+# 1000); keep the runner up when it acts.
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

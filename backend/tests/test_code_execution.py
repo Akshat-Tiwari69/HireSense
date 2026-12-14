@@ -155,12 +155,14 @@ def test_code_execution_runs_only_assigned_visible_example(monkeypatch):
     assert response.get_json()["data"] == {
         "exit_code": 0,
         "expected": "4",
+        "message": None,
         "output": "4",
         "passed": True,
         "stderr": "",
         "stdout": "doubling",
     }
     payload = captured["payload"]
+    assert payload["files"][0]["name"] == "main.py"
     assert "_hs_result = solve(2)" in payload["files"][0]["content"]
     assert "99" not in payload["files"][0]["content"]
     assert payload["version"] == "*"

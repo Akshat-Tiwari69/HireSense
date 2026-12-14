@@ -104,16 +104,123 @@ file. Likewise, pushes to
 systemd, the root-owned deployment command, or database migrations require a
 separate audited administrator install.
 
-The current ARM host has no safely working Piston runtime, so technical-assessment
-scheduling is deliberately disabled while non-technical hiring remains available.
-`/api/health/ready` reports `code_runner: disabled` alongside database readiness.
-Do not set `CODE_RUNNER_ENABLED=true` until `CODE_RUNNER_URL` points to an isolated,
-healthy runner; enabling it also requires removing the systemd safety override.
+Technical assessments stay off (`CODE_RUNNER_ENABLED=false`) until the code
+runner below is installed; non-technical hiring works without it.
 
 The single Eventlet worker is intentional on the one-vCPU host and preserves
 in-process Socket.IO room state. Public WebRTC currently uses STUN only; a TURN
 service is still required for reliable proctor video across restrictive or
 symmetric NAT networks.
+
+## Code runner
+
+Coding questions run candidate code in `deploy/runner/hiresense_runner.py`, a
+small runner that speaks the part of Piston's v2 API the backend uses. Piston
+itself has no working runtimes on this ARM host. The runner needs only the
+system `python3` (3.10 or newer), `node`, util-linux (`prlimit`, `setpriv`,
+`choom`) and systemd 248 or newer (Ubuntu 22.04, Debian 12 or later).
+
+Candidate code is confined twice. `hiresense-runner.service` gives the runner and
+everything it starts no network, a read-only system without homes, secrets or
+uploads, a private 64 MB `/tmp` that cannot hold programs, a system-call filter,
+and at most half of one CPU, 640 MB of memory and 96 tasks, so the API always
+keeps the rest. Each program then runs as one of two otherwise unused uids
+(61000 and 61001), with no capabilities, 3 s of time and CPU, 256 MB of memory,
+32 processes, 1 MB files and 64 KB of output. When a program ends, everything
+left under its uid is killed and its files are deleted. The runner refuses to
+start unless a self-test proves this on the host.
+
+Each candidate has at most one program running at a time (in the public demo,
+each visitor address too), and a solution's test cases are scored one after
+another, so one candidate never holds more than one of the two slots. A hostile
+submission of ten endless loops takes about 30 s to score while other
+candidates' code keeps running in the second slot.
+
+Install it as an administrator change, from the release being deployed:
+
+```bash
+cd /opt/hiresense/current
+sudo useradd --system --no-create-home --home-dir /nonexistent \
+  --shell /usr/sbin/nologin hiresense-runner
+getent passwd 61000 61001; getent group 61000 61001   # must print nothing
+sudo install -D -m 0644 -o root -g root deploy/runner/hiresense_runner.py \
+  /usr/local/lib/hiresense-runner/hiresense_runner.py
+sudo install -m 0644 -o root -g root deploy/hiresense-runner.socket \
+  deploy/hiresense-runner.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now hiresense-runner.socket hiresense-runner.service
+sudo journalctl -u hiresense-runner.service -n 20   # "Self-test passed (sandbox mode)"
+```
+
+Then attack it. This sends a fork bomb, memory bombs, an endless loop, an output
+flood, a disk fill, network and secret reads, and attempts to kill the runner or
+outlive a run, and takes about a minute:
+
+```bash
+sudo python3 -I /opt/hiresense/current/deploy/runner/runner_selftest.py
+```
+
+Continue only when it prints `18/18 checks passed`. Then switch coding on in
+`/etc/hiresense/hiresense.env`:
+
+```dotenv
+CODE_RUNNER_ENABLED=true
+CODE_RUNNER_URL=http://127.0.0.1:2000/api/v2/execute
+```
+
+and install the current backend unit, which no longer forces the runner off:
+
+```bash
+sudo install -m 0644 -o root -g root deploy/hiresense.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart hiresense.service
+curl -s http://127.0.0.1:5000/api/health/ready   # "code_runner": "enabled"
+```
+
+**Monitoring.** `/api/health/ready` reports `code_runner` as `enabled` (it ran a
+test program in the last 30 s), `unavailable` (switched on but not running
+programs, so coding questions fail), `disabled`, or briefly `checking`. A
+broken runner never fails readiness or a deploy. The `Production health`
+workflow checks the live endpoint every 30 minutes and fails when the database
+or a switched-on runner is down; GitHub emails failed scheduled runs to the
+person who added or last changed the schedule. Set the repository variable
+`HIRESENSE_HEALTH_URL` if the domain changes. `journalctl -u
+hiresense-runner.service` logs one line per run (language, status, exit code,
+time), never the code.
+
+**Kill switch.** To stop all code execution at once:
+
+```bash
+sudo systemctl stop hiresense-runner.socket hiresense-runner.service
+```
+
+Runs then fail and coding answers are not saved ("please retry"). To also stop
+scheduling technical assessments, set `CODE_RUNNER_ENABLED=false` and restart
+`hiresense.service`. Undo with
+`sudo systemctl start hiresense-runner.socket hiresense-runner.service`.
+
+**Upgrades.** Releases do not update the runner, which runs outside
+`/opt/hiresense`. When a release changes `deploy/runner/` or its units, repeat
+the two `install` commands, run `systemctl daemon-reload` if a unit changed,
+then `sudo systemctl restart hiresense-runner.service` and the attack script.
+Restart it after upgrading Python or Node.js too, so the self-test runs again.
+A restart ends programs that are running, so do it between assessments.
+
+**Public demo.** The demo follows the same switch. Because demo visitors can
+create their own assessments, `DEMO_MODE=true` also limits each visitor address
+to one running program, on top of the usual limits (30 runs a minute per
+address; 6 scored saves a minute and 30 an hour per assessment). Leave
+`CODE_RUNNER_ENABLED=false` to keep code execution out of the demo; technical
+roles then cannot be scheduled there.
+
+**Troubleshooting.** If the runner exits with status 78, its log says what it
+refused: a missing `node` (set `Environment=RUNNER_NODE=/path/to/node` with
+`sudo systemctl edit hiresense-runner.service`; the path must be outside `/home`,
+`/root` and `/opt/hiresense`), a slot id that belongs to an account or group (set
+`RUNNER_UID_BASE` the same way), or code that could reach the network (the unit
+is missing or systemd is too old). If port 2000 is taken, change `ListenStream=`
+in the socket and `CODE_RUNNER_URL` together. The runner exits by itself and
+systemd restarts it if it ever cannot clean a slot.
 
 ## Public demo deployment
 

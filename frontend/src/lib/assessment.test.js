@@ -116,4 +116,14 @@ describe('assessment utilities', () => {
       .toBe('Error:\nNameError\nExpected: 4\nResult: Not passed');
     expect(describeRunResult({})).toBe('(No output)\nExpected: —\nResult: Not passed');
   });
+
+  it('explains a run the code runner stopped', () => {
+    expect(describeRunResult({
+      output: null,
+      stdout: 'starting',
+      message: 'Time limit exceeded (3000 ms)',
+      expected: '4',
+      passed: false,
+    })).toBe('Printed:\nstarting\nStopped: Time limit exceeded (3000 ms)\nExpected: 4\nResult: Not passed');
+  });
 });

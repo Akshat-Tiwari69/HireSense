@@ -57,8 +57,13 @@ def _normalise_score(value, field_name):
     return score
 
 
-def _lock_active_assessment(cursor, assessment_id):
-    """Serialize response writes and reject inactive or expired assessments."""
+def _lock_active_assessment(cursor, assessment_id, grace_seconds=0):
+    """Serialize response writes and reject inactive or expired assessments.
+
+    ``grace_seconds`` extends the time limit by how long the request has been
+    running, so an answer that arrived in time is not rejected because it took
+    a while to score.
+    """
     cursor.execute(
         """
         SELECT status,
@@ -73,7 +78,7 @@ def _lock_active_assessment(cursor, assessment_id):
         WHERE id = %s
         FOR UPDATE
         """,
-        (ASSESSMENT_DURATION_SECONDS, assessment_id),
+        (ASSESSMENT_DURATION_SECONDS + max(int(grace_seconds), 0), assessment_id),
     )
     row = cursor.fetchone()
     if not row:
@@ -432,11 +437,15 @@ def get_saved_psychometric_answers(assessment_id):
 #                        RESPONSE TRACKING — CODING
 # ============================================================================
 
-def save_coding_submission(assessment_id, problem_id, language, code, test_cases_passed, total_test_cases):
+def save_coding_submission(
+    assessment_id, problem_id, language, code, test_cases_passed, total_test_cases,
+    scoring_seconds=0,
+):
+    """Save a scored solution; ``scoring_seconds`` is how long scoring took."""
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
-            _lock_active_assessment(cursor, assessment_id)
+            _lock_active_assessment(cursor, assessment_id, grace_seconds=scoring_seconds)
             cursor.execute(
                 """
                 INSERT INTO coding_submissions (

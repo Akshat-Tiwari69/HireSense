@@ -82,7 +82,8 @@ transaction and explicit row locks where concurrent requests can race.
 4. **Answer and monitor.** `interviewee_answers.py` validates every answer
    against the stored snapshot and scores it server-side. Response helpers lock
    the active assessment and upsert one logical response. Code runs use bounded
-   Piston requests and hidden tests. `interviewee_monitoring.py` validates time
+   requests to the code runner (`deploy/runner`, Piston's v2 API), one at a time
+   per candidate, and score hidden tests. `interviewee_monitoring.py` validates time
    and screenshots; `proctoring_db.py` writes the violation and synchronized
    counter in one transaction.
 5. **Complete.** `assessment_db.finalize_assessment()` locks the assessment,
@@ -128,7 +129,7 @@ active only where required for backward compatibility.
 | PostgreSQL | Startup remains alive for diagnostics; readiness is 503 and DB-backed endpoints return sanitized failures. Transactions roll back and close. |
 | OpenAI | Timeouts, bounded retries/prompts/responses, strict output validation, deterministic fallback, owned-client cleanup. |
 | Email | Resend/SMTP timeout and fallback, duplicate-send protection, one final log record; business transaction remains committed if delivery fails. |
-| Piston | Language allowlist, input/output bounds, per-call timeout, hidden-test cap; provider failure cannot execute arbitrary local processes. |
+| Code runner | Language allowlist, input/output bounds, per-call timeout, hidden-test cap, one running program per candidate. A runner outage or busy runner is reported as unavailable (the answer is not saved), never as a failed test; a program stopped at a time, memory or output limit fails its test. Readiness probes it with a trivial program at most every 30 s. |
 | Filesystem/object volume | Upload root is configurable. Production must mount durable private storage and define backup/retention/deletion policy. |
 | Socket.IO/WebRTC | Candidate token and assigned-staff authorization before room join or relay. Room state is process-local, so multi-worker deployment requires an external Socket.IO manager. |
 

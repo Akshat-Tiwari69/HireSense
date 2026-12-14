@@ -71,6 +71,8 @@ export const describeRunResult = (result = {}) => {
   if (result.output !== undefined && result.output !== null) lines.push(`Returned: ${result.output}`);
   if (result.stdout) lines.push(`Printed:\n${result.stdout}`);
   if (result.stderr) lines.push(`Error:\n${result.stderr}`);
+  // Why the runner stopped the program, such as "Time limit exceeded (3000 ms)".
+  if (result.message) lines.push(`Stopped: ${result.message}`);
   if (!lines.length) lines.push('(No output)');
   lines.push(`Expected: ${result.expected ?? '—'}`);
   lines.push(`Result: ${result.passed ? 'Passed' : 'Not passed'}`);

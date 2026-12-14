@@ -1149,3 +1149,49 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
     assert captured["params"] == (3,)
     assert "WHERE a.candidate_id = %s AND a.status = 'completed'" in captured["query"]
     assert "ORDER BY a.completed_at DESC NULLS LAST, a.created_at DESC" in captured["query"]
+
+
+def test_coding_save_that_arrived_in_time_counts_after_slow_scoring(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {"contains": "FROM assessments WHERE id = %s FOR UPDATE",
+             "fetchone": ("in_progress", False)},
+            {"contains": "INSERT INTO coding_submissions"},
+        ],
+    )
+
+    assessment_db.save_coding_submission(
+        assessment_id=9,
+        problem_id=4,
+        language="python",
+        code="def solve(value):\n    return value * 2",
+        test_cases_passed=3,
+        total_test_cases=3,
+        scoring_seconds=7,
+    )
+
+    # The time limit is checked as of when the solution arrived.
+    deadline_params = connection.cursor_instance.executions[0][1]
+    assert deadline_params == (assessment_db.ASSESSMENT_DURATION_SECONDS + 7, 9)
+    assert connection.commits == 1
+
+
+def test_other_answers_get_no_extra_time(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {"contains": "FROM assessments WHERE id = %s FOR UPDATE",
+             "fetchone": ("in_progress", True)},
+        ],
+    )
+
+    with pytest.raises(assessment_db.AssessmentStateError, match="time limit"):
+        assessment_db.save_coding_submission(
+            assessment_id=9, problem_id=4, language="python", code="pass",
+            test_cases_passed=0, total_test_cases=3,
+        )
+
+    assert connection.cursor_instance.executions[0][1] == (
+        assessment_db.ASSESSMENT_DURATION_SECONDS, 9
+    )

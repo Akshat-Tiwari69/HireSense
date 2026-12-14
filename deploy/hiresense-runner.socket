@@ -1,0 +1,13 @@
+[Unit]
+Description=HireSense code runner (loopback socket)
+Documentation=file:///opt/hiresense/current/deploy/README.md
+
+[Socket]
+# The runner has no network of its own (PrivateNetwork= in the service), so
+# systemd creates this loopback-only socket and hands it to the runner.
+ListenStream=127.0.0.1:2000
+NoDelay=true
+Backlog=64
+
+[Install]
+WantedBy=sockets.target
