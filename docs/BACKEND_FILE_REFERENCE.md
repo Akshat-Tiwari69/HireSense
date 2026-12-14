@@ -730,7 +730,7 @@ Assessment lifecycle, response tracking, scoring, scheduling, and token access.
 | `generate_assessment_token()` | `str` | Secure random URL-safe token |
 | `set_assessment_token(scheduled_assessment_id, token)` | `bool` | Assign token to scheduled assessment |
 | `get_assessment_by_token(token)` | `dict \| None` | Fetch assessment and candidate info by token |
-| `start_assessment_by_token(token)` | `bool` | Mark as in_progress and record start time |
+| `start_assessment_by_token(token, rules_version=None)` | `dict \| None` | Create or resume the one assessment for a schedule. A new one needs the rules version the candidate accepted, recorded in `audit_log` in the same transaction |
 
 **Questions and time:**
 

@@ -77,8 +77,12 @@ transaction and explicit row locks where concurrent requests can race.
    the candidate to `under_review` atomically. The invitation is best-effort
    after commit, so an email failure cannot erase the schedule.
 3. **Verify and start.** `interviewee_session.py` verifies the capability token,
-   allowed time window, and state. `assessment_db.start_assessment_by_token()`
+   allowed time window, and state. Opening the link only verifies: the candidate
+   sees a lobby with the rules, a camera check and a consent box, and the timer
+   starts when they select Start. A first start sends the accepted
+   `ASSESSMENT_RULES_VERSION`; `assessment_db.start_assessment_by_token()`
    locks the schedule, creates or reuses exactly one assessment, copies the job,
+   records the acceptance in `audit_log` (shown to interviewers and the proctor),
    and moves both records to `in_progress` atomically. Questions are snapshotted
    on the assessment so later question-bank changes cannot alter a live test.
 4. **Answer and monitor.** `interviewee_answers.py` validates every answer

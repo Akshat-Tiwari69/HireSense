@@ -27,7 +27,7 @@ import StatusBadge from '../components/workspace/StatusBadge';
 import WorkspaceShell from '../components/workspace/WorkspaceShell';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../hooks/use-toast';
-import { describeSectionScores } from '../lib/assessment';
+import { describeRulesAcceptance, describeSectionScores } from '../lib/assessment';
 import { api } from '../services/api';
 
 const ViolationScreenshot = ({ screenshotUrl }) => {
@@ -168,6 +168,8 @@ const ProctorDashboardPage = () => {
   const [violationsModalOpen, setViolationsModalOpen] = useState(false);
   const [selectedViolations, setSelectedViolations] = useState([]);
   const [loadingViolations, setLoadingViolations] = useState(false);
+  // undefined until the event log loads; null when no acceptance was recorded.
+  const [selectedRulesAcceptance, setSelectedRulesAcceptance] = useState(undefined);
   const [monitoringAssessmentId, setMonitoringAssessmentId] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -317,10 +319,12 @@ const ProctorDashboardPage = () => {
     setLoadingViolations(true);
     setViolationsModalOpen(true);
     setSelectedViolations([]);
+    setSelectedRulesAcceptance(undefined);
 
     try {
       const response = await api.get(`/api/proctor/assessments/${assessmentId}/violations`);
       setSelectedViolations(response.data.data || []);
+      setSelectedRulesAcceptance(response.data.rules_acceptance ?? null);
     } catch {
       toast({ variant: 'destructive', title: 'Unable to load events', description: 'Please try again.' });
     } finally {
@@ -716,6 +720,11 @@ const ProctorDashboardPage = () => {
               </div>
             )}
           </div>
+          {!loadingViolations && selectedRulesAcceptance !== undefined && (
+            <p className="border-t border-slate-200 pt-4 text-xs leading-5 text-slate-500">
+              {describeRulesAcceptance(selectedRulesAcceptance)}
+            </p>
+          )}
         </DialogContent>
       </Dialog>
 

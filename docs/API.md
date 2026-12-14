@@ -248,7 +248,7 @@ notification to the candidate.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/interviewee/assessment/verify` | Verify the `X-Assessment-Token` header |
+| `GET` | `/api/interviewee/assessment/verify` | Verify the `X-Assessment-Token` header and describe the lobby: start window, duration, sections and the current `rules_version`. Opening the link never starts the timer; a first start sends `{"rules_version": "..."}` once the candidate accepts the rules, and a resume sends no body |
 | `POST` | `/api/interviewee/assessment/start` | Start or resume using the `X-Assessment-Token` header |
 
 ### Answer submission

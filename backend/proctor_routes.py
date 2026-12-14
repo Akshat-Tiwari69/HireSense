@@ -15,10 +15,13 @@ from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 from psycopg2.extras import RealDictCursor
 
 from assessment_db import (
+    RULES_ACCEPTANCE_COLUMNS,
+    RULES_ACCEPTANCE_JOIN,
     SECTION_COUNT_COLUMNS,
     SECTION_COUNT_FIELDS,
     SECTION_COUNT_JOINS,
     START_WINDOW_MINUTES,
+    rules_acceptance,
     section_scores_for_display,
 )
 from db_config import get_connection, return_connection
@@ -307,13 +310,15 @@ def get_completed_assessments():
 def get_assessment_violations(assessment_id):
     user_id = get_current_user_id()
     with _db_cursor() as cursor:
-        cursor.execute("""
-            SELECT 1
+        cursor.execute(f"""
+            SELECT {RULES_ACCEPTANCE_COLUMNS}
             FROM assessments a
             JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
+            {RULES_ACCEPTANCE_JOIN}
             WHERE a.id = %s AND sa.proctor_id = %s
         """, (assessment_id, user_id))
-        if cursor.fetchone() is None:
+        assessment = cursor.fetchone()
+        if assessment is None:
             raise RequestError("Assessment not found or not assigned to this proctor", 404)
         cursor.execute("""
             SELECT id, assessment_id, violation_type, description, severity,
@@ -323,7 +328,13 @@ def get_assessment_violations(assessment_id):
             ORDER BY timestamp DESC, id DESC
         """, (assessment_id,))
         violations = _private_screenshot_routes(_rows(cursor))
-        return jsonify({"status": "success", "data": violations})
+        return jsonify({
+            "status": "success",
+            "data": violations,
+            "rules_acceptance": rules_acceptance(
+                assessment["rules_accepted_at"], assessment["rules_version"]
+            ),
+        })
 
 
 @proctor_bp.route("/violations/<int:violation_id>/screenshot", methods=["GET"])

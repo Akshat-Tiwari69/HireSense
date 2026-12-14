@@ -670,3 +670,53 @@ def test_websocket_offer_requires_candidate_role(monkeypatch):
     websocket_server.webrtc_offer("staff", {"assessment_id": 21, "offer": {"sdp": "..."}})
 
     assert emitted == [("error", {"message": "Not authorized for this assessment"}, "staff")]
+
+
+def _event_log(monkeypatch, assessment_row, violations=()):
+    app = _jwt_app()
+    cursor = FakeCursor(fetchone_values=[assessment_row], fetchall_value=list(violations))
+    connection = FakeConnection(cursor)
+    monkeypatch.setattr(proctor_routes, "get_db", lambda: connection)
+    monkeypatch.setattr(proctor_routes, "return_connection", _close_connection)
+
+    response = app.test_client().get(
+        "/api/proctor/assessments/4/violations",
+        headers={"Authorization": f"Bearer {_token(app)}"},
+    )
+    return response, cursor
+
+
+def test_event_log_shows_when_the_candidate_accepted_the_rules(monkeypatch):
+    response, cursor = _event_log(
+        monkeypatch,
+        {"rules_accepted_at": "Mon, 14 Dec 2026 04:32:00 GMT", "rules_version": "2026-12-14"},
+        [{"id": 12, "violation_type": "tab_hidden", "screenshot_url": None}],
+    )
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["rules_acceptance"] == {
+        "accepted_at": "Mon, 14 Dec 2026 04:32:00 GMT",
+        "rules_version": "2026-12-14",
+    }
+    assert body["data"][0]["violation_type"] == "tab_hidden"
+    assignment_query, params = cursor.executions[0]
+    assert assessment_db.RULES_ACCEPTANCE_JOIN in assignment_query
+    assert "sa.proctor_id = %s" in assignment_query
+    assert params == (4, 7)
+
+
+def test_event_log_says_no_acceptance_was_recorded_for_older_assessments(monkeypatch):
+    response, _cursor = _event_log(
+        monkeypatch, {"rules_accepted_at": None, "rules_version": None},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["rules_acceptance"] is None
+
+
+def test_event_log_stays_private_to_the_assigned_proctor(monkeypatch):
+    response, cursor = _event_log(monkeypatch, None)
+
+    assert response.status_code == 404
+    assert len(cursor.executions) == 1

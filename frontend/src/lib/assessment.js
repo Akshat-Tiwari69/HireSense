@@ -103,6 +103,91 @@ export const describeSectionScores = (result = {}) => ({
     },
 });
 
+/**
+ * When and under which rules version the candidate accepted the assessment
+ * rules, for staff. Assessments started before acceptance was recorded have none.
+ */
+export const describeRulesAcceptance = (acceptance) => {
+  const acceptedAt = acceptance?.accepted_at ? new Date(acceptance.accepted_at) : null;
+  if (!acceptedAt || Number.isNaN(acceptedAt.getTime())) {
+    return 'No rules acceptance was recorded for this assessment.';
+  }
+  const when = acceptedAt.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const version = acceptance.rules_version ? ` (rules version ${acceptance.rules_version})` : '';
+  return `Candidate accepted the assessment rules and monitoring on ${when}${version}.`;
+};
+
+const CAMERA_PROBLEMS = {
+  blocked: {
+    title: 'Camera access is blocked',
+    steps: [
+      "Select the camera or site settings icon in your browser's address bar.",
+      'Allow camera access for this site.',
+      'On a Mac, also allow your browser in System Settings, Privacy & Security, Camera.',
+      'Choose Check camera again.',
+    ],
+  },
+  missing: {
+    title: 'No camera was found',
+    steps: [
+      'Connect a camera, or turn on the built-in camera if your laptop has a switch for it.',
+      'Choose Check camera again.',
+    ],
+  },
+  busy: {
+    title: 'Your camera is in use or not responding',
+    steps: [
+      'Close other apps and browser tabs that use the camera, such as video calls.',
+      'Choose Check camera again.',
+    ],
+  },
+  unsupported: {
+    title: "This browser can't share a camera",
+    steps: [
+      'Open your assessment link in a current version of Chrome, Edge, Firefox or Safari.',
+      'Make sure the address starts with https://.',
+    ],
+  },
+  unknown: {
+    title: 'The camera check failed',
+    steps: [
+      'Reload this page and check your camera again.',
+      'If it still fails, try another browser or contact your recruiter before the start window closes.',
+    ],
+  },
+};
+
+const CAMERA_ERROR_KINDS = {
+  NotAllowedError: 'blocked',
+  PermissionDeniedError: 'blocked',
+  SecurityError: 'blocked',
+  NotFoundError: 'missing',
+  DevicesNotFoundError: 'missing',
+  OverconstrainedError: 'missing',
+  NotReadableError: 'busy',
+  TrackStartError: 'busy',
+  AbortError: 'busy',
+  NotSupportedError: 'unsupported',
+  TypeError: 'unsupported',
+};
+
+/** Whether a failed start asks the candidate to accept the assessment rules first. */
+export const isRulesRequired = (error) => Boolean(error?.response?.data?.data?.rules_required);
+
+/** Recovery steps for a failed camera request, keyed by the browser's error name. */
+export const describeCameraError = (error) => CAMERA_PROBLEMS[CAMERA_ERROR_KINDS[error?.name] || 'unknown'];
+
+/** A short wait such as "45 sec", "12 min" or "2 hr 5 min", rounded up. */
+export const formatWaitTime = (seconds) => {
+  const total = Math.max(0, Math.ceil(Number(seconds) || 0));
+  if (total < 60) return `${total} sec`;
+  const minutes = Math.ceil(total / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return remainder ? `${hours} hr ${remainder} min` : `${hours} hr`;
+};
+
 export const formatAssessmentTime = (seconds) => {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   const minutes = Math.floor(total / 60);

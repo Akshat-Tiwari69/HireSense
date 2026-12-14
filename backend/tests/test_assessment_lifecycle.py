@@ -1,7 +1,9 @@
 """Transaction-level tests for assessment scheduling, responses, and completion."""
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,9 @@ from flask import Flask
 import assessment_db
 import interviewee_answers
 import questions_bank
+
+
+ACCEPTED_AT = datetime(2026, 12, 14, 4, 32, tzinfo=timezone.utc)
 
 
 class ScriptedCursor:
@@ -175,11 +180,14 @@ def test_start_is_atomic_and_copies_scheduled_job(monkeypatch):
                 "contains": "INSERT INTO assessments",
                 "fetchone": (99,),
             },
+            {"contains": "INSERT INTO audit_log", "rowcount": 1},
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
         ],
     )
 
-    result = assessment_db.start_assessment_by_token("secure-token")
+    result = assessment_db.start_assessment_by_token(
+        "secure-token", rules_version="2026-12-14"
+    )
 
     assert result == {
         "assessment_id": 99,
@@ -193,13 +201,73 @@ def test_start_is_atomic_and_copies_scheduled_job(monkeypatch):
     )
     insert_params = connection.cursor_instance.executions[2][1]
     assert insert_params == (3, 42, 7)
+    # The rules acceptance is recorded in the same transaction as the start.
+    audit_params = connection.cursor_instance.executions[3][1]
+    assert audit_params[2:5] == (
+        assessment_db.RULES_ACCEPTANCE_ACTION, "assessment", 99,
+    )
+    assert json.loads(audit_params[5]) == {
+        "actor": "candidate",
+        "candidate_id": 3,
+        "scheduled_assessment_id": 7,
+        "rules_version": "2026-12-14",
+    }
     schedule_update_sql, schedule_update_params = (
-        connection.cursor_instance.executions[3]
+        connection.cursor_instance.executions[4]
     )
     assert "assessment_id" not in schedule_update_sql
     assert schedule_update_params == (7,)
     assert connection.commits == 1
     assert not connection.cursor_instance.steps
+
+
+def test_a_new_assessment_never_starts_without_accepted_rules(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM scheduled_assessments WHERE access_token_hash = %s FOR UPDATE",
+                "fetchone": (7, 3, 42, "scheduled"),
+            },
+            {
+                "contains": "FROM assessments WHERE scheduled_assessment_id = %s",
+                "fetchone": None,
+            },
+        ],
+    )
+
+    with pytest.raises(assessment_db.AssessmentRulesNotAccepted):
+        assessment_db.start_assessment_by_token("secure-token")
+
+    assert connection.commits == 0
+    assert not connection.cursor_instance.steps
+
+
+def test_resume_needs_no_new_rules_acceptance(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM scheduled_assessments WHERE access_token_hash = %s FOR UPDATE",
+                "fetchone": (7, 3, 42, "in_progress"),
+            },
+            {
+                "contains": "FROM assessments WHERE scheduled_assessment_id = %s",
+                "fetchone": (99, "in_progress", False),
+            },
+            {"contains": "UPDATE assessments SET job_id", "rowcount": 1},
+            {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
+        ],
+    )
+
+    result = assessment_db.start_assessment_by_token("secure-token")
+
+    assert result["assessment_id"] == 99
+    assert result["is_resume"] is True
+    assert not any(
+        "audit_log" in sql for sql, _ in connection.cursor_instance.executions
+    )
+    assert connection.commits == 1
 
 
 def test_resume_rejects_assessment_after_deadline(monkeypatch):
@@ -1204,6 +1272,9 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
             None,
             11,
             "Proceed to interview",
+            # The candidate accepted the rules when the assessment started.
+            ACCEPTED_AT,
+            "2026-12-14",
             # Section counts: technical role, 2 of 10 MCQs answered and both
             # correct, 7 of 10 coding tests passed.
             True,
@@ -1235,7 +1306,17 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
     assert result["coding_submitted"] is True
     assert result["is_technical_role"] is True
     assert "coding_cases" not in result
-    for shared_sql in (assessment_db.SECTION_COUNT_COLUMNS, assessment_db.SECTION_COUNT_JOINS):
+    assert result["rules_acceptance"] == {
+        "accepted_at": ACCEPTED_AT,
+        "rules_version": "2026-12-14",
+    }
+    assert "rules_accepted_at" not in result
+    for shared_sql in (
+        assessment_db.SECTION_COUNT_COLUMNS,
+        assessment_db.SECTION_COUNT_JOINS,
+        assessment_db.RULES_ACCEPTANCE_COLUMNS,
+        assessment_db.RULES_ACCEPTANCE_JOIN,
+    ):
         assert " ".join(shared_sql.split()) in captured["query"]
 
 

@@ -36,10 +36,20 @@ CODING_SCORE_WEIGHT = 0.4
 # Evaluation runs at most this many of a coding problem's test cases, so a
 # coding score never counts more than this many either.
 MAX_SCORED_TEST_CASES = 10
+# The candidate accepts this version of the assessment rules before starting.
+# The rules are worded in frontend/src/components/assessment/AssessmentLobby.jsx:
+# change this version whenever that wording changes, so each recorded acceptance
+# names the text the candidate saw.
+ASSESSMENT_RULES_VERSION = '2026-12-14'
+RULES_ACCEPTANCE_ACTION = 'accept_assessment_rules'
 
 
 class AssessmentStateError(DatabaseError):
     """Raised when an assessment operation is invalid for its current state."""
+
+
+class AssessmentRulesNotAccepted(AssessmentStateError):
+    """Raised when an assessment would start without the candidate accepting its rules."""
 
 
 def hash_assessment_token(token):
@@ -288,6 +298,8 @@ _COMPLETED_RESULT_FIELDS = (
     'completed_at',
     'scheduled_assessment_id',
     'recommended_next_step',
+    'rules_accepted_at',
+    'rules_version',
 )
 
 
@@ -300,10 +312,12 @@ def get_latest_completed_assessment_by_candidate_id(candidate_id):
                    a.proctoring_violations, a.status,
                    a.started_at, a.completed_at,
                    a.scheduled_assessment_id, a.recommended_next_step,
+                   {RULES_ACCEPTANCE_COLUMNS},
                    {SECTION_COUNT_COLUMNS}
             FROM assessments a
             LEFT JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
             {SECTION_COUNT_JOINS}
+            {RULES_ACCEPTANCE_JOIN}
             WHERE a.candidate_id = %s
               AND a.status = 'completed'
             ORDER BY a.completed_at DESC NULLS LAST, a.created_at DESC
@@ -321,6 +335,9 @@ def get_latest_completed_assessment_by_candidate_id(candidate_id):
                 result[name] = 0
         result['is_technical_role'] = bool(counts['is_technical_role'])
         result.update(section_scores_for_display(counts))
+        result['rules_acceptance'] = rules_acceptance(
+            result.pop('rules_accepted_at'), result.pop('rules_version')
+        )
         return result
 
     except Exception as e:
@@ -549,6 +566,34 @@ SECTION_COUNT_JOINS = """
         WHERE s.assessment_id = a.id
     ) coding_counts
 """
+
+# The latest rules acceptance recorded when an assessment started; both columns
+# are NULL for an assessment started before acceptance was recorded. A query
+# that selects RULES_ACCEPTANCE_COLUMNS must alias assessments as a and put
+# RULES_ACCEPTANCE_JOIN in its FROM clause.
+RULES_ACCEPTANCE_COLUMNS = """
+    rules.accepted_at AS rules_accepted_at,
+    rules.rules_version AS rules_version
+"""
+RULES_ACCEPTANCE_JOIN = f"""
+    LEFT JOIN LATERAL (
+        SELECT al.created_at AS accepted_at,
+               al.details ->> 'rules_version' AS rules_version
+        FROM audit_log al
+        WHERE al.entity_type = 'assessment'
+          AND al.entity_id = a.id
+          AND al.action = '{RULES_ACCEPTANCE_ACTION}'
+        ORDER BY al.created_at DESC, al.id DESC
+        LIMIT 1
+    ) rules ON TRUE
+"""
+
+
+def rules_acceptance(accepted_at, rules_version):
+    """When and under which rules version the candidate accepted, or None."""
+    if accepted_at is None:
+        return None
+    return {'accepted_at': accepted_at, 'rules_version': rules_version}
 
 
 def _count(value, limit=None):
@@ -1599,13 +1644,17 @@ def get_assessment_by_token(token):
         raise DatabaseError(f"Error retrieving assessment by token: {str(e)}") from e
 
 
-def start_assessment_by_token(token):
+def start_assessment_by_token(token, rules_version=None):
     """Atomically create/link an assessment for a schedule, or resume its existing one.
 
     Locking the scheduled row prevents two concurrent start requests from creating
     separate assessments. The schedule job is copied to the assessment in the same
     transaction, so downstream analytics always retain the job selected at schedule
     time even if the candidate's best match changes later.
+
+    A new assessment needs the version of the rules the candidate accepted; the
+    acceptance is recorded in the same transaction, so no assessment starts
+    without one. Resuming needs none.
     """
     if not isinstance(token, str) or not token:
         return None
@@ -1672,6 +1721,10 @@ def start_assessment_by_token(token):
                     (job_id, assessment_id),
                 )
             else:
+                if not rules_version:
+                    raise AssessmentRulesNotAccepted(
+                        "The assessment rules must be accepted before it starts"
+                    )
                 cursor.execute(
                     """
                     INSERT INTO assessments (
@@ -1684,6 +1737,17 @@ def start_assessment_by_token(token):
                     (candidate_id, job_id, schedule_id),
                 )
                 assessment_id = cursor.fetchone()[0]
+                # The candidate is not a staff user, so the row has no user_id;
+                # 'actor' tells the audit trail who accepted.
+                _record_audit(
+                    cursor, None, RULES_ACCEPTANCE_ACTION, 'assessment', assessment_id,
+                    {
+                        'actor': 'candidate',
+                        'candidate_id': candidate_id,
+                        'scheduled_assessment_id': schedule_id,
+                        'rules_version': rules_version,
+                    },
+                )
 
             cursor.execute(
                 """

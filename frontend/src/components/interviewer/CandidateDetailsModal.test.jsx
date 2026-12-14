@@ -84,6 +84,7 @@ describe('CandidateDetailsModal', () => {
           coding_submitted: true,
           automated_recommendation: 'Recommend for Hire',
           automated_rationale: 'Strong evidence across the assessment.',
+          rules_acceptance: { accepted_at: '2026-12-14T04:32:00Z', rules_version: '2026-12-14' },
         }}
         assessmentLoading={false}
         decisionLoading={false}
@@ -100,5 +101,6 @@ describe('CandidateDetailsModal', () => {
     expect(screen.getByText('Answered 2 of 10')).toBeInTheDocument();
     expect(screen.getByText('70%')).toBeInTheDocument();
     expect(screen.getByText('7 of 10 tests passed')).toBeInTheDocument();
+    expect(screen.getByText(/accepted the assessment rules and monitoring on .+ \(rules version 2026-12-14\)/)).toBeInTheDocument();
   });
 });

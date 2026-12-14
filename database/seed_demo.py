@@ -33,7 +33,7 @@ from docx import Document  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 
 from app import app  # noqa: E402
-from assessment_db import get_assessment_questions  # noqa: E402
+from assessment_db import ASSESSMENT_RULES_VERSION, get_assessment_questions  # noqa: E402
 from db_config import db_connection  # noqa: E402
 from demo_mode import DEMO_ACCOUNTS  # noqa: E402
 from interviewee_answers import _resolve_correct_answer  # noqa: E402
@@ -224,7 +224,10 @@ def resume_docx(name, email, skills, years, education, job_title):
 
 def take_assessment(api, access_token, accuracy, violations):
     headers = {"X-Assessment-Token": access_token}
-    assessment_id = api.call("post", "/api/interviewee/assessment/start", headers=headers)["assessment_id"]
+    assessment_id = api.call(
+        "post", "/api/interviewee/assessment/start", headers=headers,
+        json={"rules_version": ASSESSMENT_RULES_VERSION},
+    )["assessment_id"]
     questions = get_assessment_questions(assessment_id)
     letters = ("A", "B", "C", "D")
 

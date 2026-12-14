@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import StatusBadge from '../workspace/StatusBadge';
-import { describeSectionScores } from '../../lib/assessment';
+import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
 
 const clampScore = (value) => Math.min(100, Math.max(0, Number(value) || 0));
 
@@ -211,6 +211,9 @@ const CandidateDetailsModal = ({
                         </div>
                       ))}
                     </div>
+                    <p className="border-t border-slate-200 pt-4 text-xs leading-5 text-slate-500">
+                      {describeRulesAcceptance(assessmentDetails.rules_acceptance)}
+                    </p>
                   </div>
 
                   <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-5">

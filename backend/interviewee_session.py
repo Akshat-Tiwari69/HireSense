@@ -5,6 +5,7 @@ Interviewee session routes — verifying access, starting, and resuming assessme
 import logging
 import contextlib
 import json
+import math
 from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify
 
@@ -15,6 +16,8 @@ from candidate_db import get_candidate_by_id
 from assessment_db import (
     START_WINDOW_MINUTES,
     ASSESSMENT_DURATION_SECONDS,
+    ASSESSMENT_RULES_VERSION,
+    AssessmentRulesNotAccepted,
     AssessmentStateError,
     finalize_assessment,
     get_assessment_by_id,
@@ -28,7 +31,11 @@ from assessment_db import (
     get_saved_coding_submission,
     verify_assessment_access_token,
 )
-from assessment_questions import generate_assessment_questions
+from assessment_questions import (
+    MCQ_COUNT,
+    PSYCHOMETRIC_COUNT,
+    generate_assessment_questions,
+)
 from questions_bank import normalize_starter_code
 
 
@@ -128,24 +135,84 @@ def verify_assessment_token():
 
         scheduled_dt = parse_client_datetime(assessment['scheduled_time'])
         current_dt = datetime.now(timezone.utc)
-        minutes_until = int((scheduled_dt - current_dt).total_seconds() / 60)
+        seconds_until = (scheduled_dt - current_dt).total_seconds()
+        minutes_until = int(seconds_until / 60)
         # Allow starting from 30 min before to 30 min after scheduled time
         can_start = -START_WINDOW_MINUTES <= minutes_until <= START_WINDOW_MINUTES
         window_passed = (
             assessment['status'] == 'scheduled' and minutes_until < -START_WINDOW_MINUTES
         )
+        already_started = assessment['status'] == 'in_progress'
 
-        return jsonify({'status': 'success', 'data': {
+        data = {
             'candidate_name': assessment['candidate_name'],
-            'scheduled_time': str(assessment['scheduled_time']),
+            'scheduled_time': _isoformat(assessment['scheduled_time']),
             'minutes_until_start': minutes_until,
             'can_start': can_start,
             'proctoring_enabled': assessment['proctoring_enabled'],
             'assessment_status': 'expired' if window_passed else assessment['status'],
-            'already_started': assessment['status'] == 'in_progress'
-        }}), 200
+            'already_started': already_started,
+            'duration_minutes': ASSESSMENT_DURATION_SECONDS // 60,
+            'start_window': _start_window(seconds_until),
+            'rules_version': ASSESSMENT_RULES_VERSION,
+        }
+        if not already_started and not window_passed:
+            # The lobby shows what the assessment holds before the candidate starts.
+            data['sections'] = _section_outline(assessment['id'])
+        return jsonify({'status': 'success', 'data': data}), 200
     except Exception:
+        logger.exception("Failed to verify the supplied assessment token")
         return jsonify({'status': 'error', 'message': 'Failed to verify assessment'}), 500
+
+
+def _isoformat(value):
+    return value.isoformat() if hasattr(value, 'isoformat') else str(value)
+
+
+def _start_window(seconds_until_start):
+    """Seconds until the start window opens and until it closes, never negative."""
+    window = START_WINDOW_MINUTES * 60
+    return {
+        'opens_in_seconds': max(0, math.ceil(seconds_until_start - window)),
+        'closes_in_seconds': max(0, math.floor(seconds_until_start + window)),
+    }
+
+
+def _section_outline(scheduled_assessment_id):
+    """The sections the candidate will see once started, with each one's item count.
+
+    Mirrors how starting picks the questions: the schedule's stored set when it
+    has one, otherwise a freshly generated set of the standard size.
+    """
+    questions, is_technical_role = _load_scheduled_configuration(scheduled_assessment_id)
+    if questions:
+        counts = {
+            'knowledge': _list_length(questions.get('mcq_questions')),
+            'coding': int(bool(is_technical_role and questions.get('coding_problem'))),
+            'workstyle': _list_length(questions.get('psychometric_scenarios')),
+        }
+    else:
+        counts = {
+            'knowledge': MCQ_COUNT,
+            'coding': int(is_technical_role),
+            'workstyle': PSYCHOMETRIC_COUNT,
+        }
+    return [{'key': key, 'count': count} for key, count in counts.items() if count]
+
+
+def _list_length(value):
+    return len(value) if isinstance(value, list) else 0
+
+
+_RULES_REQUIRED_MESSAGE = 'Review and accept the assessment rules before you start.'
+
+
+def _rules_required(status_code, message=_RULES_REQUIRED_MESSAGE):
+    return jsonify({
+        'status': 'error',
+        'message': message,
+        'data': {'rules_required': True, 'rules_version': ASSESSMENT_RULES_VERSION},
+    }), status_code
 
 
 @interviewee_session_bp.route('/assessment/start', methods=['POST'])
@@ -153,6 +220,10 @@ def start_assessment_with_token():
     token = request.headers.get('X-Assessment-Token', '').strip()
     if not token:
         return jsonify({'status': 'error', 'message': 'Assessment token required'}), 403
+    payload = request.get_json(silent=True)
+    # The version of the rules the candidate accepted in the lobby. Resuming
+    # sends none: the acceptance was recorded when the assessment started.
+    rules_version = payload.get('rules_version') if isinstance(payload, dict) else None
     assessment = None
     try:
         assessment = get_assessment_by_token(token)
@@ -197,7 +268,16 @@ def start_assessment_with_token():
                 'data': {'scheduled_time': str(assessment['scheduled_time']), 'minutes_away': abs(minutes_diff)}
             }), 403
 
-        start_result = start_assessment_by_token(token)
+        if rules_version is not None and rules_version != ASSESSMENT_RULES_VERSION:
+            return _rules_required(
+                409,
+                'The assessment rules have been updated. '
+                'Reload this page to review them before you start.',
+            )
+        if rules_version is None and assessment['status'] == 'scheduled':
+            return _rules_required(400)
+
+        start_result = start_assessment_by_token(token, rules_version=rules_version)
         if not start_result:
             return jsonify({
                 'status': 'error',
@@ -291,6 +371,8 @@ def start_assessment_with_token():
                             'saved_coding': saved_coding
                         }}), 200
 
+    except AssessmentRulesNotAccepted:
+        return _rules_required(400)
     except AssessmentStateError as exc:
         if (
             'time limit' in str(exc).lower()
