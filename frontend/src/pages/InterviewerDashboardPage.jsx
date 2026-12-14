@@ -48,10 +48,14 @@ const ScoreBadge = ({ score }) => (
 const CandidateActions = ({
   candidate,
   rejecting,
+  busy,
   onView,
   onMonitor,
   onSchedule,
   onReject,
+  onReschedule,
+  onResend,
+  onCancel,
 }) => (
   <div className="flex flex-wrap items-center justify-end gap-2">
     <Button
@@ -76,15 +80,51 @@ const CandidateActions = ({
       </Button>
     ) : null}
 
-    {candidate.status === 'Applied' ? (
+    {candidate.status === 'Scheduled' || candidate.status === 'Expired' ? (
+      <Button
+        size="sm"
+        onClick={() => onReschedule(candidate)}
+        disabled={busy}
+        aria-label={`Reschedule ${candidate.name}'s assessment`}
+      >
+        Reschedule
+      </Button>
+    ) : null}
+
+    {candidate.status === 'Scheduled' ? (
       <>
         <Button
           size="sm"
-          onClick={() => onSchedule(candidate)}
-          aria-label={`Schedule ${candidate.name}'s assessment`}
+          variant="outline"
+          onClick={() => onResend(candidate)}
+          disabled={busy}
+          aria-label={`Send ${candidate.name} a new assessment link`}
         >
-          Schedule
+          Resend link
         </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => onCancel(candidate)}
+          disabled={busy}
+          aria-label={`Cancel ${candidate.name}'s assessment`}
+        >
+          Cancel
+        </Button>
+      </>
+    ) : null}
+
+    {candidate.status === 'Applied' || candidate.status === 'Expired' ? (
+      <>
+        {candidate.status === 'Applied' ? (
+          <Button
+            size="sm"
+            onClick={() => onSchedule(candidate)}
+            aria-label={`Schedule ${candidate.name}'s assessment`}
+          >
+            Schedule
+          </Button>
+        ) : null}
         <Button
           size="sm"
           variant="destructive"
@@ -123,7 +163,9 @@ const InterviewerDashboardPage = () => {
 
   const [isLoading, setIsLoading] = useState(true);
   const [rejectingCandidateId, setRejectingCandidateId] = useState(null);
+  const [busyCandidateId, setBusyCandidateId] = useState(null);
   const [schedulingLoading, setSchedulingLoading] = useState(false);
+  const [scheduleMode, setScheduleMode] = useState('schedule');
   const [includeCoding, setIncludeCoding] = useState(false);
   const [codingAvailable, setCodingAvailable] = useState(false);
 
@@ -238,8 +280,74 @@ const InterviewerDashboardPage = () => {
 
   const handleOpenSchedule = useCallback((candidate) => {
     setSelectedCandidate(candidate);
+    setScheduleMode('schedule');
     setScheduleModalOpen(true);
   }, []);
+
+  const handleOpenReschedule = useCallback((candidate) => {
+    setSelectedCandidate(candidate);
+    setScheduleMode('reschedule');
+    setScheduleModalOpen(true);
+  }, []);
+
+  const showLinkToast = useCallback((title, description, assessmentLink) => {
+    toast({
+      title,
+      description,
+      duration: 30_000,
+      ...(assessmentLink && {
+        action: {
+          label: 'Copy link',
+          onClick: () => navigator.clipboard?.writeText(assessmentLink),
+        },
+      }),
+    });
+  }, [toast]);
+
+  const handleResend = useCallback(async (candidate) => {
+    setBusyCandidateId(candidate.id);
+    try {
+      const response = await api.post(`/api/interviewer/candidates/${candidate.id}/schedule/resend`);
+      const data = response?.data?.data || {};
+      showLinkToast(
+        data.email_sent ? 'New link sent' : 'New link created',
+        data.email_sent
+          ? `${candidate.name} has a new link by email. The old link no longer works.`
+          : 'The email could not be delivered. Copy the link and share it directly. The old link no longer works.',
+        data.assessment_link,
+      );
+    } catch (err) {
+      const message = err?.response?.data?.message || 'Failed to send a new link';
+      toast({ variant: 'destructive', title: 'Resend failed', description: message });
+      if (err?.response?.status === 409) fetchCandidates();
+    } finally {
+      setBusyCandidateId(null);
+    }
+  }, [fetchCandidates, showLinkToast, toast]);
+
+  const handleCancel = useCallback(async (candidate) => {
+    if (!window.confirm(`Cancel ${candidate.name}'s assessment? Their link stops working and they move back to Applied.`)) return;
+
+    setBusyCandidateId(candidate.id);
+    try {
+      const response = await api.post(`/api/interviewer/candidates/${candidate.id}/schedule/cancel`);
+      setRealtimeCandidates(prev => prev.map(c =>
+        c.id === candidate.id ? { ...c, status: 'Applied', assessmentScheduled: null } : c
+      ));
+      toast({
+        title: 'Assessment cancelled',
+        description: response?.data?.data?.email_sent
+          ? 'The candidate was notified by email.'
+          : 'The candidate is back in Applied. No email was sent.',
+      });
+    } catch (err) {
+      const message = err?.response?.data?.message || 'Failed to cancel the assessment';
+      toast({ variant: 'destructive', title: 'Cancel failed', description: message });
+      if (err?.response?.status === 409) fetchCandidates();
+    } finally {
+      setBusyCandidateId(null);
+    }
+  }, [fetchCandidates, setRealtimeCandidates, toast]);
 
   const handleLogout = useCallback(() => {
     signOut();
@@ -279,31 +387,44 @@ const InterviewerDashboardPage = () => {
 
     setSchedulingLoading(true);
     const scheduledDateTime = `${scheduleDate}T${scheduleTime}:00`;
+    const isReschedule = scheduleMode === 'reschedule';
     try {
-      const response = await api.post(`/api/interviewer/candidates/${selectedCandidate.id}/schedule`, {
-        scheduled_time: scheduledDateTime,
-        is_technical_role: codingAvailable && includeCoding,
-      });
+      const response = isReschedule
+        ? await api.post(`/api/interviewer/candidates/${selectedCandidate.id}/schedule/reschedule`, {
+          scheduled_time: scheduledDateTime,
+        })
+        : await api.post(`/api/interviewer/candidates/${selectedCandidate.id}/schedule`, {
+          scheduled_time: scheduledDateTime,
+          is_technical_role: codingAvailable && includeCoding,
+        });
       setRealtimeCandidates(prev => prev.map(c =>
         c.id === selectedCandidate.id
-          ? { ...c, status: 'Scheduled', assessmentScheduled: scheduledDateTime, isTechnicalRole: codingAvailable && includeCoding }
+          ? {
+            ...c,
+            status: 'Scheduled',
+            assessmentScheduled: scheduledDateTime,
+            ...(isReschedule ? {} : { isTechnicalRole: codingAvailable && includeCoding }),
+          }
           : c
       ));
-      const assessmentLink = response?.data?.data?.assessment_link;
-      toast({
-        title: 'Assessment scheduled',
-        description: `Invitation sent for ${scheduleDate} at ${scheduleTime}. You can also share the link directly.`,
-        duration: 30_000,
-        ...(assessmentLink && {
-          action: {
-            label: 'Copy link',
-            onClick: () => navigator.clipboard?.writeText(assessmentLink),
-          },
-        }),
-      });
+      const data = response?.data?.data || {};
+      const emailNote = isReschedule && !data.email_sent
+        ? 'The email could not be delivered, so share the link directly.'
+        : 'You can also share the link directly.';
+      showLinkToast(
+        isReschedule ? 'Assessment rescheduled' : 'Assessment scheduled',
+        `${isReschedule ? 'Moved to' : 'Invitation sent for'} ${scheduleDate} at ${scheduleTime}. ${emailNote}`,
+        data.assessment_link,
+      );
     } catch (err) {
-      const message = err?.response?.data?.message || 'Failed to schedule assessment';
-      toast({ variant: 'destructive', title: 'Schedule failed', description: message });
+      const fallback = isReschedule ? 'Failed to reschedule the assessment' : 'Failed to schedule assessment';
+      const message = err?.response?.data?.message || fallback;
+      toast({
+        variant: 'destructive',
+        title: isReschedule ? 'Reschedule failed' : 'Schedule failed',
+        description: message,
+      });
+      if (isReschedule && err?.response?.status === 409) fetchCandidates();
     } finally {
       setSchedulingLoading(false);
       setScheduleModalOpen(false);
@@ -312,7 +433,18 @@ const InterviewerDashboardPage = () => {
       setIncludeCoding(false);
       setSelectedCandidate(null);
     }
-  }, [codingAvailable, includeCoding, scheduleDate, scheduleTime, selectedCandidate, setRealtimeCandidates, toast]);
+  }, [
+    codingAvailable,
+    fetchCandidates,
+    includeCoding,
+    scheduleDate,
+    scheduleMode,
+    scheduleTime,
+    selectedCandidate,
+    setRealtimeCandidates,
+    showLinkToast,
+    toast,
+  ]);
 
   const handleOpenDetails = useCallback(async (candidate) => {
     const shouldLoadAssessment = ['Completed', 'Hired', 'Rejected'].includes(candidate.status);
@@ -421,6 +553,7 @@ const InterviewerDashboardPage = () => {
                   <SelectItem value="all">All statuses</SelectItem>
                   <SelectItem value="Applied">Applied</SelectItem>
                   <SelectItem value="Scheduled">Scheduled</SelectItem>
+                  <SelectItem value="Expired">Expired</SelectItem>
                   <SelectItem value="In Progress">In progress</SelectItem>
                   <SelectItem value="Completed">Completed</SelectItem>
                   <SelectItem value="Under Review">Under review</SelectItem>
@@ -490,10 +623,14 @@ const InterviewerDashboardPage = () => {
                         <CandidateActions
                           candidate={candidate}
                           rejecting={rejectingCandidateId === candidate.id}
+                          busy={busyCandidateId === candidate.id}
                           onView={handleOpenDetails}
                           onMonitor={setMonitoringAssessmentId}
                           onSchedule={handleOpenSchedule}
                           onReject={handleReject}
+                          onReschedule={handleOpenReschedule}
+                          onResend={handleResend}
+                          onCancel={handleCancel}
                         />
                       </div>
                     </li>
@@ -523,10 +660,14 @@ const InterviewerDashboardPage = () => {
                             <CandidateActions
                               candidate={candidate}
                               rejecting={rejectingCandidateId === candidate.id}
+                              busy={busyCandidateId === candidate.id}
                               onView={handleOpenDetails}
                               onMonitor={setMonitoringAssessmentId}
                               onSchedule={handleOpenSchedule}
                               onReject={handleReject}
+                              onReschedule={handleOpenReschedule}
+                              onResend={handleResend}
+                              onCancel={handleCancel}
                             />
                           </TableCell>
                         </TableRow>
@@ -549,6 +690,7 @@ const InterviewerDashboardPage = () => {
         setScheduleTime={setScheduleTime}
         schedulingLoading={schedulingLoading}
         onSchedule={handleSchedule}
+        mode={scheduleMode}
         codingAvailable={codingAvailable}
         includeCoding={includeCoding}
         setIncludeCoding={setIncludeCoding}

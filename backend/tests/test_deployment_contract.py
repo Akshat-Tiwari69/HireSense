@@ -13,6 +13,18 @@ def test_production_service_disables_unavailable_code_runner():
     assert "UnsetEnvironment=DATABASE_ADMIN_URL" in service
 
 
+def test_abandoned_assessment_sweep_starts_in_the_worker():
+    service = (REPOSITORY_ROOT / "deploy" / "hiresense.service").read_text()
+    exec_start = next(
+        line for line in service.splitlines() if line.startswith("ExecStart=")
+    )
+
+    # The sweep starts when the worker imports the app. --preload would import
+    # the app in the gunicorn arbiter instead and start the sweep there.
+    assert "--worker-class eventlet" in exec_start
+    assert "--preload" not in exec_start
+
+
 def test_example_environment_fails_closed_without_code_runner():
     example = (REPOSITORY_ROOT / "backend" / ".env.example").read_text()
 

@@ -22,7 +22,12 @@ SCHEDULING_BLOCKED_CANDIDATE_STATUSES = {
     'scheduled',
     'under_review',
 }
+# Applicant states an interviewer may reject when no assessment is scheduled.
+REJECTABLE_APPLICANT_STATUSES = {'applied', 'pending', 'absence_of_details'}
 ASSESSMENT_DURATION_SECONDS = 60 * 60
+# Candidates may start from 30 minutes before to 30 minutes after the scheduled
+# time. A schedule still unstarted after that is a no-show (reported as expired).
+START_WINDOW_MINUTES = 30
 TECHNICAL_SCORE_WEIGHT = 0.7
 PSYCHOMETRIC_SCORE_WEIGHT = 0.3
 # Technical roles split the technical score between MCQs and coding.
@@ -1031,6 +1036,55 @@ def create_scheduled_assessment(
         raise DatabaseError(f"Error creating scheduled assessment: {str(e)}") from e
 
 
+def _record_audit(cursor, user_id, action, entity_type, entity_id, details=None, ip_address=None):
+    """Write an audit_log row inside the caller's transaction."""
+    cursor.execute(
+        """
+        INSERT INTO audit_log (
+            user_id, user_email, action, entity_type, entity_id, details, ip_address
+        )
+        SELECT %s, (SELECT email FROM users WHERE id = %s), %s, %s, %s, %s, %s
+        """,
+        (
+            user_id,
+            user_id,
+            action,
+            entity_type,
+            entity_id,
+            json.dumps(details) if details is not None else None,
+            ip_address,
+        ),
+    )
+
+
+def _cancel_pre_start_schedule(cursor, schedule_id, candidate_id):
+    """Cancel an unstarted schedule, invalidate its link and free the candidate."""
+    cursor.execute(
+        """
+        UPDATE scheduled_assessments
+        SET status = 'cancelled', access_token_hash = %s,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s AND status = 'scheduled'
+        """,
+        (hash_assessment_token(generate_assessment_token()), schedule_id),
+    )
+    if cursor.rowcount != 1:
+        raise AssessmentStateError(f"Schedule {schedule_id} could not be cancelled")
+
+    cursor.execute(
+        """
+        UPDATE candidates
+        SET status = 'applied', updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s AND status = 'under_review'
+        """,
+        (candidate_id,),
+    )
+    if cursor.rowcount != 1:
+        raise AssessmentStateError(
+            f"Candidate {candidate_id} could not be made reschedulable"
+        )
+
+
 def cancel_schedule_after_invitation_failure(schedule_id, interviewer_id):
     """Cancel an undelivered pre-start schedule and invalidate its token."""
 
@@ -1051,37 +1105,7 @@ def cancel_schedule_after_invitation_failure(schedule_id, interviewer_id):
             if not row or row[1] != 'scheduled' or row[2] is not None:
                 return False
 
-            candidate_id = row[0]
-            replacement_token_hash = hash_assessment_token(
-                generate_assessment_token()
-            )
-            cursor.execute(
-                """
-                UPDATE scheduled_assessments
-                SET status = 'cancelled', access_token_hash = %s,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s AND status = 'scheduled'
-                """,
-                (replacement_token_hash, schedule_id),
-            )
-            if cursor.rowcount != 1:
-                raise AssessmentStateError(
-                    f"Schedule {schedule_id} could not be cancelled"
-                )
-
-            cursor.execute(
-                """
-                UPDATE candidates
-                SET status = 'applied', updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s AND status = 'under_review'
-                """,
-                (candidate_id,),
-            )
-            if cursor.rowcount != 1:
-                raise AssessmentStateError(
-                    f"Candidate {candidate_id} could not be made reschedulable"
-                )
-
+            _cancel_pre_start_schedule(cursor, schedule_id, row[0])
             conn.commit()
             return True
     except DatabaseError:
@@ -1090,6 +1114,208 @@ def cancel_schedule_after_invitation_failure(schedule_id, interviewer_id):
         raise DatabaseError(
             f"Error cancelling undelivered schedule: {str(error)}"
         ) from error
+
+
+def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
+    """Lock the interviewer's unstarted schedule for a candidate, or raise."""
+    cursor.execute(
+        """
+        SELECT sa.id, sa.scheduled_time,
+               sa.scheduled_time < CURRENT_TIMESTAMP - make_interval(mins => %s),
+               c.name, c.email
+        FROM scheduled_assessments sa
+        JOIN candidates c ON c.id = sa.candidate_id
+        WHERE sa.candidate_id = %s
+          AND sa.interviewer_id = %s
+          AND sa.status = 'scheduled'
+          AND NOT EXISTS (
+              SELECT 1 FROM assessments a WHERE a.scheduled_assessment_id = sa.id
+          )
+        ORDER BY sa.created_at DESC, sa.id DESC
+        LIMIT 1
+        FOR UPDATE OF sa, c
+        """,
+        (START_WINDOW_MINUTES, candidate_id, interviewer_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise AssessmentStateError(
+            "Only an assessment that has not started can be changed"
+        )
+    schedule_id, scheduled_time, window_passed, name, email = row
+    return {
+        'schedule_id': schedule_id,
+        'scheduled_time': scheduled_time,
+        'window_passed': bool(window_passed),
+        'candidate_name': name,
+        'candidate_email': email,
+    }
+
+
+def cancel_scheduled_assessment(candidate_id, interviewer_id, ip_address=None):
+    """Cancel an interviewer's unstarted assessment; the candidate can be rescheduled."""
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            schedule = _lock_pre_start_schedule(cursor, candidate_id, interviewer_id)
+            _cancel_pre_start_schedule(cursor, schedule['schedule_id'], candidate_id)
+            _record_audit(
+                cursor, interviewer_id, 'cancel_assessment', 'scheduled_assessment',
+                schedule['schedule_id'],
+                {'candidate_id': candidate_id, 'no_show': schedule['window_passed']},
+                ip_address,
+            )
+            conn.commit()
+            return schedule
+    except (AssessmentStateError, DatabaseError):
+        raise
+    except Exception as error:
+        raise DatabaseError(f"Error cancelling assessment: {str(error)}") from error
+
+
+def reissue_assessment_invitation(
+    candidate_id,
+    interviewer_id,
+    access_token,
+    scheduled_time=None,
+    ip_address=None,
+):
+    """Give an unstarted schedule a new link, and optionally a new time.
+
+    The previous link stops working immediately. Without a new time the
+    schedule keeps its time, which must still be inside the start window.
+    """
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            schedule = _lock_pre_start_schedule(cursor, candidate_id, interviewer_id)
+            if scheduled_time is None and schedule['window_passed']:
+                raise AssessmentStateError(
+                    "The start window has passed; choose a new time"
+                )
+            cursor.execute(
+                """
+                UPDATE scheduled_assessments
+                SET scheduled_time = COALESCE(%s, scheduled_time),
+                    access_token_hash = %s,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s AND status = 'scheduled'
+                RETURNING scheduled_time
+                """,
+                (
+                    scheduled_time,
+                    hash_assessment_token(access_token),
+                    schedule['schedule_id'],
+                ),
+            )
+            updated = cursor.fetchone()
+            if not updated:
+                raise AssessmentStateError("The assessment could not be updated")
+            _record_audit(
+                cursor, interviewer_id,
+                'reschedule_assessment' if scheduled_time is not None else 'resend_invitation',
+                'scheduled_assessment', schedule['schedule_id'],
+                {
+                    'candidate_id': candidate_id,
+                    'previous_time': schedule['scheduled_time'].isoformat()
+                    if hasattr(schedule['scheduled_time'], 'isoformat') else None,
+                },
+                ip_address,
+            )
+            conn.commit()
+            return {**schedule, 'scheduled_time': updated[0]}
+    except (AssessmentStateError, DatabaseError):
+        raise
+    except Exception as error:
+        raise DatabaseError(f"Error updating assessment invitation: {str(error)}") from error
+
+
+def void_unanswered_assessment(assessment_id):
+    """Undo an abandoned start that never received its questions.
+
+    Starting creates the assessment row before questions are assigned, so a
+    failure in between leaves an attempt that cannot be scored. Such an attempt
+    has no answers: it is removed and its schedule returns to 'scheduled', where
+    the passed start window shows it as expired so the interviewer can
+    reschedule. Returns False, changing nothing, unless the assessment is still
+    active with no questions and no answers.
+    """
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT candidate_id, scheduled_assessment_id
+                FROM assessments
+                WHERE id = %s
+                  AND status IN ('started', 'in_progress')
+                  AND questions_data IS NULL
+                FOR UPDATE
+                """,
+                (assessment_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+            candidate_id, schedule_id = row
+            cursor.execute(
+                """
+                SELECT EXISTS (SELECT 1 FROM mcq_responses WHERE assessment_id = %s)
+                    OR EXISTS (SELECT 1 FROM coding_submissions WHERE assessment_id = %s)
+                    OR EXISTS (SELECT 1 FROM psychometric_responses WHERE assessment_id = %s)
+                """,
+                (assessment_id, assessment_id, assessment_id),
+            )
+            if cursor.fetchone()[0]:
+                return False
+
+            cursor.execute("DELETE FROM assessments WHERE id = %s", (assessment_id,))
+            if schedule_id is not None:
+                cursor.execute(
+                    """
+                    UPDATE scheduled_assessments
+                    SET status = 'scheduled', updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s AND status = 'in_progress'
+                    """,
+                    (schedule_id,),
+                )
+            _record_audit(
+                cursor, None, 'void_assessment', 'assessment', assessment_id,
+                {
+                    'candidate_id': candidate_id,
+                    'scheduled_assessment_id': schedule_id,
+                    'reason': 'no questions were assigned before it was abandoned',
+                },
+            )
+            conn.commit()
+            return True
+    except Exception as error:
+        raise DatabaseError(f"Error voiding assessment: {str(error)}") from error
+
+
+def find_overdue_assessment_ids(grace_seconds=60, limit=100):
+    """Return active assessments whose time limit passed (abandoned mid-way)."""
+    try:
+        rows = _fetch_all(
+            """
+            SELECT id
+            FROM assessments
+            WHERE status IN ('started', 'in_progress')
+              AND GREATEST(
+                  COALESCE(time_elapsed_seconds, 0),
+                  CASE
+                      WHEN started_at IS NULL THEN 0
+                      ELSE EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - started_at))::INTEGER
+                  END
+              ) >= %s
+            ORDER BY id
+            LIMIT %s
+            """,
+            (ASSESSMENT_DURATION_SECONDS + int(grace_seconds), int(limit)),
+        )
+        return [row[0] for row in rows]
+    except Exception as error:
+        raise DatabaseError(f"Error finding overdue assessments: {str(error)}") from error
 
 
 def reject_scheduled_candidate(candidate_id, interviewer_id):
@@ -1147,6 +1373,37 @@ def reject_scheduled_candidate(candidate_id, interviewer_id):
                     'candidate_name': candidate_name,
                     'candidate_email': candidate_email,
                     'should_notify': False,
+                }
+            if (
+                schedule_status not in {'scheduled', 'in_progress'}
+                and candidate_status in REJECTABLE_APPLICANT_STATUSES
+            ):
+                # Nothing is scheduled any more (the schedule was cancelled, or an
+                # admin reset the candidate), so this is an ordinary applicant again.
+                cursor.execute(
+                    """
+                    UPDATE candidates c
+                    SET status = 'rejected', updated_at = CURRENT_TIMESTAMP
+                    WHERE c.id = %s
+                      AND c.status IN ('applied', 'pending', 'absence_of_details')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM scheduled_assessments sa
+                          WHERE sa.candidate_id = c.id
+                            AND sa.status IN ('scheduled', 'in_progress')
+                      )
+                    """,
+                    (candidate_id,),
+                )
+                if cursor.rowcount != 1:
+                    raise AssessmentStateError(
+                        'A candidate can only be rejected before their assessment starts'
+                    )
+                conn.commit()
+                return {
+                    'candidate_id': candidate_id,
+                    'candidate_name': candidate_name,
+                    'candidate_email': candidate_email,
+                    'should_notify': True,
                 }
             if schedule_status != 'scheduled' or candidate_status in {
                 'completed',

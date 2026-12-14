@@ -68,6 +68,11 @@ describe('assessment utilities', () => {
     expect(resolveCandidateStatus('under_review', 'completed')).toBe('Completed');
   });
 
+  it('shows a missed start window as expired until it is rescheduled', () => {
+    expect(resolveCandidateStatus('under_review', 'expired')).toBe('Expired');
+    expect(resolveCandidateStatus('rejected', 'expired')).toBe('Rejected');
+  });
+
   it('ignores cancelled assessments and falls back to candidate state', () => {
     expect(resolveCandidateStatus('under_review', 'cancelled')).toBe('Under Review');
     expect(resolveCandidateStatus(null, 'cancelled')).toBe('Pending');

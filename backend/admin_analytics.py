@@ -4,6 +4,7 @@ import logging
 from flask import Blueprint, jsonify
 from flask_jwt_extended import jwt_required
 from psycopg2.extras import RealDictCursor
+from assessment_db import START_WINDOW_MINUTES
 from db_config import db_connection
 from admin_middleware import require_admin_role
 
@@ -75,13 +76,15 @@ def get_analytics():
                     (SELECT AVG(match_score) FROM candidates) as avg_match_score,
                     (SELECT COUNT(*) FROM candidates WHERE created_at >= NOW() - INTERVAL '30 days') as candidates_this_month,
                     (SELECT COUNT(*) FROM scheduled_assessments) as total_assessments,
-                    (SELECT COUNT(*) FROM scheduled_assessments WHERE status = 'scheduled') as scheduled_assessments,
+                    (SELECT COUNT(*) FROM scheduled_assessments
+                     WHERE status = 'scheduled'
+                       AND scheduled_time >= NOW() - make_interval(mins => %s)) as scheduled_assessments,
                     (SELECT COUNT(*) FROM scheduled_assessments WHERE status = 'in_progress') as in_progress_assessments,
                     (SELECT COUNT(*) FROM scheduled_assessments WHERE status = 'completed') as completed_assessments,
                     (SELECT AVG(technical_score) FROM assessments) as avg_technical_score,
                     (SELECT AVG(psychometric_score) FROM assessments) as avg_psychometric_score,
                     (SELECT COUNT(*) FROM scheduled_assessments WHERE created_at >= NOW() - INTERVAL '30 days') as assessments_this_month
-            """)
+            """, (START_WINDOW_MINUTES,))
 
             stats = cursor.fetchone()
 

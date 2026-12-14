@@ -8,6 +8,11 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from db_config import db_connection, get_connection, return_connection
 from admin_middleware import require_admin_role
+from assessment_db import (
+    START_WINDOW_MINUTES,
+    generate_assessment_token,
+    hash_assessment_token,
+)
 from auth import validate_email
 from storage_config import get_upload_root, is_within_upload_root
 
@@ -293,6 +298,8 @@ def reset_candidate_status(candidate_id):
             if not candidate:
                 return jsonify({'status': 'error', 'message': 'Candidate not found'}), 404
 
+            # A no-show (unstarted, start window passed) does not block a reset;
+            # anything else that is active must be cancelled or finish first.
             cursor.execute(
                 """
                 SELECT
@@ -300,7 +307,14 @@ def reset_candidate_status(candidate_id):
                         SELECT 1
                         FROM scheduled_assessments
                         WHERE candidate_id = %s
-                          AND status IN ('scheduled', 'in_progress')
+                          AND (
+                              status = 'in_progress'
+                              OR (
+                                  status = 'scheduled'
+                                  AND scheduled_time
+                                      >= CURRENT_TIMESTAMP - make_interval(mins => %s)
+                              )
+                          )
                     )
                     OR EXISTS (
                         SELECT 1
@@ -309,7 +323,7 @@ def reset_candidate_status(candidate_id):
                           AND status IN ('started', 'in_progress')
                     )
                 """,
-                (candidate_id, candidate_id),
+                (candidate_id, START_WINDOW_MINUTES, candidate_id),
             )
             if cursor.fetchone()[0]:
                 return jsonify({
@@ -323,6 +337,17 @@ def reset_candidate_status(candidate_id):
             logger.info(
                 "[ADMIN ACTION] %s resetting candidate ID %s (%s)",
                 admin_id, candidate_id, candidate[0],
+            )
+            # Retire a no-show schedule so its link stops working and the
+            # candidate can be scheduled again.
+            cursor.execute(
+                """
+                UPDATE scheduled_assessments
+                SET status = 'cancelled', access_token_hash = %s,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE candidate_id = %s AND status = 'scheduled'
+                """,
+                (hash_assessment_token(generate_assessment_token()), candidate_id),
             )
             cursor.execute("""
                 UPDATE candidates

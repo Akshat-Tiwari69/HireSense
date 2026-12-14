@@ -14,6 +14,7 @@ from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 from psycopg2.extras import RealDictCursor
 
+from assessment_db import START_WINDOW_MINUTES
 from db_config import get_connection, return_connection
 from storage_config import get_upload_root, is_within_upload_root
 
@@ -211,6 +212,8 @@ def get_dashboard_stats():
                  WHERE sa.scheduled_time >= CURRENT_DATE
                    AND sa.scheduled_time < CURRENT_DATE + INTERVAL '1 day'
                    AND sa.status = 'scheduled'
+                   -- A no-show whose start window has passed is no longer upcoming.
+                   AND sa.scheduled_time >= NOW() - make_interval(mins => %s)
                    AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)) AS scheduled_today,
                 (SELECT COUNT(*)
                  FROM assessments a
@@ -226,7 +229,7 @@ def get_dashboard_stats():
                  WHERE pv.timestamp >= CURRENT_DATE
                    AND pv.timestamp < CURRENT_DATE + INTERVAL '1 day'
                    AND sa.proctor_id = %s) AS violations_today
-        """, (user_id, user_id, user_id, user_id))
+        """, (user_id, START_WINDOW_MINUTES, user_id, user_id, user_id))
         return jsonify(dict(cursor.fetchone()))
 
 

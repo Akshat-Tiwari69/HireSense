@@ -176,6 +176,10 @@ init_websocket_server(app)  # give websocket server access to app context for JW
 app_with_socketio = socketio.WSGIApp(sio, app)
 logger.info("[PROCTORING] Socket.IO initialized for live video streaming")
 
+# Close assessments abandoned mid-way (runs only inside the gunicorn worker).
+from assessment_sweeper import start_sweeper
+start_sweeper(sio)
+
 # Initialize request logging middleware
 app = init_request_logging(app)
 

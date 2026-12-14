@@ -463,6 +463,61 @@ def test_rejection_cannot_override_started_or_completed_assessment(
     assert not connection.cursor_instance.steps
 
 
+@pytest.mark.parametrize("schedule_status", ["cancelled", "completed"])
+def test_applicant_with_no_active_schedule_can_be_rejected(monkeypatch, schedule_status):
+    # A cancelled schedule (or an admin reset) leaves an ordinary applicant.
+    connection = install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM candidates c JOIN scheduled_assessments sa",
+                "fetchone": (
+                    "Ada Candidate",
+                    "ada@example.com",
+                    "applied",
+                    7,
+                    schedule_status,
+                ),
+            },
+            {
+                "contains": "UPDATE candidates c SET status = 'rejected'",
+                "rowcount": 1,
+            },
+        ],
+    )
+
+    result = assessment_db.reject_scheduled_candidate(3, 5)
+
+    assert result["should_notify"] is True
+    update_sql = " ".join(connection.cursor_instance.executions[1][0].split())
+    assert "sa.status IN ('scheduled', 'in_progress')" in update_sql
+    assert "UPDATE scheduled_assessments" not in update_sql
+    assert connection.cursor_instance.executions[1][1] == (3,)
+    assert connection.commits == 1
+    assert not connection.cursor_instance.steps
+
+
+def test_applicant_rejection_loses_a_race_with_a_new_schedule(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM candidates c JOIN scheduled_assessments sa",
+                "fetchone": ("Ada Candidate", "ada@example.com", "applied", 7, "cancelled"),
+            },
+            {
+                "contains": "UPDATE candidates c SET status = 'rejected'",
+                "rowcount": 0,
+            },
+        ],
+    )
+
+    with pytest.raises(assessment_db.AssessmentStateError):
+        assessment_db.reject_scheduled_candidate(3, 5)
+
+    assert connection.commits == 0
+
+
 def test_rejection_retry_does_not_request_duplicate_email(monkeypatch):
     connection = install_connection(
         monkeypatch,

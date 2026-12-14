@@ -13,6 +13,7 @@ from datetime_utils import parse_client_datetime
 
 from candidate_db import get_candidate_by_id
 from assessment_db import (
+    START_WINDOW_MINUTES,
     ASSESSMENT_DURATION_SECONDS,
     AssessmentStateError,
     finalize_assessment,
@@ -134,7 +135,10 @@ def verify_assessment_token():
         current_dt = datetime.now(timezone.utc)
         minutes_until = int((scheduled_dt - current_dt).total_seconds() / 60)
         # Allow starting from 30 min before to 30 min after scheduled time
-        can_start = -30 <= minutes_until <= 30
+        can_start = -START_WINDOW_MINUTES <= minutes_until <= START_WINDOW_MINUTES
+        window_passed = (
+            assessment['status'] == 'scheduled' and minutes_until < -START_WINDOW_MINUTES
+        )
 
         return jsonify({'status': 'success', 'data': {
             'candidate_name': assessment['candidate_name'],
@@ -142,7 +146,7 @@ def verify_assessment_token():
             'minutes_until_start': minutes_until,
             'can_start': can_start,
             'proctoring_enabled': assessment['proctoring_enabled'],
-            'assessment_status': assessment['status'],
+            'assessment_status': 'expired' if window_passed else assessment['status'],
             'already_started': assessment['status'] == 'in_progress'
         }}), 200
     except Exception:
@@ -178,7 +182,20 @@ def start_assessment_with_token():
         current_dt = datetime.now(timezone.utc)
         minutes_diff = int((current_dt - scheduled_dt).total_seconds() / 60)
 
-        if abs(minutes_diff) > 30 and assessment['status'] != 'in_progress':
+        if minutes_diff > START_WINDOW_MINUTES and assessment['status'] != 'in_progress':
+            return jsonify({
+                'status': 'error',
+                'message': (
+                    'The time to start this assessment has passed. '
+                    'Please contact your recruiter to reschedule.'
+                ),
+                'data': {
+                    'scheduled_time': str(assessment['scheduled_time']),
+                    'minutes_away': abs(minutes_diff),
+                    'expired': True,
+                },
+            }), 403
+        if abs(minutes_diff) > START_WINDOW_MINUTES and assessment['status'] != 'in_progress':
             return jsonify({
                 'status': 'error',
                 'message': f'Assessment can only be started within ±30 minutes of scheduled time. Currently {abs(minutes_diff)} minutes away.',

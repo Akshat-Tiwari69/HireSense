@@ -34,7 +34,9 @@ const ScheduleModal = ({
   codingAvailable = false,
   includeCoding = false,
   setIncludeCoding = () => {},
+  mode = 'schedule',
 }) => {
+  const isReschedule = mode === 'reschedule';
   const now = new Date();
   const today = getLocalDateInputValue(now);
   const earliestTime = scheduleDate === today ? getLocalTimeInputValue(now) : undefined;
@@ -64,12 +66,15 @@ const ScheduleModal = ({
           <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-lg bg-accent text-primary">
             <Calendar className="h-5 w-5" aria-hidden="true" />
           </div>
-          <DialogTitle className="text-xl">Schedule assessment</DialogTitle>
+          <DialogTitle className="text-xl">
+            {isReschedule ? 'Reschedule assessment' : 'Schedule assessment'}
+          </DialogTitle>
           <DialogDescription>
-            Set the assessment window and format for{' '}
+            {isReschedule ? 'Pick a new time for ' : 'Set the assessment window and format for '}
             <span className="font-medium text-foreground">
               {selectedCandidate?.name || 'this candidate'}
-            </span>.
+            </span>
+            {isReschedule ? '. They get a new link by email, and the old link stops working.' : '.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -109,34 +114,36 @@ const ScheduleModal = ({
             </div>
           </div>
 
-          <label
-            htmlFor="assessment-include-coding"
-            className="flex w-full items-center justify-between gap-4 rounded-xl border bg-card p-4 text-left"
-          >
-            <span className="flex min-w-0 items-center gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent text-primary">
-                <Code className="h-5 w-5" aria-hidden="true" />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-foreground">
-                  Include a coding exercise
+          {isReschedule ? null : (
+            <label
+              htmlFor="assessment-include-coding"
+              className="flex w-full items-center justify-between gap-4 rounded-xl border bg-card p-4 text-left"
+            >
+              <span className="flex min-w-0 items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent text-primary">
+                  <Code className="h-5 w-5" aria-hidden="true" />
                 </span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  {codingAvailable
-                    ? 'Adds a role-specific coding problem to the knowledge and workstyle sections.'
-                    : 'Unavailable: this deployment has no code runner configured.'}
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-foreground">
+                    Include a coding exercise
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {codingAvailable
+                      ? 'Adds a role-specific coding problem to the knowledge and workstyle sections.'
+                      : 'Unavailable: this deployment has no code runner configured.'}
+                  </span>
                 </span>
               </span>
-            </span>
-            <input
-              id="assessment-include-coding"
-              type="checkbox"
-              className="h-5 w-5 shrink-0 accent-primary"
-              checked={codingAvailable && includeCoding}
-              disabled={!codingAvailable || schedulingLoading}
-              onChange={(event) => setIncludeCoding(event.target.checked)}
-            />
-          </label>
+              <input
+                id="assessment-include-coding"
+                type="checkbox"
+                className="h-5 w-5 shrink-0 accent-primary"
+                checked={codingAvailable && includeCoding}
+                disabled={!codingAvailable || schedulingLoading}
+                onChange={(event) => setIncludeCoding(event.target.checked)}
+              />
+            </label>
+          )}
 
           {hasValidSchedule && scheduledDateTime ? (
             <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4" aria-live="polite">
@@ -177,12 +184,12 @@ const ScheduleModal = ({
             {schedulingLoading ? (
               <>
                 <Loader className="animate-spin" aria-hidden="true" />
-                Scheduling
+                {isReschedule ? 'Rescheduling' : 'Scheduling'}
               </>
             ) : (
               <>
                 <Calendar aria-hidden="true" />
-                Schedule assessment
+                {isReschedule ? 'Reschedule' : 'Schedule assessment'}
               </>
             )}
           </Button>

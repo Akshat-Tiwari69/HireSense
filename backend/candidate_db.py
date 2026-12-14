@@ -6,6 +6,7 @@ import json
 
 import psycopg2
 
+from assessment_db import START_WINDOW_MINUTES
 from db_config import db_connection
 from user_db import DatabaseError, DuplicateEmailError
 
@@ -211,7 +212,7 @@ def get_interviewer_candidates(interviewer_id, sector_id=None):
         with db_connection() as conn:
             cursor = conn.cursor()
             sector_clause = " AND c.sector_id = %s" if sector_id is not None else ""
-            params = [interviewer_id, interviewer_id]
+            params = [START_WINDOW_MINUTES, interviewer_id, interviewer_id]
             if sector_id is not None:
                 params.append(sector_id)
             cursor.execute(
@@ -225,7 +226,15 @@ def get_interviewer_candidates(interviewer_id, sector_id=None):
                 FROM candidates c
                 LEFT JOIN LATERAL (
                     SELECT a.id AS assessment_id, sa.scheduled_time,
-                           sa.status AS assessment_status
+                           CASE
+                               -- A no-show: never started and the start window passed.
+                               WHEN sa.status = 'scheduled'
+                                    AND a.id IS NULL
+                                    AND sa.scheduled_time
+                                        < CURRENT_TIMESTAMP - make_interval(mins => %s)
+                               THEN 'expired'
+                               ELSE sa.status
+                           END AS assessment_status
                     FROM scheduled_assessments sa
                     LEFT JOIN assessments a
                       ON a.scheduled_assessment_id = sa.id

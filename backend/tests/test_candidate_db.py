@@ -146,7 +146,7 @@ def test_interviewer_candidate_query_only_returns_assignments_and_claimable_queu
 
     query, params = connection.cursor_instance.calls[0]
     compact_query = " ".join(query.split())
-    assert params == (7, 7)
+    assert params == (30, 7, 7)
     assert "assignment.assessment_id" in compact_query
     assert "own_assignment.interviewer_id = %s" in compact_query
     assert "c.status IN ('applied', 'pending', 'absence_of_details')" in compact_query
@@ -166,7 +166,7 @@ def test_interviewer_candidate_query_applies_optional_sector_scope(monkeypatch):
 
     query, params = connection.cursor_instance.calls[0]
     compact_query = " ".join(query.split())
-    assert params == (7, 7, 2)
+    assert params == (30, 7, 7, 2)
     assert ") AND c.sector_id = %s" in compact_query
 
 
@@ -189,6 +189,9 @@ def test_interviewer_candidate_returns_assessment_status_separately(monkeypatch)
     candidate = candidate_db.get_interviewer_candidates(9)[0]
 
     query = " ".join(connection.cursor_instance.calls[0][0].split())
-    assert "sa.status AS assessment_status" in query
+    assert "ELSE sa.status END AS assessment_status" in query
+    # Unstarted schedules past the start window are reported as no-shows.
+    assert "THEN 'expired'" in query
+    assert "sa.scheduled_time < CURRENT_TIMESTAMP - make_interval(mins => %s)" in query
     assert candidate["status"] == "applied"
     assert candidate["assessment_status"] == "in_progress"

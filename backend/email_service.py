@@ -467,6 +467,56 @@ This is an automated message. Please do not reply to this email.
             email_type="rejection"
         )
     
+    def send_assessment_cancellation(
+        self,
+        candidate_email: str,
+        candidate_name: str,
+    ) -> bool:
+        """Tell a candidate their scheduled assessment was cancelled."""
+        subject = "Assessment cancelled - HireSense"
+        candidate_name = self._safe_display_name(candidate_name)
+        candidate_name_html = escape(candidate_name)
+        html_body = f"""
+<!DOCTYPE html>
+<html>
+<body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
+    <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
+        <h2>Dear {candidate_name_html},</h2>
+        <p>Your scheduled HireSense assessment has been cancelled, and the
+        assessment link we sent you no longer works.</p>
+        <p>If the hiring team schedules a new assessment, you will receive a new
+        invitation with a new link.</p>
+        <p>Best regards,<br><strong>HireSense Team</strong></p>
+        <p style="color: #777; font-size: 12px;">This is an automated message.
+        Please do not reply to this email.</p>
+    </div>
+</body>
+</html>
+"""
+        text_body = f"""
+Dear {candidate_name},
+
+Your scheduled HireSense assessment has been cancelled, and the assessment link
+we sent you no longer works.
+
+If the hiring team schedules a new assessment, you will receive a new invitation
+with a new link.
+
+Best regards,
+HireSense Team
+
+---
+This is an automated message. Please do not reply to this email.
+"""
+        return self._send_email(
+            recipient_email=candidate_email,
+            recipient_name=candidate_name,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+            email_type="assessment_cancellation",
+        )
+
     def send_assessment_invitation(
         self,
         candidate_email: str,
@@ -880,6 +930,11 @@ def get_email_service() -> EmailService:
 def send_rejection_email(candidate_email: str, candidate_name: str, reason: Optional[str] = None) -> bool:
     """Send rejection email - convenience function"""
     return get_email_service().send_rejection_email(candidate_email, candidate_name, reason)
+
+
+def send_assessment_cancellation(candidate_email: str, candidate_name: str) -> bool:
+    """Send assessment cancellation notice - convenience function"""
+    return get_email_service().send_assessment_cancellation(candidate_email, candidate_name)
 
 
 def send_assessment_invitation(

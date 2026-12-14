@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
-from datetime_utils import parse_client_datetime
+from datetime_utils import LOCAL_TIMEZONE, parse_client_datetime
 from db_config import db_connection, get_connection, return_connection
 from ai_question_generator import get_ai_question_generator
 from candidate_db import (
@@ -26,6 +26,8 @@ from code_runner_config import code_runner_enabled as _code_runner_enabled
 from assessment_db import (
     AssessmentStateError,
     cancel_schedule_after_invitation_failure,
+    cancel_scheduled_assessment,
+    reissue_assessment_invitation,
     get_latest_completed_assessment_by_candidate_id,
     create_scheduled_assessment,
     generate_assessment_token,
@@ -33,6 +35,7 @@ from assessment_db import (
     record_final_decision,
 )
 from email_service import (
+    send_assessment_cancellation,
     send_rejection_email,
     send_assessment_invitation,
     send_final_decision_email
@@ -805,6 +808,173 @@ def schedule_assessment(candidate_id):
             'status': 'error',
             'message': 'Internal server error'
         }), 500
+
+
+def _local_invitation_time(value):
+    """Format a stored schedule time the way invitation emails show it (local, naive)."""
+    return value.astimezone(LOCAL_TIMEZONE).strftime('%Y-%m-%dT%H:%M:00')
+
+
+def _reissue_invitation(candidate_id, scheduled_time_input=None):
+    """Give an unstarted schedule a new link (and optionally a new time) and email it."""
+    scheduled_time = None
+    if scheduled_time_input is not None:
+        if not isinstance(scheduled_time_input, str) or not scheduled_time_input.strip():
+            return jsonify({
+                'status': 'error',
+                'message': 'scheduled_time must be a valid ISO datetime string',
+            }), 400
+        try:
+            scheduled_time = parse_client_datetime(scheduled_time_input)
+        except ValueError:
+            return jsonify({
+                'status': 'error',
+                'message': 'scheduled_time must be a valid ISO datetime string',
+            }), 400
+        if scheduled_time <= datetime.now(timezone.utc):
+            return jsonify({
+                'status': 'error',
+                'message': 'scheduled_time must be in the future',
+            }), 400
+    try:
+        frontend_url = _assessment_frontend_url()
+    except RuntimeError:
+        logger.error("Assessment invitations require a valid FRONTEND_URL")
+        return jsonify({
+            'status': 'error',
+            'message': 'Assessment invitations are not configured.',
+        }), 503
+
+    access_token = generate_assessment_token()
+    try:
+        schedule = reissue_assessment_invitation(
+            candidate_id,
+            int(get_jwt_identity()),
+            access_token,
+            scheduled_time=scheduled_time,
+            ip_address=request.remote_addr,
+        )
+    except AssessmentStateError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 409
+
+    # The token travels only in the URL fragment and is never logged.
+    assessment_link = f"{frontend_url}/assessment#token={access_token}"
+    display_time = scheduled_time_input or _local_invitation_time(schedule['scheduled_time'])
+    try:
+        email_sent = send_assessment_invitation(
+            candidate_email=schedule['candidate_email'],
+            candidate_name=schedule['candidate_name'],
+            assessment_link=assessment_link,
+            scheduled_time=display_time,
+            interviewer_name=get_jwt().get('name', 'The Hiring Team'),
+        )
+    except Exception as exc:
+        logger.error(
+            "Assessment %s invitation delivery failed (%s)",
+            schedule['schedule_id'],
+            type(exc).__name__,
+        )
+        email_sent = False
+
+    # The old link is already invalid, so the schedule stands even if email
+    # fails; the interviewer can share the returned link directly.
+    return jsonify({
+        'status': 'success',
+        'message': (
+            'Invitation sent with a new link'
+            if email_sent
+            else 'The new link could not be emailed; share it with the candidate directly'
+        ),
+        'data': {
+            'candidate_id': candidate_id,
+            'scheduled_assessment_id': schedule['schedule_id'],
+            'scheduled_time': display_time,
+            'scheduled_time_utc': schedule['scheduled_time'].isoformat(),
+            'assessment_link': assessment_link,
+            'email_sent': email_sent,
+        },
+    }), 200
+
+
+@interviewer_bp.route('/candidates/<int:candidate_id>/schedule/reschedule', methods=['POST'])
+@jwt_required()
+@require_interviewer_role
+@require_candidate_schedule_access
+def reschedule_assessment(candidate_id):
+    """Move an unstarted (or missed) assessment to a new time with a new link."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or 'scheduled_time' not in data:
+        return jsonify({'status': 'error', 'message': 'scheduled_time is required'}), 400
+    try:
+        return _reissue_invitation(candidate_id, data['scheduled_time'])
+    except Exception as error:
+        logger.error(
+            "Rescheduling failed for candidate id=%s (%s)", candidate_id, type(error).__name__
+        )
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+
+
+@interviewer_bp.route('/candidates/<int:candidate_id>/schedule/resend', methods=['POST'])
+@jwt_required()
+@require_interviewer_role
+@require_candidate_schedule_access
+def resend_assessment_invitation(candidate_id):
+    """Email a fresh link for the same time; the previous link stops working."""
+    try:
+        return _reissue_invitation(candidate_id)
+    except Exception as error:
+        logger.error(
+            "Resending the invitation failed for candidate id=%s (%s)",
+            candidate_id,
+            type(error).__name__,
+        )
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+
+
+@interviewer_bp.route('/candidates/<int:candidate_id>/schedule/cancel', methods=['POST'])
+@jwt_required()
+@require_interviewer_role
+@require_candidate_schedule_access
+def cancel_assessment(candidate_id):
+    """Cancel an unstarted (or missed) assessment so the candidate can be rescheduled."""
+    try:
+        schedule = cancel_scheduled_assessment(
+            candidate_id,
+            int(get_jwt_identity()),
+            ip_address=request.remote_addr,
+        )
+    except AssessmentStateError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 409
+    except Exception as error:
+        logger.error(
+            "Cancelling failed for candidate id=%s (%s)", candidate_id, type(error).__name__
+        )
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+
+    email_sent = False
+    # A missed assessment's link already stopped working; no notice is needed.
+    if not schedule['window_passed']:
+        try:
+            email_sent = send_assessment_cancellation(
+                candidate_email=schedule['candidate_email'],
+                candidate_name=schedule['candidate_name'],
+            )
+        except Exception as exc:
+            logger.error(
+                "Cancellation notice for schedule %s failed (%s)",
+                schedule['schedule_id'],
+                type(exc).__name__,
+            )
+    return jsonify({
+        'status': 'success',
+        'message': 'Assessment cancelled',
+        'data': {
+            'candidate_id': candidate_id,
+            'scheduled_assessment_id': schedule['schedule_id'],
+            'status': 'applied',
+            'email_sent': email_sent,
+        },
+    }), 200
 
 
 @interviewer_bp.route('/assessments/<int:candidate_id>', methods=['GET'])

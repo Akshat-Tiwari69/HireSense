@@ -301,7 +301,9 @@ def test_dashboard_counts_only_assigned_work_and_claimable_queue(monkeypatch):
     query, params = cursor.executions[0]
     assert query.count("sa.proctor_id = %s OR sa.proctor_id IS NULL") == 2
     assert query.count("sa.proctor_id = %s") == 4
-    assert params == (29, 29, 29, 29)
+    # Today's no-shows drop out of the scheduled count once their window passes.
+    assert "sa.scheduled_time >= NOW() - make_interval(mins => %s)" in query
+    assert params == (29, 30, 29, 29, 29)
 
 
 @pytest.mark.parametrize(

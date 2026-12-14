@@ -301,3 +301,15 @@ def test_demo_mode_records_email_without_contacting_any_provider(monkeypatch):
     resend_send.assert_not_called()
     assert log_email.call_args.kwargs["status"] == "sent"
     assert "not delivered" in log_email.call_args.kwargs["error_message"]
+
+
+def test_cancellation_notice_escapes_the_candidate_name():
+    service = _smtp_service()
+    sent = {}
+    with patch.object(service, "_send_email", side_effect=lambda **kwargs: sent.update(kwargs) or True):
+        assert service.send_assessment_cancellation("asha@example.test", "<Asha>") is True
+
+    assert sent["email_type"] == "assessment_cancellation"
+    assert "&lt;Asha&gt;" in sent["html_body"]
+    assert "<Asha>" not in sent["html_body"]
+    assert "no longer works" in sent["text_body"]

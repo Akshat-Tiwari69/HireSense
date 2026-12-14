@@ -184,6 +184,14 @@ def test_reset_uses_canonical_status_without_destroying_candidate_history(monkey
     assert "DELETE FROM scheduled_assessments" not in sql
     assert "status = 'applied'" in sql
     assert "shortlist_status" not in sql
+    # A no-show schedule does not block the reset; it is cancelled with a fresh
+    # token hash so the old link stops working.
+    assert "scheduled_time >= CURRENT_TIMESTAMP - make_interval(mins => %s)" in " ".join(sql.split())
+    cancel_query, cancel_params = next(
+        (query, params) for query, params in executed if "SET status = 'cancelled'" in query
+    )
+    assert "WHERE candidate_id = %s AND status = 'scheduled'" in " ".join(cancel_query.split())
+    assert len(cancel_params[0]) == 64 and cancel_params[1] == 5
 
 
 def test_reset_rejects_candidate_with_active_schedule_or_assessment(monkeypatch):

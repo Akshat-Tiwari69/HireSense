@@ -15,9 +15,11 @@ reviewer already recorded, are left as they are.
 
 On the production host, run it with the service's environment:
 
-    sudo systemd-run --pipe --wait --uid=hiresense \\
+    sudo systemd-run --pipe --wait --quiet --uid=hiresense --gid=hiresense \\
         -p EnvironmentFile=/etc/hiresense/hiresense.env \\
+        -p UnsetEnvironment=DATABASE_ADMIN_URL \\
         -p WorkingDirectory=/opt/hiresense/current/backend \\
+        -E PYTHONDONTWRITEBYTECODE=1 \\
         /opt/hiresense/current/.venv/bin/python scripts/rescore_mcq_answers.py
 """
 

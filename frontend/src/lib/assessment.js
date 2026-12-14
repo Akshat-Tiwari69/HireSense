@@ -5,6 +5,7 @@ const STATUS_LABELS = {
   pending: 'Pending',
   scheduled: 'Scheduled',
   in_progress: 'In Progress',
+  expired: 'Expired',
   completed: 'Completed',
   under_review: 'Under Review',
   rejected: 'Rejected',
@@ -20,7 +21,8 @@ export const resolveCandidateStatus = (candidateStatus, assessmentStatus) => {
   if (candidate === 'hired' || candidate === 'rejected') return normalizeStatus(candidate);
 
   const assessment = String(assessmentStatus || '').toLowerCase();
-  if (['scheduled', 'in_progress', 'completed'].includes(assessment)) {
+  // 'expired' is an unstarted assessment whose start window passed (a no-show).
+  if (['scheduled', 'expired', 'in_progress', 'completed'].includes(assessment)) {
     return normalizeStatus(assessment);
   }
 
