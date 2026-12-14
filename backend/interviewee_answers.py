@@ -13,6 +13,7 @@ from flask import Blueprint, request, jsonify
 
 from assessment_db import (
     ASSESSMENT_DURATION_SECONDS,
+    MAX_SCORED_TEST_CASES,
     AssessmentStateError,
     finalize_assessment,
     get_assessment_by_id,
@@ -594,7 +595,7 @@ def _evaluate_server_side(code: str, language: str, test_cases: list, starter_ma
     Returns (tests_passed, total_cases).
     Raises when evaluation infrastructure cannot produce a trustworthy score.
     """
-    all_cases = test_cases[:10] if isinstance(test_cases, list) else []
+    all_cases = test_cases[:MAX_SCORED_TEST_CASES] if isinstance(test_cases, list) else []
     if not all_cases:
         return 0, 0
 

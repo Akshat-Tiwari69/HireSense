@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   describeRunResult,
+  describeSectionScores,
   finalizeAssessmentSubmission,
   formatAssessmentTime,
   getCodeLanguages,
@@ -125,5 +126,36 @@ describe('assessment utilities', () => {
       expected: '4',
       passed: false,
     })).toBe('Printed:\nstarting\nStopped: Time limit exceeded (3000 ms)\nExpected: 4\nResult: Not passed');
+  });
+
+  it('shows section scores over everything assigned, with how much was answered', () => {
+    expect(describeSectionScores({
+      mcq_score: 20,
+      mcq_answered: 2,
+      mcq_total: 10,
+      coding_score: 66.67,
+      coding_tests_passed: 2,
+      coding_tests_total: 3,
+      coding_submitted: true,
+    })).toEqual({
+      mcq: { value: '20%', detail: 'Answered 2 of 10' },
+      coding: { value: '67%', detail: '2 of 3 tests passed' },
+    });
+  });
+
+  it('separates unsubmitted code from a section that was never assigned', () => {
+    expect(describeSectionScores({
+      mcq_score: 0, mcq_answered: 0, mcq_total: 10, coding_score: 0, coding_submitted: false,
+    })).toEqual({
+      mcq: { value: '0%', detail: 'Answered 0 of 10' },
+      coding: { value: '0%', detail: 'Not submitted' },
+    });
+    expect(describeSectionScores({ mcq_score: null, coding_score: null, is_technical_role: false }))
+      .toEqual({
+        mcq: { value: '—', detail: 'Not scored' },
+        coding: { value: '—', detail: 'No coding section' },
+      });
+    expect(describeSectionScores({ coding_score: null, is_technical_role: true }).coding)
+      .toEqual({ value: '—', detail: 'Not scored' });
   });
 });

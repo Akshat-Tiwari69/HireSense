@@ -748,9 +748,8 @@ Assessment lifecycle, response tracking, scoring, scheduling, and token access.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `get_mcq_score(assessment_id)` | `float` | Percentage correct (0-100) |
-| `get_coding_score(assessment_id)` | `float` | Test cases passed percentage |
-| `get_psychometric_scores(assessment_id)` | `dict` | `{trait: avg_score}` |
+| `section_scores(**counts)` | `dict` | MCQ and coding scores over what was assigned (unanswered counts as zero), with answered and test counts; the one rule used by `finalize_assessment` and every staff view |
+| `section_scores_for_display(row)` | `dict` | `section_scores` for a row that selected `SECTION_COUNT_COLUMNS`, rounded to two places |
 
 **Scheduling:**
 

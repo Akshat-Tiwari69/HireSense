@@ -33,6 +33,9 @@ PSYCHOMETRIC_SCORE_WEIGHT = 0.3
 # Technical roles split the technical score between MCQs and coding.
 MCQ_SCORE_WEIGHT = 0.6
 CODING_SCORE_WEIGHT = 0.4
+# Evaluation runs at most this many of a coding problem's test cases, so a
+# coding score never counts more than this many either.
+MAX_SCORED_TEST_CASES = 10
 
 
 class AssessmentStateError(DatabaseError):
@@ -268,31 +271,39 @@ def get_assessment_by_id(assessment_id):
         raise DatabaseError(f"Error retrieving assessment: {str(e)}") from e
 
 
+_COMPLETED_RESULT_FIELDS = (
+    'id',
+    'candidate_id',
+    'job_id',
+    'technical_score',
+    'psychometric_score',
+    'overall_score',
+    'automated_recommendation',
+    'automated_rationale',
+    'final_decision',
+    'final_rationale',
+    'proctoring_violations',
+    'status',
+    'started_at',
+    'completed_at',
+    'scheduled_assessment_id',
+    'recommended_next_step',
+)
+
+
 def get_latest_completed_assessment_by_candidate_id(candidate_id):
     try:
-        row = _fetch_one("""
+        row = _fetch_one(f"""
             SELECT a.id, a.candidate_id, a.job_id, a.technical_score, a.psychometric_score,
                    a.overall_score, a.automated_recommendation,
                    a.automated_rationale, a.final_decision, a.final_rationale,
                    a.proctoring_violations, a.status,
                    a.started_at, a.completed_at,
-                   COALESCE(m.score, 0) as mcq_score,
-                   c.score as coding_score,  -- NULL: no coding section was taken
-                   a.scheduled_assessment_id, a.recommended_next_step
+                   a.scheduled_assessment_id, a.recommended_next_step,
+                   {SECTION_COUNT_COLUMNS}
             FROM assessments a
-            LEFT JOIN (
-                SELECT assessment_id,
-                       ROUND(
-                           COUNT(CASE WHEN is_correct = TRUE THEN 1 END) * 100.0
-                           / NULLIF(COUNT(*), 0),
-                           2
-                       ) AS score
-                FROM mcq_responses GROUP BY assessment_id
-            ) m ON a.id = m.assessment_id
-            LEFT JOIN (
-                SELECT assessment_id, ROUND(SUM(test_cases_passed) * 100.0 / NULLIF(SUM(total_test_cases), 0), 2) as score
-                FROM coding_submissions GROUP BY assessment_id
-            ) c ON a.id = c.assessment_id
+            LEFT JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
+            {SECTION_COUNT_JOINS}
             WHERE a.candidate_id = %s
               AND a.status = 'completed'
             ORDER BY a.completed_at DESC NULLS LAST, a.created_at DESC
@@ -302,26 +313,15 @@ def get_latest_completed_assessment_by_candidate_id(candidate_id):
         if not row:
             return None
 
-        return {
-            'id': row[0],
-            'candidate_id': row[1],
-            'job_id': row[2],
-            'technical_score': row[3] if row[3] is not None else 0,
-            'psychometric_score': row[4] if row[4] is not None else 0,
-            'overall_score': row[5] if row[5] is not None else 0,
-            'automated_recommendation': row[6],
-            'automated_rationale': row[7],
-            'final_decision': row[8],
-            'final_rationale': row[9],
-            'proctoring_violations': row[10],
-            'status': row[11],
-            'started_at': row[12],
-            'completed_at': row[13],
-            'mcq_score': row[14],
-            'coding_score': row[15],
-            'scheduled_assessment_id': row[16],
-            'recommended_next_step': row[17],
-        }
+        split = len(_COMPLETED_RESULT_FIELDS)
+        result = dict(zip(_COMPLETED_RESULT_FIELDS, row[:split]))
+        counts = dict(zip(SECTION_COUNT_FIELDS, row[split:]))
+        for name in ('technical_score', 'psychometric_score', 'overall_score'):
+            if result[name] is None:
+                result[name] = 0
+        result['is_technical_role'] = bool(counts['is_technical_role'])
+        result.update(section_scores_for_display(counts))
+        return result
 
     except Exception as e:
         raise DatabaseError(
@@ -508,50 +508,98 @@ def get_saved_coding_submission(assessment_id):
 #                          SCORE CALCULATION
 # ============================================================================
 
-def get_mcq_score(assessment_id):
-    try:
-        result = _fetch_one("""
-            SELECT COUNT(*) as total, SUM(CASE WHEN is_correct = TRUE THEN 1 ELSE 0 END) as correct
-            FROM mcq_responses WHERE assessment_id = %s
-        """, (assessment_id,))
+# Columns that section_scores() reads for one assessment. A query that selects
+# them must alias assessments as a and scheduled_assessments as sa, and put
+# SECTION_COUNT_JOINS in its FROM clause.
+SECTION_COUNT_FIELDS = (
+    'is_technical_role',
+    'mcq_assigned',
+    'mcq_answered',
+    'mcq_correct',
+    'coding_cases',
+    'coding_submissions',
+    'coding_passed',
+)
+SECTION_COUNT_COLUMNS = """
+    COALESCE(sa.is_technical_role, TRUE) AS is_technical_role,
+    CASE WHEN jsonb_typeof(a.questions_data -> 'mcq_questions') = 'array'
+         THEN jsonb_array_length(a.questions_data -> 'mcq_questions')
+         ELSE 0
+    END AS mcq_assigned,
+    mcq_counts.answered AS mcq_answered,
+    mcq_counts.correct AS mcq_correct,
+    CASE WHEN jsonb_typeof(a.questions_data #> '{coding_problem,test_cases}') = 'array'
+         THEN jsonb_array_length(a.questions_data #> '{coding_problem,test_cases}')
+         ELSE 0
+    END AS coding_cases,
+    coding_counts.submissions AS coding_submissions,
+    coding_counts.passed AS coding_passed
+"""
+SECTION_COUNT_JOINS = """
+    CROSS JOIN LATERAL (
+        SELECT COUNT(*) AS answered,
+               COUNT(*) FILTER (WHERE r.is_correct = TRUE) AS correct
+        FROM mcq_responses r
+        WHERE r.assessment_id = a.id
+    ) mcq_counts
+    CROSS JOIN LATERAL (
+        SELECT COUNT(*) AS submissions,
+               COALESCE(SUM(s.test_cases_passed), 0) AS passed
+        FROM coding_submissions s
+        WHERE s.assessment_id = a.id
+    ) coding_counts
+"""
 
-        total = result[0]
-        correct = result[1] or 0
 
-        return 0.0 if total == 0 else round((correct / total) * 100, 2)
-
-    except Exception as e:
-        raise DatabaseError(f"Error calculating MCQ score: {str(e)}") from e
+def _count(value, limit=None):
+    count = max(0, int(value or 0))
+    return count if limit is None else min(count, limit)
 
 
-def get_coding_score(assessment_id):
-    try:
-        result = _fetch_one("""
-            SELECT SUM(test_cases_passed) as total_passed, SUM(total_test_cases) as total_tests
-            FROM coding_submissions WHERE assessment_id = %s
-        """, (assessment_id,))
+def section_scores(
+    *,
+    is_technical_role,
+    mcq_assigned,
+    mcq_answered,
+    mcq_correct,
+    coding_cases,
+    coding_submissions,
+    coding_passed,
+):
+    """Score the MCQ and coding sections the one way the official result does.
 
-        total_passed = result[0] or 0
-        total_tests = result[1] or 0
+    Each section divides by what was assigned, so an unanswered question, or
+    code that was never submitted, counts as zero. finalize_assessment() and
+    every view of a result score sections here, so staff always see the
+    section scores behind the stored technical score. A section that was not
+    assigned scores None.
+    """
+    mcq_total = _count(mcq_assigned)
+    mcq_right = _count(mcq_correct, mcq_total)
+    coding_total = (
+        _count(coding_cases, MAX_SCORED_TEST_CASES) if is_technical_role else 0
+    )
+    coding_right = _count(coding_passed, coding_total)
+    has_coding = coding_total > 0
+    return {
+        'mcq_score': mcq_right / mcq_total * 100 if mcq_total else None,
+        'mcq_correct': mcq_right,
+        'mcq_answered': _count(mcq_answered, mcq_total),
+        'mcq_total': mcq_total,
+        'coding_score': coding_right / coding_total * 100 if has_coding else None,
+        'coding_tests_passed': coding_right if has_coding else None,
+        'coding_tests_total': coding_total if has_coding else None,
+        'coding_submitted': _count(coding_submissions) > 0 if has_coding else None,
+    }
 
-        return 0.0 if total_tests == 0 else round((total_passed / total_tests) * 100, 2)
 
-    except Exception as e:
-        raise DatabaseError(f"Error calculating coding score: {str(e)}") from e
-
-
-def get_psychometric_scores(assessment_id):
-    try:
-        rows = _fetch_all("""
-            SELECT trait, AVG(score) as avg_score
-            FROM psychometric_responses WHERE assessment_id = %s
-            GROUP BY trait
-        """, (assessment_id,))
-
-        return {row[0]: round(row[1], 2) for row in rows}
-
-    except Exception as e:
-        raise DatabaseError(f"Error calculating psychometric scores: {str(e)}") from e
+def section_scores_for_display(row):
+    """Return section_scores() for a row that selected SECTION_COUNT_COLUMNS."""
+    sections = section_scores(**{name: row[name] for name in SECTION_COUNT_FIELDS})
+    for name in ('mcq_score', 'coding_score'):
+        if sections[name] is not None:
+            sections[name] = round(sections[name], 2)
+    return sections
 
 
 def _question_snapshot(raw_questions, assessment_id):
@@ -690,14 +738,12 @@ def finalize_assessment(assessment_id):
                 raise AssessmentStateError(
                     f"Assessment {assessment_id} has invalid MCQ questions"
                 )
-            assigned_mcq_total = len(mcq_questions)
             coding_problem = questions.get('coding_problem') or {}
             assigned_test_cases = coding_problem.get('test_cases') or []
             if not isinstance(assigned_test_cases, list):
                 raise AssessmentStateError(
                     f"Assessment {assessment_id} has invalid coding test cases"
                 )
-            assigned_code_total = len(assigned_test_cases) if is_technical_role else 0
             psychometric_scenarios = questions.get('psychometric_scenarios') or []
 
             cursor.execute(
@@ -709,28 +755,28 @@ def finalize_assessment(assessment_id):
                 """,
                 (assessment_id,),
             )
-            _submitted_mcq_total, mcq_correct = cursor.fetchone()
-            mcq_score = (
-                0.0
-                if not assigned_mcq_total
-                else (min(mcq_correct, assigned_mcq_total) / assigned_mcq_total) * 100
-            )
-
+            mcq_answered, mcq_correct = cursor.fetchone()
             cursor.execute(
                 """
-                SELECT COALESCE(SUM(test_cases_passed), 0),
-                       COALESCE(SUM(total_test_cases), 0)
+                SELECT COUNT(*), COALESCE(SUM(test_cases_passed), 0)
                 FROM coding_submissions
                 WHERE assessment_id = %s
                 """,
                 (assessment_id,),
             )
-            code_passed, _submitted_code_total = cursor.fetchone()
-            coding_score = (
-                0.0
-                if not assigned_code_total
-                else (min(code_passed, assigned_code_total) / assigned_code_total) * 100
+            coding_submissions, coding_passed = cursor.fetchone()
+            sections = section_scores(
+                is_technical_role=is_technical_role,
+                mcq_assigned=len(mcq_questions),
+                mcq_answered=mcq_answered,
+                mcq_correct=mcq_correct,
+                coding_cases=len(assigned_test_cases),
+                coding_submissions=coding_submissions,
+                coding_passed=coding_passed,
             )
+            # A section that was not assigned adds nothing to the technical score.
+            mcq_score = sections['mcq_score'] or 0.0
+            coding_score = sections['coding_score'] or 0.0
 
             cursor.execute(
                 """
@@ -880,7 +926,7 @@ def finalize_assessment(assessment_id):
                 'job_id': assessment_job_id,
                 'scores': {
                     'mcq': round(mcq_score, 2),
-                    'coding': round(coding_score if is_technical_role else 0.0, 2),
+                    'coding': round(coding_score, 2),
                     'technical': round(technical_score, 2),
                     'psychometric': round(psychometric_score, 2),
                     'overall': round(overall_score, 2),

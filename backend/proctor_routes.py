@@ -14,7 +14,13 @@ from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 from psycopg2.extras import RealDictCursor
 
-from assessment_db import START_WINDOW_MINUTES
+from assessment_db import (
+    SECTION_COUNT_COLUMNS,
+    SECTION_COUNT_FIELDS,
+    SECTION_COUNT_JOINS,
+    START_WINDOW_MINUTES,
+    section_scores_for_display,
+)
 from db_config import get_connection, return_connection
 from storage_config import get_upload_root, is_within_upload_root
 
@@ -129,7 +135,7 @@ def _private_screenshot_routes(rows):
     return rows
 
 
-COMPLETED_ASSESSMENTS_SQL = """
+COMPLETED_ASSESSMENTS_SQL = f"""
     SELECT
         a.id,
         c.name AS candidate_name,
@@ -138,8 +144,7 @@ COMPLETED_ASSESSMENTS_SQL = """
         a.technical_score,
         a.psychometric_score,
         a.overall_score,
-        COALESCE(mcq.mcq_score, 0) AS mcq_score,
-        COALESCE(code.coding_score, 0) AS coding_score,
+        {SECTION_COUNT_COLUMNS},
         COALESCE(violations.violation_count, 0) AS violation_count,
         COALESCE(violations.violation_count, 0) AS proctoring_violations,
         sa.proctor_id,
@@ -148,28 +153,7 @@ COMPLETED_ASSESSMENTS_SQL = """
     JOIN candidates c ON a.candidate_id = c.id
     LEFT JOIN scheduled_assessments sa ON a.scheduled_assessment_id = sa.id
     LEFT JOIN job_descriptions jd ON jd.id = COALESCE(a.job_id, sa.job_id)
-    LEFT JOIN LATERAL (
-        SELECT ROUND(AVG(CASE WHEN latest.is_correct THEN 100.0 ELSE 0.0 END), 2) AS mcq_score
-        FROM (
-            SELECT DISTINCT ON (question_id) question_id, is_correct
-            FROM mcq_responses
-            WHERE assessment_id = a.id
-            ORDER BY question_id, created_at DESC, id DESC
-        ) latest
-    ) mcq ON TRUE
-    LEFT JOIN LATERAL (
-        SELECT ROUND(
-            100.0 * SUM(latest.test_cases_passed) /
-            NULLIF(SUM(latest.total_test_cases), 0), 2
-        ) AS coding_score
-        FROM (
-            SELECT DISTINCT ON (problem_id)
-                problem_id, test_cases_passed, total_test_cases
-            FROM coding_submissions
-            WHERE assessment_id = a.id
-            ORDER BY problem_id, submitted_at DESC, id DESC
-        ) latest
-    ) code ON TRUE
+    {SECTION_COUNT_JOINS}
     LEFT JOIN LATERAL (
         SELECT COUNT(*) AS violation_count
         FROM proctoring_violations pv
@@ -183,13 +167,21 @@ COMPLETED_ASSESSMENTS_SQL = """
 """
 
 
+def _with_section_scores(row):
+    """Replace a row's raw section counts with the official section scores."""
+    counts = {name: row.pop(name) for name in SECTION_COUNT_FIELDS}
+    row["is_technical_role"] = bool(counts["is_technical_role"])
+    row.update(section_scores_for_display(counts))
+    return row
+
+
 def _completed_assessments(limit, user_id, days=None):
     with _db_cursor() as cursor:
         cursor.execute(
             COMPLETED_ASSESSMENTS_SQL,
             (user_id, days is None, days or 0, limit),
         )
-        return _rows(cursor)
+        return [_with_section_scores(row) for row in _rows(cursor)]
 
 
 @proctor_bp.route("/dashboard-stats", methods=["GET"])

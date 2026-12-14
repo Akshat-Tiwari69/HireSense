@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import StatusBadge from '../workspace/StatusBadge';
+import { describeSectionScores } from '../../lib/assessment';
 
 const clampScore = (value) => Math.min(100, Math.max(0, Number(value) || 0));
 
@@ -94,6 +95,7 @@ const CandidateDetailsModal = ({
     .join('')
     .toUpperCase() || 'HC';
   const matchScore = clampScore(selectedCandidate?.aiMatchScore);
+  const sectionScores = describeSectionScores(assessmentDetails || {});
   const canMakeDecision = selectedCandidate?.status === 'Completed'
     && assessmentDetails
     && !assessmentDetails.final_decision;
@@ -198,18 +200,16 @@ const CandidateDetailsModal = ({
                     <ScoreRow label="Technical" value={assessmentDetails.technical_score} />
                     <ScoreRow label="Psychometric" value={assessmentDetails.psychometric_score} />
                     <div className="grid grid-cols-2 gap-4 border-t border-slate-200 pt-4">
-                      <div>
-                        <p className="text-xs text-slate-500">MCQ</p>
-                        <p className="mt-1 font-semibold tabular-nums text-slate-950">
-                          {Math.round(clampScore(assessmentDetails.mcq_score))}%
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-slate-500">Coding</p>
-                        <p className="mt-1 font-semibold tabular-nums text-slate-950">
-                          {assessmentDetails.coding_score == null ? '—' : `${Math.round(clampScore(assessmentDetails.coding_score))}%`}
-                        </p>
-                      </div>
+                      {[
+                        ['MCQ', sectionScores.mcq],
+                        ['Coding', sectionScores.coding],
+                      ].map(([label, section]) => (
+                        <div key={label}>
+                          <p className="text-xs text-slate-500">{label}</p>
+                          <p className="mt-1 font-semibold tabular-nums text-slate-950">{section.value}</p>
+                          <p className="mt-0.5 text-xs text-slate-500">{section.detail}</p>
+                        </div>
+                      ))}
                     </div>
                   </div>
 

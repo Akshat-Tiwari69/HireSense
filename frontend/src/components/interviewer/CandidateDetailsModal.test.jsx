@@ -75,8 +75,13 @@ describe('CandidateDetailsModal', () => {
           overall_score: 80,
           technical_score: 82,
           psychometric_score: 74,
-          mcq_score: 85,
-          coding_score: 79,
+          mcq_score: 20,
+          mcq_answered: 2,
+          mcq_total: 10,
+          coding_score: 70,
+          coding_tests_passed: 7,
+          coding_tests_total: 10,
+          coding_submitted: true,
           automated_recommendation: 'Recommend for Hire',
           automated_rationale: 'Strong evidence across the assessment.',
         }}
@@ -90,5 +95,10 @@ describe('CandidateDetailsModal', () => {
     expect(screen.getByRole('progressbar', { name: 'Overall' })).toHaveAttribute('aria-valuenow', '80');
     expect(screen.getByText('Strong evidence across the assessment.')).toBeInTheDocument();
     expect(screen.queryByText(/results are not available/i)).not.toBeInTheDocument();
+    // Unanswered questions count against the MCQ score, as in the official result.
+    expect(screen.getByText('20%')).toBeInTheDocument();
+    expect(screen.getByText('Answered 2 of 10')).toBeInTheDocument();
+    expect(screen.getByText('70%')).toBeInTheDocument();
+    expect(screen.getByText('7 of 10 tests passed')).toBeInTheDocument();
   });
 });

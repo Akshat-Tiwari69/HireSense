@@ -79,6 +79,30 @@ export const describeRunResult = (result = {}) => {
   return lines.join('\n');
 };
 
+const formatPercent = (value) => `${Math.round(Math.min(100, Math.max(0, Number(value) || 0)))}%`;
+
+/**
+ * MCQ and coding scores of a completed assessment, as the backend scored them
+ * for the official result: unanswered questions and unsubmitted code count as
+ * zero. A section with nothing assigned to score has a null score.
+ */
+export const describeSectionScores = (result = {}) => ({
+  mcq: result.mcq_score == null
+    ? { value: '—', detail: 'Not scored' }
+    : {
+      value: formatPercent(result.mcq_score),
+      detail: `Answered ${result.mcq_answered ?? 0} of ${result.mcq_total ?? 0}`,
+    },
+  coding: result.coding_score == null
+    ? { value: '—', detail: result.is_technical_role === false ? 'No coding section' : 'Not scored' }
+    : {
+      value: formatPercent(result.coding_score),
+      detail: result.coding_submitted
+        ? `${result.coding_tests_passed ?? 0} of ${result.coding_tests_total ?? 0} tests passed`
+        : 'Not submitted',
+    },
+});
+
 export const formatAssessmentTime = (seconds) => {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   const minutes = Math.floor(total / 60);

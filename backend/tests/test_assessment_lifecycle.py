@@ -757,7 +757,7 @@ def test_finalize_scores_and_transitions_every_link_in_one_commit(monkeypatch):
             },
             {
                 "contains": "FROM coding_submissions",
-                "fetchone": (7, 10),
+                "fetchone": (1, 7),
             },
             {
                 "contains": "FROM psychometric_responses",
@@ -848,6 +848,70 @@ def test_finalize_counts_unanswered_assigned_questions_as_zero(monkeypatch):
     assert connection.commits == 1
 
 
+@pytest.mark.parametrize(
+    ("is_technical", "answered", "correct", "submissions", "passed"),
+    [
+        (True, 2, 2, 1, 7),
+        (True, 10, 6, 0, 0),
+        (True, 7, 5, 1, 10),
+        (False, 4, 1, 0, 0),
+    ],
+)
+def test_staff_views_show_the_section_scores_behind_the_official_result(
+    monkeypatch, is_technical, answered, correct, submissions, passed
+):
+    questions = {
+        "mcq_questions": [{"id": index} for index in range(1, 11)],
+        "coding_problem": (
+            {"test_cases": [{} for _index in range(10)]} if is_technical else None
+        ),
+        "psychometric_scenarios": [],
+    }
+    install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM assessments a LEFT JOIN scheduled_assessments",
+                "fetchone": (
+                    3, 7, "in_progress", None, None, None, None, None, None,
+                    is_technical, 42, questions, 600,
+                ),
+            },
+            {"contains": "FROM mcq_responses", "fetchone": (answered, correct)},
+            {"contains": "FROM coding_submissions", "fetchone": (submissions, passed)},
+            {"contains": "FROM psychometric_responses", "fetchall": []},
+            {"contains": "UPDATE assessments", "rowcount": 1},
+            {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
+            {"contains": "UPDATE candidates", "rowcount": 1},
+        ],
+    )
+    official = assessment_db.finalize_assessment(9)["scores"]
+
+    # What the interviewer and proctor views compute from the same rows.
+    shown = assessment_db.section_scores_for_display({
+        "is_technical_role": is_technical,
+        "mcq_assigned": len(questions["mcq_questions"]),
+        "mcq_answered": answered,
+        "mcq_correct": correct,
+        "coding_cases": 10 if is_technical else 0,
+        "coding_submissions": submissions,
+        "coding_passed": passed,
+    })
+
+    assert shown["mcq_score"] == official["mcq"]
+    assert shown["mcq_score"] == correct * 10
+    if is_technical:
+        assert shown["coding_score"] == official["coding"]
+        assert official["technical"] == round(
+            official["mcq"] * assessment_db.MCQ_SCORE_WEIGHT
+            + official["coding"] * assessment_db.CODING_SCORE_WEIGHT,
+            2,
+        )
+    else:
+        assert shown["coding_score"] is None
+        assert official["technical"] == official["mcq"]
+
+
 def test_token_queries_follow_assessments_scheduled_assessment_id(monkeypatch):
     queries = []
 
@@ -912,7 +976,7 @@ def test_repeated_finalize_preserves_terminal_candidate_status(monkeypatch):
                 ),
             },
             {"contains": "FROM mcq_responses", "fetchone": (4, 3)},
-            {"contains": "FROM coding_submissions", "fetchone": (7, 10)},
+            {"contains": "FROM coding_submissions", "fetchone": (1, 7)},
             {"contains": "FROM psychometric_responses", "fetchall": []},
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
@@ -1135,10 +1199,17 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
             "completed",
             None,
             None,
-            80,
-            85,
             11,
             "Proceed to interview",
+            # Section counts: technical role, 2 of 10 MCQs answered and both
+            # correct, 7 of 10 coding tests passed.
+            True,
+            10,
+            2,
+            2,
+            10,
+            1,
+            7,
         )
 
     monkeypatch.setattr(assessment_db, "_fetch_one", fetch_one)
@@ -1146,9 +1217,23 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
     result = assessment_db.get_latest_completed_assessment_by_candidate_id(3)
 
     assert result["id"] == 17
+    assert result["scheduled_assessment_id"] == 11
+    assert result["recommended_next_step"] == "Proceed to interview"
     assert captured["params"] == (3,)
     assert "WHERE a.candidate_id = %s AND a.status = 'completed'" in captured["query"]
     assert "ORDER BY a.completed_at DESC NULLS LAST, a.created_at DESC" in captured["query"]
+    # Unanswered questions count against the MCQ score, as in the official result.
+    assert result["mcq_score"] == 20.0
+    assert result["mcq_answered"] == 2
+    assert result["mcq_total"] == 10
+    assert result["coding_score"] == 70.0
+    assert result["coding_tests_passed"] == 7
+    assert result["coding_tests_total"] == 10
+    assert result["coding_submitted"] is True
+    assert result["is_technical_role"] is True
+    assert "coding_cases" not in result
+    for shared_sql in (assessment_db.SECTION_COUNT_COLUMNS, assessment_db.SECTION_COUNT_JOINS):
+        assert " ".join(shared_sql.split()) in captured["query"]
 
 
 def test_coding_save_that_arrived_in_time_counts_after_slow_scoring(monkeypatch):

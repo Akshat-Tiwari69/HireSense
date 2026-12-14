@@ -27,6 +27,7 @@ import StatusBadge from '../components/workspace/StatusBadge';
 import WorkspaceShell from '../components/workspace/WorkspaceShell';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../hooks/use-toast';
+import { describeSectionScores } from '../lib/assessment';
 import { api } from '../services/api';
 
 const ViolationScreenshot = ({ screenshotUrl }) => {
@@ -123,6 +124,13 @@ const ScoreBadge = ({ score }) => {
 
   return <Badge variant="outline" className={tone}>{numericScore}%</Badge>;
 };
+
+const SectionScoreCell = ({ section }) => (
+  <TableCell className="text-sm text-slate-600">
+    <p className="tabular-nums">{section.value}</p>
+    <p className="mt-0.5 text-xs text-slate-500">{section.detail}</p>
+  </TableCell>
+);
 
 const formatDateTime = (value) => {
   if (!value) return 'Not available';
@@ -610,8 +618,8 @@ const ProctorDashboardPage = () => {
                             <p className="mt-0.5 text-xs text-slate-500">{assessment.candidate_email}</p>
                           </TableCell>
                           <TableCell className="text-sm text-slate-600">{formatDateTime(assessment.completed_at)}</TableCell>
-                          <TableCell className="text-sm text-slate-600">{Number(assessment.mcq_score) || 0}%</TableCell>
-                          <TableCell className="text-sm text-slate-600">{Number(assessment.coding_score) || 0}%</TableCell>
+                          <SectionScoreCell section={describeSectionScores(assessment).mcq} />
+                          <SectionScoreCell section={describeSectionScores(assessment).coding} />
                           <TableCell><ScoreBadge score={assessment.overall_score} /></TableCell>
                           <TableCell>
                             {(assessment.proctoring_violations || 0) > 0 ? (
