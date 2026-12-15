@@ -3,7 +3,7 @@ import { BrowserRouter as Router, Navigate, Route, Routes } from "react-router-d
 import ProtectedRoute from "./components/ProtectedRoute";
 import LoadingScreen from "./components/common/LoadingScreen";
 import { Toaster } from "./components/ui/sonner";
-import { HIRING_REVIEW_ROLES } from './services/session';
+import { ADMIN_ROLES, HIRING_REVIEW_ROLES } from './services/session';
 
 const LandingPage = lazy(() => import("./pages/LandingPage"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
@@ -35,7 +35,7 @@ function App() {
             {/* Protected routes — require a valid auth token */}
             <Route path="/dashboard" element={<ProtectedRoute element={<InterviewerDashboardPage />} allowedRoles={HIRING_REVIEW_ROLES} />} />
             <Route path="/interviewer-dashboard" element={<Navigate to="/dashboard" replace />} />
-            <Route path="/admin" element={<ProtectedRoute element={<AdminDashboardPage />} allowedRoles={['admin', 'super_admin']} />} />
+            <Route path="/admin" element={<ProtectedRoute element={<AdminDashboardPage />} allowedRoles={ADMIN_ROLES} />} />
             <Route path="/admin-dashboard" element={<Navigate to="/admin" replace />} />
             <Route path="/proctor" element={<ProtectedRoute element={<ProctorDashboardPage />} allowedRoles={['proctor']} />} />
             <Route path="/proctor-dashboard" element={<Navigate to="/proctor" replace />} />

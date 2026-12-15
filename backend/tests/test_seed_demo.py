@@ -67,3 +67,57 @@ def test_settle_tasks_gives_up_when_tasks_never_finish(seed_demo, monkeypatch):
 
     with pytest.raises(SystemExit, match="did not finish"):
         seed_demo.settle_tasks(timeout=250)
+
+
+class _StaffCursor:
+    def __init__(self, sectors):
+        self.sectors = sectors
+        self.inserted = []
+        self._row = None
+
+    def execute(self, query, params):
+        if query.startswith("SELECT id FROM sectors"):
+            self._row = (self.sectors[params[0]],) if params[0] in self.sectors else None
+        else:
+            assert query.startswith("INSERT INTO users")
+            self.inserted.append(params)
+
+    def fetchone(self):
+        return self._row
+
+
+def _staff_connection(monkeypatch, seed_demo, cursor):
+    from contextlib import contextmanager
+
+    class Connection:
+        def cursor(self):
+            return cursor
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def connection():
+        yield Connection()
+
+    monkeypatch.setattr(seed_demo, "db_connection", connection)
+
+
+def test_demo_recruiter_works_in_the_engineering_sector(seed_demo, monkeypatch):
+    cursor = _StaffCursor({"Engineering": 1})
+    _staff_connection(monkeypatch, seed_demo, cursor)
+
+    seed_demo.create_staff()
+
+    accounts = {params[2]: params for params in cursor.inserted}
+    assert set(accounts) == {"admin", "interviewer", "proctor", "recruiter"}
+    assert accounts["recruiter"][0] == "demo.recruiter@hiresense.demo"
+    assert accounts["recruiter"][4] == 1
+    assert all(accounts[role][4] is None for role in ("admin", "interviewer", "proctor"))
+
+
+def test_demo_staff_need_their_sector(seed_demo, monkeypatch):
+    _staff_connection(monkeypatch, seed_demo, _StaffCursor({}))
+
+    with pytest.raises(SystemExit, match="Engineering"):
+        seed_demo.create_staff()

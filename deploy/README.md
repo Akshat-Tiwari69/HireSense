@@ -316,8 +316,8 @@ systemd restarts it if it ever cannot clean a slot.
 
 ## Public demo deployment
 
-Demo mode gives every visitor admin, interviewer, or proctor access to all
-hiring data. Staff accounts stay read-only for demo visitors, and the seeder
+Demo mode gives every visitor admin, interviewer, recruiter, or proctor access
+to all hiring data (the recruiter's is limited to the Engineering sector). Staff accounts stay read-only for demo visitors, and the seeder
 never touches non-demo staff, but treat every candidate record as public.
 
 1. Back up any data you need to keep.
@@ -339,8 +339,11 @@ never touches non-demo staff, but treat every candidate record as public.
    drops `DATABASE_ADMIN_URL` so the seeder never holds the administrator credential. Add `--reset` to the
    seed command to restore a clean demo later.
 
-`/login` then offers one-click Admin, Interviewer, and Proctor sign-in, and
-email is written to the admin Email activity log instead of being sent.
+`/login` then offers one-click Admin, Interviewer, Recruiter, and Proctor
+sign-in, and email is written to the admin Email activity log instead of being
+sent. A demo account that is missing (for example the recruiter, right after
+upgrading from a release without it) answers "Demo accounts are not set up"
+until the seeder or the nightly reset runs again.
 
 `--reset` deletes every candidate, job, and assessment plus the demo accounts,
 keeps all other staff accounts, and only removes resume and screenshot files

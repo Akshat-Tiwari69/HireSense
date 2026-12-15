@@ -22,6 +22,7 @@ import {
 import ScreeningScore from '../workspace/ScreeningScore';
 import AssessmentReview from './AssessmentReview';
 import IntegritySummary from './IntegritySummary';
+import RoleSuggestions from './RoleSuggestions';
 import StatusBadge from '../workspace/StatusBadge';
 import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
 import { formatLocalDate } from '../../lib/datetime';
@@ -113,6 +114,8 @@ const CandidateDetailsModal = ({
   decisionLoading,
   onDownloadResume,
   onFinalDecision,
+  // Recruiters and sector admins can match the person to their sector's roles.
+  showRoleSuggestions = false,
 }) => {
   const [rationale, setRationale] = useState('');
   const [nextSteps, setNextSteps] = useState('');
@@ -248,6 +251,17 @@ const CandidateDetailsModal = ({
 
             {otherApplications.length > 0 ? (
               <OtherApplications applications={otherApplications} />
+            ) : null}
+
+            {showRoleSuggestions ? (
+              <RoleSuggestions
+                key={selectedCandidate.id}
+                candidateId={selectedCandidate.id}
+                appliedJobIds={[
+                  selectedCandidate.appliedJobId,
+                  ...otherApplications.map((application) => application.jobId),
+                ]}
+              />
             ) : null}
 
             <section aria-labelledby="assessment-evidence-heading">

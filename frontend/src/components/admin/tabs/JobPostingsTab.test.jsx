@@ -25,9 +25,7 @@ const renderTab = (overrides = {}) => {
       reviewed_at: '2026-07-16T10:00:00Z',
     }],
     setSectorModalOpen: vi.fn(),
-    setEditingJob: vi.fn(),
-    setJobForm: vi.fn(),
-    setJobModalOpen: vi.fn(),
+    openCreateJob: vi.fn(),
     openEditJob: vi.fn(),
     handleDeleteJob: vi.fn(),
     fetchJobCandidates: vi.fn(),
@@ -88,5 +86,47 @@ describe('JobPostingsTab candidate review', () => {
     expect(rowFor('Other Applicant')).not.toHaveTextContent("In this role's pipeline");
     expect(rowFor('Added Applicant')).toHaveTextContent('Applied for Data Analyst');
     expect(rowFor('Added Applicant')).toHaveTextContent("In this role's pipeline");
+  });
+});
+
+describe('JobPostingsTab scope', () => {
+  const sectors = [{ id: 2, name: 'Engineering' }, { id: 3, name: 'Sales' }];
+  const jobPostings = [{ id: 10, title: 'Backend Engineer', status: 'paused', sector_name: 'Engineering' }];
+
+  it('lets admins add sectors and create roles', () => {
+    const props = renderTab({ sectors, jobPostings, selectedJobForCandidates: null });
+
+    expect(screen.getByText('Open roles')).toBeInTheDocument();
+    expect(screen.getByText('Sales')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add sector' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create role' }));
+
+    expect(props.setSectorModalOpen).toHaveBeenCalledWith(true);
+    expect(props.openCreateJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows sector staff only their sector's roles, without sector tools", () => {
+    const props = renderTab({
+      sectors,
+      jobPostings,
+      sectorName: 'Engineering',
+      setSectorModalOpen: undefined,
+      selectedJobForCandidates: null,
+    });
+
+    expect(screen.getByText('Roles in Engineering')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add sector' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Sales')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Backend Engineer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View matches for Backend Engineer' }));
+
+    expect(props.openEditJob).toHaveBeenCalledWith(jobPostings[0]);
+    expect(props.fetchJobCandidates).toHaveBeenCalledWith(10);
+  });
+
+  it('names the role whose matches are shown', () => {
+    renderTab({ jobPostings });
+
+    expect(screen.getByRole('region', { name: 'Matched candidates' })).toHaveTextContent('Results for Backend Engineer.');
   });
 });

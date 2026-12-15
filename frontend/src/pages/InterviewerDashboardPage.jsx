@@ -6,8 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Badge } from '../components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
   Activity,
+  Briefcase,
   Calendar,
   CheckCircle,
   Filter,
@@ -23,7 +25,9 @@ import { api } from '../services/api';
 import ProctorMonitor from '../components/ProctorMonitor';
 import ScheduleModal from '../components/interviewer/ScheduleModal';
 import CandidateDetailsModal from '../components/interviewer/CandidateDetailsModal';
+import SectorJobs from '../components/interviewer/SectorJobs';
 import { useAuth } from '../contexts/AuthContext';
+import { SECTOR_STAFF_ROLES } from '../services/session';
 import WorkspaceShell from '../components/workspace/WorkspaceShell';
 import MetricCard from '../components/workspace/MetricCard';
 import ScreeningScore from '../components/workspace/ScreeningScore';
@@ -190,6 +194,10 @@ const InterviewerDashboardPage = () => {
   const [scheduleMode, setScheduleMode] = useState('schedule');
   const [includeCoding, setIncludeCoding] = useState(false);
   const [codingAvailable, setCodingAvailable] = useState(false);
+  // Recruiters and sector admins also manage their sector's roles.
+  const managesJobs = SECTOR_STAFF_ROLES.includes(user?.role);
+  const [view, setView] = useState('candidates');
+  const [jobsRefreshKey, setJobsRefreshKey] = useState(0);
 
   const stats = useMemo(() => realtimeCandidates.reduce((totals, candidate) => {
     if (candidate.aiMatchScore >= 85) totals.highMatch += 1;
@@ -231,9 +239,11 @@ const InterviewerDashboardPage = () => {
           assessmentScheduled: c.assessment_date || null,
           assessmentId: c.assessment_id || null,
           jobTitle: c.applied_job_title || null,
+          appliedJobId: c.applied_job_id ?? null,
           otherApplications: (Array.isArray(c.other_applications) ? c.other_applications : [])
             .map((other) => ({
               id: other.id,
+              jobId: other.job_id ?? null,
               jobTitle: other.job_title || null,
               status: resolveCandidateStatus(other.status),
               appliedAt: other.applied_at || null,
@@ -257,6 +267,14 @@ const InterviewerDashboardPage = () => {
   useEffect(() => {
     fetchCandidates();
   }, [fetchCandidates]);
+
+  const refreshWorkspace = useCallback(() => {
+    fetchCandidates();
+    setJobsRefreshKey((key) => key + 1);
+  }, [fetchCandidates]);
+
+  // A confirmed match can add an application to the pipeline.
+  const refreshCandidatesQuietly = useCallback(() => fetchCandidates({ silent: true }), [fetchCandidates]);
 
   const screeningPending = realtimeCandidates.some((candidate) => candidate.analysisStatus === 'pending');
   useEffect(() => {
@@ -541,13 +559,194 @@ const InterviewerDashboardPage = () => {
     }
   }, [assessmentDetails, toast, fetchCandidates]);
 
+  const candidateQueue = (
+    <section aria-labelledby="candidate-queue-heading">
+      <Card className="overflow-hidden">
+        <CardHeader className="gap-5 border-b p-5 sm:p-6">
+          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+            <div>
+              <CardTitle>
+                <h2 id="candidate-queue-heading" className="text-lg">Candidate queue</h2>
+              </CardTitle>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Search and act on candidates assigned to you.
+              </p>
+            </div>
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              <span className="font-semibold tabular-nums text-foreground">{filteredCandidates.length}</span>
+              {' '}of {realtimeCandidates.length} shown
+            </p>
+          </div>
+
+          <div className="grid gap-3 lg:grid-cols-[minmax(260px,1fr)_190px_180px_auto]">
+            <div className="relative">
+              <label htmlFor="candidate-search" className="sr-only">Search candidates</label>
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                id="candidate-search"
+                type="search"
+                placeholder="Search name, email or role"
+                value={searchTerm}
+                onChange={(event) => setSearchTerm(event.target.value)}
+                className="pl-9"
+              />
+            </div>
+
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger aria-label="Filter by candidate status">
+                <Filter className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                <SelectValue placeholder="All statuses" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="Applied">Applied</SelectItem>
+                <SelectItem value="Scheduled">Scheduled</SelectItem>
+                <SelectItem value="Expired">Expired</SelectItem>
+                <SelectItem value="In Progress">In progress</SelectItem>
+                <SelectItem value="Completed">Completed</SelectItem>
+                <SelectItem value="Under Review">Under review</SelectItem>
+                <SelectItem value="Rejected">Rejected</SelectItem>
+                <SelectItem value="Hired">Hired</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select value={scoreFilter} onValueChange={setScoreFilter}>
+              <SelectTrigger aria-label="Filter by AI match score">
+                <SelectValue placeholder="All match scores" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All match scores</SelectItem>
+                <SelectItem value="high">High · 85%+</SelectItem>
+                <SelectItem value="medium">Medium · 70–84%</SelectItem>
+                <SelectItem value="low">Low · below 70%</SelectItem>
+              </SelectContent>
+            </Select>
+
+            {hasActiveFilters ? (
+              <Button variant="ghost" onClick={clearFilters} className="justify-start lg:px-3">
+                <X aria-hidden="true" />
+                Clear
+              </Button>
+            ) : <span className="hidden lg:block" aria-hidden="true" />}
+          </div>
+        </CardHeader>
+
+        <CardContent className="p-0">
+          {isLoading ? (
+            <div className="flex min-h-52 items-center justify-center gap-3 text-sm text-muted-foreground" role="status">
+              <Loader className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />
+              Loading candidates
+            </div>
+          ) : filteredCandidates.length === 0 ? (
+            <div className="flex min-h-64 flex-col items-center justify-center px-6 py-12 text-center">
+              <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                <UserRoundSearch className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <p className="mt-4 font-semibold text-foreground">No candidates found</p>
+              <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+                {hasActiveFilters
+                  ? 'Try a different search or clear the active filters.'
+                  : 'Candidates assigned to you will appear here.'}
+              </p>
+              {hasActiveFilters ? (
+                <Button variant="outline" size="sm" onClick={clearFilters} className="mt-4">
+                  Clear filters
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <ul className="divide-y md:hidden" aria-label="Candidates">
+                {filteredCandidates.map((candidate) => (
+                  <li key={candidate.id} className="p-5">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-foreground">{candidate.name}</p>
+                        <p className="mt-1 break-all text-sm text-muted-foreground">{candidate.email}</p>
+                        <ApplicationRole candidate={candidate} className="mt-2" />
+                      </div>
+                      <ScoreBadge candidate={candidate} />
+                    </div>
+                    <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div><StatusBadge status={candidate.status} /></div>
+                      <CandidateActions
+                        candidate={candidate}
+                        rejecting={rejectingCandidateId === candidate.id}
+                        busy={busyCandidateId === candidate.id}
+                        onView={handleOpenDetails}
+                        onMonitor={setMonitoringAssessmentId}
+                        onSchedule={handleOpenSchedule}
+                        onReject={handleReject}
+                        onReschedule={handleOpenReschedule}
+                        onResend={handleResend}
+                        onCancel={handleCancel}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="hidden md:block">
+                <Table className="min-w-[900px]">
+                  <TableHeader>
+                    <TableRow className="bg-muted/55 hover:bg-muted/55">
+                      <TableHead>Candidate</TableHead>
+                      <TableHead>Role</TableHead>
+                      <TableHead>AI match</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredCandidates.map((candidate) => (
+                      <TableRow key={candidate.id}>
+                        <TableCell className="min-w-[220px]">
+                          <p className="font-semibold text-foreground">{candidate.name}</p>
+                          <p className="mt-0.5 text-sm text-muted-foreground">{candidate.email}</p>
+                        </TableCell>
+                        <TableCell className="min-w-[180px]">
+                          <ApplicationRole candidate={candidate} />
+                        </TableCell>
+                        <TableCell><ScoreBadge candidate={candidate} /></TableCell>
+                        <TableCell><StatusBadge status={candidate.status} /></TableCell>
+                        <TableCell className="min-w-[250px] text-right">
+                          <CandidateActions
+                            candidate={candidate}
+                            rejecting={rejectingCandidateId === candidate.id}
+                            busy={busyCandidateId === candidate.id}
+                            onView={handleOpenDetails}
+                            onMonitor={setMonitoringAssessmentId}
+                            onSchedule={handleOpenSchedule}
+                            onReject={handleReject}
+                            onReschedule={handleOpenReschedule}
+                            onResend={handleResend}
+                            onCancel={handleCancel}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+    </section>
+  );
+
   return (
     <WorkspaceShell
       role={user?.role || 'interviewer'}
-      title="Candidate pipeline"
-      description="Review assigned applicants, schedule assessments, inspect evidence, and record the final hiring outcome."
+      title={managesJobs ? 'Hiring pipeline' : 'Candidate pipeline'}
+      description={managesJobs
+        ? "Review your sector's applicants, schedule assessments, record outcomes, and manage the sector's roles."
+        : 'Review assigned applicants, schedule assessments, inspect evidence, and record the final hiring outcome.'}
       user={user}
-      onRefresh={fetchCandidates}
+      onRefresh={refreshWorkspace}
       refreshing={isLoading}
       onSignOut={handleLogout}
     >
@@ -559,182 +758,29 @@ const InterviewerDashboardPage = () => {
         <MetricCard label="Hired" value={stats.hired} icon={CheckCircle} tone="success" />
       </div>
 
-      <section aria-labelledby="candidate-queue-heading">
-        <Card className="overflow-hidden">
-          <CardHeader className="gap-5 border-b p-5 sm:p-6">
-            <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
-              <div>
-                <CardTitle>
-                  <h2 id="candidate-queue-heading" className="text-lg">Candidate queue</h2>
-                </CardTitle>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Search and act on candidates assigned to you.
-                </p>
-              </div>
-              <p className="text-sm text-muted-foreground" aria-live="polite">
-                <span className="font-semibold tabular-nums text-foreground">{filteredCandidates.length}</span>
-                {' '}of {realtimeCandidates.length} shown
-              </p>
-            </div>
+      {managesJobs ? (
+        <Tabs value={view} onValueChange={setView} className="space-y-5">
+          <TabsList aria-label="Workspace sections">
+            <TabsTrigger value="candidates">
+              <Users className="mr-2 h-4 w-4" aria-hidden="true" />
+              Candidates
+            </TabsTrigger>
+            <TabsTrigger value="job-postings">
+              <Briefcase className="mr-2 h-4 w-4" aria-hidden="true" />
+              Jobs
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="candidates">{candidateQueue}</TabsContent>
+          <SectorJobs
+            sectorId={user?.sector_id}
+            active={view === 'job-postings'}
+            refreshKey={jobsRefreshKey}
+            toast={toast}
+            onApplicationCreated={refreshCandidatesQuietly}
+          />
+        </Tabs>
+      ) : candidateQueue}
 
-            <div className="grid gap-3 lg:grid-cols-[minmax(260px,1fr)_190px_180px_auto]">
-              <div className="relative">
-                <label htmlFor="candidate-search" className="sr-only">Search candidates</label>
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <Input
-                  id="candidate-search"
-                  type="search"
-                  placeholder="Search name, email or role"
-                  value={searchTerm}
-                  onChange={(event) => setSearchTerm(event.target.value)}
-                  className="pl-9"
-                />
-              </div>
-
-              <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger aria-label="Filter by candidate status">
-                  <Filter className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                  <SelectValue placeholder="All statuses" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All statuses</SelectItem>
-                  <SelectItem value="Applied">Applied</SelectItem>
-                  <SelectItem value="Scheduled">Scheduled</SelectItem>
-                  <SelectItem value="Expired">Expired</SelectItem>
-                  <SelectItem value="In Progress">In progress</SelectItem>
-                  <SelectItem value="Completed">Completed</SelectItem>
-                  <SelectItem value="Under Review">Under review</SelectItem>
-                  <SelectItem value="Rejected">Rejected</SelectItem>
-                  <SelectItem value="Hired">Hired</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <Select value={scoreFilter} onValueChange={setScoreFilter}>
-                <SelectTrigger aria-label="Filter by AI match score">
-                  <SelectValue placeholder="All match scores" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All match scores</SelectItem>
-                  <SelectItem value="high">High · 85%+</SelectItem>
-                  <SelectItem value="medium">Medium · 70–84%</SelectItem>
-                  <SelectItem value="low">Low · below 70%</SelectItem>
-                </SelectContent>
-              </Select>
-
-              {hasActiveFilters ? (
-                <Button variant="ghost" onClick={clearFilters} className="justify-start lg:px-3">
-                  <X aria-hidden="true" />
-                  Clear
-                </Button>
-              ) : <span className="hidden lg:block" aria-hidden="true" />}
-            </div>
-          </CardHeader>
-
-          <CardContent className="p-0">
-            {isLoading ? (
-              <div className="flex min-h-52 items-center justify-center gap-3 text-sm text-muted-foreground" role="status">
-                <Loader className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />
-                Loading candidates
-              </div>
-            ) : filteredCandidates.length === 0 ? (
-              <div className="flex min-h-64 flex-col items-center justify-center px-6 py-12 text-center">
-                <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                  <UserRoundSearch className="h-5 w-5" aria-hidden="true" />
-                </span>
-                <p className="mt-4 font-semibold text-foreground">No candidates found</p>
-                <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                  {hasActiveFilters
-                    ? 'Try a different search or clear the active filters.'
-                    : 'Candidates assigned to you will appear here.'}
-                </p>
-                {hasActiveFilters ? (
-                  <Button variant="outline" size="sm" onClick={clearFilters} className="mt-4">
-                    Clear filters
-                  </Button>
-                ) : null}
-              </div>
-            ) : (
-              <>
-                <ul className="divide-y md:hidden" aria-label="Candidates">
-                  {filteredCandidates.map((candidate) => (
-                    <li key={candidate.id} className="p-5">
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="min-w-0">
-                          <p className="truncate font-semibold text-foreground">{candidate.name}</p>
-                          <p className="mt-1 break-all text-sm text-muted-foreground">{candidate.email}</p>
-                          <ApplicationRole candidate={candidate} className="mt-2" />
-                        </div>
-                        <ScoreBadge candidate={candidate} />
-                      </div>
-                      <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-                        <div><StatusBadge status={candidate.status} /></div>
-                        <CandidateActions
-                          candidate={candidate}
-                          rejecting={rejectingCandidateId === candidate.id}
-                          busy={busyCandidateId === candidate.id}
-                          onView={handleOpenDetails}
-                          onMonitor={setMonitoringAssessmentId}
-                          onSchedule={handleOpenSchedule}
-                          onReject={handleReject}
-                          onReschedule={handleOpenReschedule}
-                          onResend={handleResend}
-                          onCancel={handleCancel}
-                        />
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-
-                <div className="hidden md:block">
-                  <Table className="min-w-[900px]">
-                    <TableHeader>
-                      <TableRow className="bg-muted/55 hover:bg-muted/55">
-                        <TableHead>Candidate</TableHead>
-                        <TableHead>Role</TableHead>
-                        <TableHead>AI match</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {filteredCandidates.map((candidate) => (
-                        <TableRow key={candidate.id}>
-                          <TableCell className="min-w-[220px]">
-                            <p className="font-semibold text-foreground">{candidate.name}</p>
-                            <p className="mt-0.5 text-sm text-muted-foreground">{candidate.email}</p>
-                          </TableCell>
-                          <TableCell className="min-w-[180px]">
-                            <ApplicationRole candidate={candidate} />
-                          </TableCell>
-                          <TableCell><ScoreBadge candidate={candidate} /></TableCell>
-                          <TableCell><StatusBadge status={candidate.status} /></TableCell>
-                          <TableCell className="min-w-[250px] text-right">
-                            <CandidateActions
-                              candidate={candidate}
-                              rejecting={rejectingCandidateId === candidate.id}
-                              busy={busyCandidateId === candidate.id}
-                              onView={handleOpenDetails}
-                              onMonitor={setMonitoringAssessmentId}
-                              onSchedule={handleOpenSchedule}
-                              onReject={handleReject}
-                              onReschedule={handleOpenReschedule}
-                              onResend={handleResend}
-                              onCancel={handleCancel}
-                            />
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
-      </section>
       <ScheduleModal
         open={scheduleModalOpen}
         onOpenChange={setScheduleModalOpen}
@@ -761,6 +807,7 @@ const InterviewerDashboardPage = () => {
         decisionLoading={decisionLoading}
         onDownloadResume={handleDownloadResume}
         onFinalDecision={handleFinalDecision}
+        showRoleSuggestions={managesJobs}
       />
 
       {/* Live Proctoring Monitor */}

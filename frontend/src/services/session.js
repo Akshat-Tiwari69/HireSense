@@ -1,5 +1,9 @@
 export const STAFF_SESSION_KEY = 'hiresense.staff-session.v1';
 export const HIRING_REVIEW_ROLES = ['interviewer', 'recruiter', 'sector_admin'];
+// Staff limited to one sector. Besides reviewing its candidates, they manage
+// its job postings; the server enforces the sector on every request.
+export const SECTOR_STAFF_ROLES = ['recruiter', 'sector_admin'];
+export const ADMIN_ROLES = ['admin', 'super_admin'];
 
 const STAFF_ROLES = new Set([
   'admin',
@@ -29,7 +33,7 @@ const normalizeSession = (session) => {
     || typeof role !== 'string'
     || !STAFF_ROLES.has(role)
     || (
-      ['recruiter', 'sector_admin'].includes(role)
+      SECTOR_STAFF_ROLES.includes(role)
       && (!Number.isInteger(sectorId) || sectorId <= 0)
     )
   ) {

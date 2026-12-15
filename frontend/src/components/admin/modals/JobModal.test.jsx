@@ -113,3 +113,21 @@ describe('JobModal AI writing help', () => {
     expect(setJobForm).not.toHaveBeenCalled();
   });
 });
+
+describe('JobModal for staff limited to one sector', () => {
+  it('shows their sector instead of a choice and leaves out AI writing help', () => {
+    renderModal({ title: 'backend dev' }, {
+      sectors: [{ id: 2, name: 'Engineering' }, { id: 3, name: 'Sales' }],
+      canRefine: false,
+      fixedSectorName: 'Engineering',
+    });
+
+    const sector = screen.getByLabelText('Sector');
+    expect(sector).toHaveValue('Engineering');
+    expect(sector).toHaveAttribute('readonly');
+    expect(screen.getByText('Your roles stay in your sector.')).toBeInTheDocument();
+    expect(screen.queryByText('No sector')).not.toBeInTheDocument();
+    expect(screen.queryByText('Sales')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Refine with AI' })).not.toBeInTheDocument();
+  });
+});

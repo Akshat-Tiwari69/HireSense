@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { useAuth } from '../contexts/AuthContext';
 import ProtectedRoute from './ProtectedRoute';
-import { HIRING_REVIEW_ROLES } from '../services/session';
+import { ADMIN_ROLES, HIRING_REVIEW_ROLES } from '../services/session';
 
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: vi.fn(),
@@ -62,5 +62,14 @@ describe('ProtectedRoute', () => {
     renderRoute(HIRING_REVIEW_ROLES);
 
     expect(screen.getByText('Admin workspace')).toBeInTheDocument();
+  });
+
+  it.each(['recruiter', 'sector_admin'])('keeps %s out of the admin workspace', (role) => {
+    useAuth.mockReturnValue({ status: 'authenticated', user: { role, sector_id: 2 } });
+
+    renderRoute(ADMIN_ROLES);
+
+    expect(screen.getByText('Sign in')).toBeInTheDocument();
+    expect(screen.queryByText('Admin workspace')).not.toBeInTheDocument();
   });
 });

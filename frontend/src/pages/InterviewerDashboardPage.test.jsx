@@ -1,12 +1,12 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import InterviewerDashboardPage from './InterviewerDashboardPage';
 import { api } from '../services/api';
 
 vi.mock('../services/api', () => ({
-  api: { get: vi.fn(), post: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
 }));
 
 // The page reloads when these functions change, so each must keep one identity.
@@ -144,5 +144,139 @@ describe('InterviewerDashboardPage resume screening', () => {
     expect(rows[0]).not.toHaveTextContent('0%');
     expect(rows[1]).toHaveTextContent('Not scored');
     expect(within(rows[1]).getByTitle('The file is password protected.')).toBeInTheDocument();
+  });
+});
+
+describe('InterviewerDashboardPage for recruiters and sector admins', () => {
+  const interviewer = auth.user;
+  const roles = [
+    {
+      id: 3, title: 'Backend Engineer', status: 'active', sector_id: 2, sector_name: 'Engineering',
+      department: 'Platform', work_mode: 'Remote', required_skills: 'Python, Flask', preferred_skills: '',
+      required_skills_list: ['Python', 'Flask'], preferred_skills_list: [], min_experience: 2,
+      max_experience: 5, employment_type: 'full-time', experience_level: 'mid', closes_at: null,
+    },
+    {
+      id: 4, title: 'Data Analyst', status: 'paused', sector_id: 2, sector_name: 'Engineering',
+      required_skills: 'SQL', required_skills_list: ['SQL'], preferred_skills_list: [],
+    },
+  ];
+  const matchesFor3 = [{
+    id: 1, candidate_id: 12, job_id: 3, name: 'Grace Candidate', email: 'grace@example.test',
+    match_score: 82, skill_match_score: 85, experience_match_score: 80, status: 'auto_matched',
+    applied_job_id: 3, applied_job_title: 'Backend Engineer', job_application_id: 12,
+  }];
+  let suggestions;
+
+  beforeEach(() => {
+    suggestions = [];
+    api.get.mockReset();
+    api.post.mockReset();
+    api.get.mockImplementation((url) => {
+      if (url === '/api/interviewer/candidates') return Promise.resolve({ data: { data: applications } });
+      if (url === '/api/jobs/postings?status=all') return Promise.resolve({ data: { data: roles } });
+      if (url === '/api/jobs/sectors') {
+        return Promise.resolve({ data: { data: [{ id: 2, name: 'Engineering' }, { id: 3, name: 'Sales' }] } });
+      }
+      if (url === '/api/jobs/postings/3/candidates') return Promise.resolve({ data: { data: matchesFor3 } });
+      if (url === '/api/jobs/matches/7') return Promise.resolve({ data: { data: suggestions } });
+      if (url === '/api/tasks/55') {
+        return Promise.resolve({ data: { data: { id: 55, state: 'succeeded', result: { matches: [] } } } });
+      }
+      return Promise.resolve({ data: { code_runner: 'disabled' } });
+    });
+  });
+
+  afterEach(() => {
+    auth.user = interviewer;
+  });
+
+  const openJobs = async () => {
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Jobs' }));
+    return screen.findByRole('table', { name: 'Job postings' });
+  };
+
+  it.each(['recruiter', 'sector_admin'])("gives a %s their sector's roles and matches", async (role) => {
+    auth.user = { name: 'Rhea Recruiter', role, sector_id: 2 };
+    renderPage();
+
+    const table = await openJobs();
+
+    expect(await screen.findByText('Roles in Engineering')).toBeInTheDocument();
+    expect(within(table).getByText('Backend Engineer')).toBeInTheDocument();
+    expect(within(table).getByText('paused')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add sector' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Sales')).not.toBeInTheDocument();
+
+    fireEvent.click(within(table).getByRole('button', { name: 'View matches for Backend Engineer' }));
+
+    const matches = await screen.findByRole('region', { name: 'Matched candidates' });
+    expect(matches).toHaveTextContent('Results for Backend Engineer.');
+    expect(within(matches).getByText('Grace Candidate')).toBeInTheDocument();
+    expect(within(matches).getByRole('button', { name: 'Confirm Grace Candidate match' })).toBeEnabled();
+  });
+
+  it('creates a role in the sector of the session, without AI writing help', async () => {
+    auth.user = { name: 'Rhea Recruiter', role: 'recruiter', sector_id: 2 };
+    api.post.mockResolvedValue({ status: 201, data: { data: { id: 9 } } });
+    renderPage();
+    await openJobs();
+    await screen.findByText('Roles in Engineering');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create role' }));
+    const dialog = await screen.findByRole('dialog');
+    const sector = within(dialog).getByLabelText('Sector');
+    expect(sector).toHaveValue('Engineering');
+    expect(sector).toHaveAttribute('readonly');
+    fireEvent.change(within(dialog).getByLabelText('Role title'), { target: { value: 'Platform Engineer' } });
+    fireEvent.change(within(dialog).getByLabelText(/Required skills/), { target: { value: 'Go, Kubernetes' } });
+    expect(within(dialog).queryByRole('button', { name: 'Refine with AI' })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create role' }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    const [url, payload] = api.post.mock.calls[0];
+    expect(url).toBe('/api/jobs/postings');
+    expect(payload).toEqual(expect.objectContaining({ title: 'Platform Engineer', required_skills: 'Go, Kubernetes' }));
+    expect(payload).not.toHaveProperty('sector_id');
+  });
+
+  it('finds matching roles for a candidate from their details', async () => {
+    auth.user = { name: 'Rhea Recruiter', role: 'recruiter', sector_id: 2 };
+    api.post.mockImplementation(() => {
+      suggestions = [
+        { job_id: 3, job_title: 'Backend Engineer', match_score: 91, status: 'auto_matched' },
+        { job_id: 5, job_title: 'Platform Engineer', department: 'Platform', match_score: 77, status: 'auto_matched' },
+      ];
+      return Promise.resolve({ status: 202, data: { data: { task: { id: 55 } } } });
+    });
+    renderPage();
+    const table = await screen.findByRole('table');
+
+    fireEvent.click(within(table).getAllByRole('button', { name: 'View Ada Candidate' })[0]);
+    const dialog = await screen.findByRole('dialog');
+    const section = within(dialog).getByRole('region', { name: 'Role suggestions' });
+    expect(await within(section).findByText('No roles in your sector have been suggested yet.')).toBeInTheDocument();
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Find matching roles' }));
+
+    const list = await within(section).findByRole('list', { name: 'Suggested roles' });
+    expect(api.post).toHaveBeenCalledWith('/api/jobs/match-candidate', { candidate_id: 7 });
+    const items = within(list).getAllByRole('listitem');
+    expect(items[0]).toHaveTextContent('Backend Engineer');
+    expect(items[0]).toHaveTextContent('Already applied for this role');
+    expect(items[1]).toHaveTextContent('Platform Engineer');
+    expect(items[1]).toHaveTextContent('77%');
+  });
+
+  it('keeps interviewers to the candidate queue', async () => {
+    renderPage();
+    await screen.findByRole('table');
+
+    expect(screen.queryByRole('tab', { name: 'Jobs' })).not.toBeInTheDocument();
+    expect(api.get).not.toHaveBeenCalledWith('/api/jobs/postings?status=all');
+
+    fireEvent.click(within(candidateTable()).getAllByRole('button', { name: 'View Ada Candidate' })[0]);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByRole('region', { name: 'Role suggestions' })).not.toBeInTheDocument();
   });
 });

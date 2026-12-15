@@ -57,7 +57,10 @@ STAFF = {
     "admin": "Asha Verma",
     "interviewer": "Dev Malhotra",
     "proctor": "Ira Sen",
+    "recruiter": "Kabir Shah",
 }
+# Recruiters work in one sector; the database refuses one without it.
+STAFF_SECTORS = {"recruiter": "Engineering"}
 
 JOBS = [
     {
@@ -222,11 +225,21 @@ def create_staff():
     with db_connection() as conn:
         cursor = conn.cursor()
         for role, email in DEMO_ACCOUNTS.items():
+            sector_id = None
+            if role in STAFF_SECTORS:
+                cursor.execute("SELECT id FROM sectors WHERE name = %s", (STAFF_SECTORS[role],))
+                row = cursor.fetchone()
+                if row is None:
+                    raise SystemExit(f"The demo {role} needs the {STAFF_SECTORS[role]} sector.")
+                sector_id = row[0]
             # Demo accounts sign in through /api/auth/demo-login; nobody knows this password.
             cursor.execute(
-                "INSERT INTO users (email, password_hash, role, name) "
-                "SELECT %s, %s, %s, %s WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = %s)",
-                (email, generate_password_hash(secrets.token_urlsafe(32)), role, STAFF[role], email),
+                "INSERT INTO users (email, password_hash, role, name, sector_id) "
+                "SELECT %s, %s, %s, %s, %s WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = %s)",
+                (
+                    email, generate_password_hash(secrets.token_urlsafe(32)), role, STAFF[role],
+                    sector_id, email,
+                ),
             )
         conn.commit()
 

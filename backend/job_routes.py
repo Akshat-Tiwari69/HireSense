@@ -1074,9 +1074,10 @@ def match_candidate_to_jobs_endpoint():
 @jwt_required()
 @require_role('recruiter')
 def get_candidate_matches(candidate_id):
-    """Get all job matches for a candidate."""
+    """Get a candidate's job matches; sector staff see only their sector's jobs."""
     try:
         claims = get_jwt()
+        scoped_sector = _scoped_sector_or_error(claims)
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
             cursor.execute("SELECT sector_id FROM candidates WHERE id = %s", (candidate_id,))
@@ -1084,14 +1085,17 @@ def get_candidate_matches(candidate_id):
             if not candidate:
                 return jsonify({'status': 'error', 'message': 'Candidate not found'}), 404
             _assert_sector_access(candidate.get('sector_id'), claims, 'candidates')
+            # An admin's matching may suggest roles in any sector; recruiters
+            # and sector admins can neither see nor review other sectors' jobs.
             cursor.execute("""
                 SELECT m.*, j.title as job_title, j.department, j.work_mode, j.experience_level,
                        j.required_skills, j.preferred_skills
                 FROM candidate_job_matches m
                 JOIN job_descriptions j ON m.job_id = j.id
                 WHERE m.candidate_id = %s
+                  AND (%s IS NULL OR j.sector_id = %s)
                 ORDER BY m.match_score DESC
-            """, (candidate_id,))
+            """, (candidate_id, scoped_sector, scoped_sector))
             matches = cursor.fetchall()
         for m in matches:
             if m.get('matched_at'):
@@ -1301,9 +1305,15 @@ def review_candidate_match(candidate_id, job_id):
 @jwt_required()
 @require_role('recruiter')
 def get_job_candidates(job_id):
-    """Get all matched candidates for a job posting, ranked by score."""
+    """Get the matched candidates for a job posting, ranked by score.
+
+    Recruiters and sector admins see the people in their own sector and
+    unassigned ones, whose suggestions they may confirm; never another
+    sector's, which an admin's matching can also suggest for this job.
+    """
     try:
         claims = get_jwt()
+        scoped_sector = _scoped_sector_or_error(claims)
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
             cursor.execute("SELECT sector_id FROM job_descriptions WHERE id = %s", (job_id,))
@@ -1326,8 +1336,9 @@ def get_job_candidates(job_id):
                   ON LOWER(job_application.email) = LOWER(c.email)
                  AND job_application.applied_job_id = m.job_id
                 WHERE m.job_id = %s
+                  AND (%s IS NULL OR c.sector_id = %s OR c.sector_id IS NULL)
                 ORDER BY m.match_score DESC
-            """, (job_id,))
+            """, (job_id, scoped_sector, scoped_sector))
             candidates = cursor.fetchall()
         for c in candidates:
             if c.get('matched_at'):

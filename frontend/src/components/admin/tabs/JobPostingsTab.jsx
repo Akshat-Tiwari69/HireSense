@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, useEffect, useRef } from 'react';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
@@ -36,59 +36,55 @@ const describeApplication = (candidate, jobId) => {
   return { applied, inPipeline: Boolean(candidate.job_application_id) };
 };
 
+// The roles list with their matched candidates. Admins see every sector and
+// can add sectors; recruiters and sector admins get `sectorName`, the one
+// sector the server limits them to.
 const JobPostingsTab = ({
   jobPostings,
-  sectors,
+  sectors = [],
+  sectorName = null,
+  jobsLoading = false,
   expandedJob,
   setExpandedJob,
   deletingJob,
   selectedJobForCandidates,
   jobCandidates,
   setSectorModalOpen,
-  setEditingJob,
-  setJobForm,
-  setJobModalOpen,
+  openCreateJob,
   openEditJob,
   handleDeleteJob,
   fetchJobCandidates,
   handleReviewCandidateMatch,
   reviewingMatch,
 }) => {
-  const openCreateJob = () => {
-    setEditingJob(null);
-    setJobForm({
-      title: '',
-      description: '',
-      required_skills: '',
-      preferred_skills: '',
-      min_experience: 0,
-      max_experience: '',
-      department: '',
-      work_mode: 'On-Site',
-      sector_id: '',
-      status: 'active',
-      employment_type: 'full-time',
-      experience_level: 'mid',
-      salary_range: '',
-      closes_at: '',
-      role_complexity_level: 'intermediate',
-    });
-    setJobModalOpen(true);
-  };
+  const canManageSectors = typeof setSectorModalOpen === 'function';
+  const selectedJob = jobPostings.find((job) => job.id === selectedJobForCandidates);
+  const matchesRef = useRef(null);
+
+  // The matches open below the list, so bring them into view.
+  useEffect(() => {
+    if (selectedJobForCandidates) matchesRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }, [selectedJobForCandidates]);
 
   return (
     <TabsContent value="job-postings">
       <Card>
         <CardHeader className="gap-4 border-b lg:flex-row lg:items-start lg:justify-between">
           <div className="space-y-1.5">
-            <CardTitle>Open roles</CardTitle>
-            <CardDescription>Maintain role requirements and inspect the candidates matched to each opening.</CardDescription>
+            <CardTitle>{sectorName ? `Roles in ${sectorName}` : 'Open roles'}</CardTitle>
+            <CardDescription>
+              {sectorName
+                ? 'Create, edit, pause and close your sector\'s roles, and review the candidates matched to each.'
+                : 'Maintain role requirements and inspect the candidates matched to each opening.'}
+            </CardDescription>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button type="button" variant="outline" onClick={() => setSectorModalOpen(true)}>
-              <Plus />
-              Add sector
-            </Button>
+            {canManageSectors ? (
+              <Button type="button" variant="outline" onClick={() => setSectorModalOpen(true)}>
+                <Plus />
+                Add sector
+              </Button>
+            ) : null}
             <Button type="button" onClick={openCreateJob}>
               <Plus />
               Create role
@@ -97,7 +93,7 @@ const JobPostingsTab = ({
         </CardHeader>
 
         <CardContent className="pt-5">
-          {sectors.length > 0 ? (
+          {canManageSectors && sectors.length > 0 ? (
             <div className="mb-5 rounded-lg border bg-slate-50/60 p-4">
               <p className="mb-3 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Sectors</p>
               <div className="flex flex-wrap gap-2">
@@ -111,7 +107,11 @@ const JobPostingsTab = ({
             </div>
           ) : null}
 
-          {jobPostings.length === 0 ? (
+          {jobsLoading && jobPostings.length === 0 ? (
+            <p className="flex min-h-56 items-center justify-center text-sm text-muted-foreground" role="status">
+              Loading roles
+            </p>
+          ) : jobPostings.length === 0 ? (
             <div className="flex min-h-56 flex-col items-center justify-center rounded-lg border border-dashed px-6 text-center">
               <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                 <Briefcase className="h-5 w-5" />
@@ -184,7 +184,12 @@ const JobPostingsTab = ({
                         </TableCell>
                         <TableCell><StatusBadge status={job.status || 'active'} /></TableCell>
                         <TableCell>
-                          <Button type="button" variant="ghost" onClick={() => fetchJobCandidates(job.id)}>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={() => fetchJobCandidates(job.id)}
+                            aria-label={`View matches for ${job.title}`}
+                          >
                             <Eye />
                             View matches
                           </Button>
@@ -269,12 +274,17 @@ const JobPostingsTab = ({
           )}
 
           {selectedJobForCandidates ? (
-            <section className="mt-6 rounded-xl border border-blue-200 bg-blue-50/40 p-4 sm:p-5" aria-live="polite">
+            <section
+              ref={matchesRef}
+              className="mt-6 scroll-mt-24 rounded-xl border border-blue-200 bg-blue-50/40 p-4 sm:p-5"
+              aria-live="polite"
+              aria-labelledby="matched-candidates-heading"
+            >
               <div className="mb-4">
-                <h3 className="font-semibold text-foreground">Matched candidates</h3>
+                <h3 id="matched-candidates-heading" className="font-semibold text-foreground">Matched candidates</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Results for role ID {selectedJobForCandidates}. Confirming someone who applied for another role
-                  adds a separate application for this role.
+                  {selectedJob ? `Results for ${selectedJob.title}.` : `Results for role ID ${selectedJobForCandidates}.`}
+                  {' '}Confirming someone who applied for another role adds a separate application for this role.
                 </p>
               </div>
               {jobCandidates.length === 0 ? (

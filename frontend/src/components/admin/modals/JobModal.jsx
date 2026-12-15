@@ -17,8 +17,12 @@ const JobModal = ({
   savingJob,
   enhancingJob,
   setEnhancingJob,
-  sectors,
+  sectors = [],
   handleSaveJob,
+  // AI writing help is an admin tool; other staff get the plain form.
+  canRefine = true,
+  // Staff limited to one sector see it instead of a choice; the server sets it.
+  fixedSectorName = null,
 }) => {
   const { toast } = useToast();
 
@@ -88,7 +92,7 @@ const JobModal = ({
                 placeholder="Describe the responsibilities and expected outcomes for this role."
               />
             </div>
-            {jobForm.title || jobForm.description ? (
+            {canRefine && (jobForm.title || jobForm.description) ? (
               <Button type="button" variant="outline" disabled={enhancingJob} onClick={enhanceJob}>
                 {enhancingJob ? <Loader2 className="animate-spin" /> : <Sparkles className="text-blue-700" />}
                 {enhancingJob ? 'Refining role' : 'Refine with AI'}
@@ -213,17 +217,30 @@ const JobModal = ({
               </div>
               <div className="space-y-2 sm:col-span-2 lg:col-span-1">
                 <Label htmlFor="job-sector">Sector</Label>
-                <Select value={jobForm.sector_id} onValueChange={(sector_id) => setJobForm({ ...jobForm, sector_id })}>
-                  <SelectTrigger id="job-sector">
-                    <SelectValue placeholder="Select sector" />
-                  </SelectTrigger>
-                  <SelectContent position="popper" sideOffset={4}>
-                    <SelectItem value="none">No sector</SelectItem>
-                    {sectors.map((sector) => (
-                      <SelectItem key={sector.id} value={String(sector.id)}>{sector.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {fixedSectorName ? (
+                  <>
+                    <Input
+                      id="job-sector"
+                      value={fixedSectorName}
+                      readOnly
+                      aria-describedby="job-sector-note"
+                      className="bg-muted/50 text-muted-foreground"
+                    />
+                    <p id="job-sector-note" className="text-xs text-muted-foreground">Your roles stay in your sector.</p>
+                  </>
+                ) : (
+                  <Select value={jobForm.sector_id} onValueChange={(sector_id) => setJobForm({ ...jobForm, sector_id })}>
+                    <SelectTrigger id="job-sector">
+                      <SelectValue placeholder="Select sector" />
+                    </SelectTrigger>
+                    <SelectContent position="popper" sideOffset={4}>
+                      <SelectItem value="none">No sector</SelectItem>
+                      {sectors.map((sector) => (
+                        <SelectItem key={sector.id} value={String(sector.id)}>{sector.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
               </div>
             </div>
 
