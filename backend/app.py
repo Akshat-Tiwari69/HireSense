@@ -187,6 +187,12 @@ logger.info("[PROCTORING] Socket.IO initialized for live video streaming")
 from assessment_sweeper import start_sweeper
 start_sweeper(sio)
 
+# Run queued slow work: document reading and AI calls (only inside the gunicorn
+# worker; scripts drain the queue with background_tasks.run_pending_tasks()).
+from background_tasks import start_runner, task_concurrency
+task_concurrency()  # fail fast on a bad BACKGROUND_TASK_CONCURRENCY
+start_runner(sio)
+
 # Initialize request logging middleware
 app = init_request_logging(app)
 
@@ -213,6 +219,11 @@ app.register_blueprint(jobs_bp, url_prefix='/api/jobs')
 
 # Register resume upload blueprint
 app.register_blueprint(resume_bp, url_prefix='/api')
+
+# Register background task status blueprints
+from task_routes import admin_tasks_bp, tasks_bp
+app.register_blueprint(tasks_bp, url_prefix='/api/tasks')
+app.register_blueprint(admin_tasks_bp, url_prefix='/api/admin')
 
 # Initialize rate limiting after blueprint registration
 from rate_limiter import init_rate_limiting

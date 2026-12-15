@@ -1,7 +1,7 @@
 # Database schema
 
 HireSense uses PostgreSQL (including Supabase-hosted PostgreSQL) through the
-Flask backend. The canonical contract contains exactly 14 application tables.
+Flask backend. The canonical contract contains exactly 15 application tables.
 [`database/schema_contract.py`](../database/schema_contract.py) is the
 machine-readable source of truth; this document explains its data model.
 
@@ -32,6 +32,8 @@ erDiagram
     USERS ||--o{ CANDIDATE_JOB_MATCHES : reviews
     USERS ||--o{ AUDIT_LOG : performs
     USERS ||--o{ CUSTOM_QUESTION_BANK : uploads
+    USERS ||--o{ BACKGROUND_TASKS : queues
+    BACKGROUND_TASKS ||--o{ BACKGROUND_TASKS : splits_into
 ```
 
 The assessment link is deliberately one-way:
@@ -66,11 +68,13 @@ values.
 | `candidate_job_matches` | Per-job matching score, explanation, and review state | `id`, `candidate_id`, `job_id`, `match_score`, `skill_match_score`, `experience_match_score`, `ai_reasoning`, `status`, `matched_at`, `reviewed_by`, `reviewed_at` |
 | `audit_log` | Immutable-style staff action trail | `id`, `user_id`, `user_email`, `action`, `entity_type`, `entity_id`, `details`, `ip_address`, `created_at` |
 | `custom_question_bank` | Uploaded source file, extracted text, and parsed questions | `id`, `original_filename`, `file_path`, `questions_text`, `parsed_questions`, `uploaded_by`, `description`, `tags`, `is_active`, `created_at`, `updated_at` |
+| `background_tasks` | Slow work queued by a request and run outside it: resume screening, bulk uploads (a parent task per archive, a child per resume), question banks and sets, role matching, AI writing help | `id`, `kind`, `status`, `priority`, `parent_id`, `subject_type`, `subject_id`, `payload`, `result`, `last_error`, `attempts`, `max_attempts`, `run_after`, `locked_by`, `heartbeat_at`, `created_by`, `created_at`, `started_at`, `finished_at`, `updated_at` |
 
 `parsed_skills`, `required_skills`, and `preferred_skills` are text fields whose
 current application readers accept serialized JSON arrays and normalized text.
 `pros` and `cons` are newline-separated text. JSON documents live in
-`questions_data`, `parsed_questions`, `audit_log.details`, and no other
+`questions_data`, `parsed_questions`, `audit_log.details`,
+`background_tasks.payload` and `background_tasks.result`, and no other
 canonical field.
 
 `job_descriptions.work_mode` replaces the misleading legacy `location` name.
@@ -101,6 +105,8 @@ are exposed only through the assignment-checked proctor endpoint.
 | `proctoring_violations.severity` | `low`, `medium`, `high`, `critical` |
 | `email_logs.status` | `sent`, `failed`, `bounced` |
 | `candidate_job_matches.status` | `auto_matched`, `confirmed`, `rejected` |
+| `background_tasks.status` | `queued`, `running`, `succeeded`, `failed`, `cancelled` |
+| `background_tasks.kind` | lowercase letters and underscores; the application defines the kinds |
 
 The database also enforces:
 
@@ -112,7 +118,10 @@ The database also enforces:
   seconds;
 - response question/problem IDs are positive, answer times are non-negative,
   and coding pass counts cannot exceed total tests;
-- psychometric scores, when present, are 1–10.
+- psychometric scores, when present, are 1–10;
+- a background task's priority is 0–9, it has 1–10 attempts and never more
+  than that, a subject type always comes with a subject id, and exactly the
+  finished statuses (`succeeded`, `failed`, `cancelled`) have `finished_at`.
 
 The scorer writes `automated_recommendation`, `automated_rationale`, and
 `recommended_next_step`. A later interviewer outcome is stored independently
@@ -154,7 +163,12 @@ foreign keys:
 - `assessments.proctoring_violations` caches the count of canonical
   `proctoring_violations` rows and is updated in the same transaction;
 - `audit_log.user_email` preserves the actor identity even if `user_id` is later
-  nulled.
+  nulled;
+- `background_tasks.subject_type` and `subject_id` name the record a task works
+  on (an application or a schedule) without a foreign key, so deleting the
+  record leaves the task's history; the task then ends as `cancelled`.
+  Deleting a parent task (an archive) deletes its per-resume tasks, and the
+  application deletes finished tasks after 30 days.
 
 ## Indexing
 
@@ -172,7 +186,7 @@ handwritten index inventory here.
 The browser never accesses these tables directly. Flask uses a direct PostgreSQL
 connection, and request authorization is enforced by the backend.
 
-All 14 tables have RLS enabled. The schema revokes public-schema, table,
+All 15 tables have RLS enabled. The schema revokes public-schema, table,
 sequence, and function access from Supabase Data API roles `anon` and
 `authenticated`. When the restricted `hiresense_app` role exists, it receives a
 `hiresense_backend_access` policy on each table and only normal DML/sequence

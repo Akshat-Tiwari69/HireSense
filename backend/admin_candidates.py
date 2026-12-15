@@ -16,6 +16,7 @@ from assessment_db import (
     hash_assessment_token,
 )
 from auth import validate_email
+from candidate_db import ANALYSIS_JOIN, analysis_state
 from storage_config import get_upload_root, is_within_upload_root
 
 logger = logging.getLogger(__name__)
@@ -114,30 +115,37 @@ def get_all_candidates():
         conn = get_connection()
         cursor = conn.cursor()
         # One row per application; a person who applied for two jobs has two.
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT c.id, c.name, c.email, c.phone, c.match_score,
                    c.shortlist_status, c.pros, c.cons, c.created_at, c.status,
-                   c.applied_job_id, jd.title
+                   c.applied_job_id, jd.title,
+                   analysis.analysis_task_status, analysis.analysis_task_error
             FROM candidates c
             LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
+            {ANALYSIS_JOIN}
             ORDER BY c.id DESC
         """)
         rows = cursor.fetchall()
 
-        candidates = [{
-            'id': row[0],
-            'name': row[1],
-            'email': row[2],
-            'phone': row[3],
-            'match_score': row[4],
-            'shortlist_status': row[5],
-            'pros': row[6],
-            'cons': row[7],
-            'created_at': row[8],
-            'status': row[9] or 'applied',
-            'applied_job_id': row[10],
-            'applied_job_title': row[11],
-        } for row in rows]
+        candidates = []
+        for row in rows:
+            analysis_status, analysis_error = analysis_state(row[12], row[13])
+            candidates.append({
+                'id': row[0],
+                'name': row[1],
+                'email': row[2],
+                'phone': row[3],
+                'match_score': row[4],
+                'shortlist_status': row[5],
+                'pros': row[6],
+                'cons': row[7],
+                'created_at': row[8],
+                'status': row[9] or 'applied',
+                'applied_job_id': row[10],
+                'applied_job_title': row[11],
+                'analysis_status': analysis_status,
+                'analysis_error': analysis_error,
+            })
 
         return jsonify({'status': 'success', 'data': candidates}), 200
     except Exception:

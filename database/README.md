@@ -1,11 +1,11 @@
 # Database contract
 
 HireSense has one PostgreSQL contract: [`schema_contract.py`](schema_contract.py)
-defines the exact 14 tables, columns, constraints, indexes, foreign keys, and
+defines the exact 15 tables, columns, constraints, indexes, foreign keys, and
 timezone-aware timestamps that must exist. [`schema_postgres.sql`](schema_postgres.sql)
 is the matching fresh-install schema, and the numbered files in
 [`migrations/`](migrations) take existing databases to it. The migration command
-also keeps its own `schema_migrations` history table, which is not one of the 14.
+also keeps its own `schema_migrations` history table, which is not one of the 15.
 
 ## Supported tables
 
@@ -17,6 +17,7 @@ mcq_responses              coding_submissions
 psychometric_responses     proctoring_violations
 email_logs                 candidate_job_matches
 audit_log                  custom_question_bank
+background_tasks
 ```
 
 `job_descriptions` is the historical database name for job postings. The
@@ -138,7 +139,7 @@ The Flask backend connects directly to PostgreSQL. In production,
 `sslmode=verify-full` and point `sslrootcert` at Supabase's downloaded CA so
 libpq verifies the certificate chain and hostname.
 
-All 14 tables have RLS enabled. Supabase Data API roles `anon` and
+All 15 tables have RLS enabled. Supabase Data API roles `anon` and
 `authenticated` have no public-schema or table privileges. When
 `hiresense_app` exists, each table receives the `hiresense_backend_access`
 policy plus only the table/sequence privileges needed by the backend. This is

@@ -593,11 +593,46 @@ def _validate_applications_per_job(cursor, unique_violation) -> None:
     cursor.execute("DELETE FROM candidates; DELETE FROM job_descriptions")
 
 
+def _validate_background_tasks(cursor, check_violation) -> None:
+    """Task rows stay consistent, and a parent's tasks go with it (migration 0003)."""
+
+    cursor.execute(
+        "INSERT INTO background_tasks (kind) VALUES ('bulk_upload') "
+        "RETURNING id, status, attempts, max_attempts"
+    )
+    parent, status, attempts, max_attempts = cursor.fetchone()
+    if (status, attempts, max_attempts) != ("queued", 0, 3):
+        raise ValidationError("a new background task is not queued with three attempts")
+    cursor.execute(
+        "INSERT INTO background_tasks (kind, parent_id, subject_type, subject_id) "
+        "VALUES ('resume_import', %s, 'candidate', 1)",
+        (parent,),
+    )
+    for statement, problem in (
+        ("UPDATE background_tasks SET status = 'succeeded' WHERE id = %s",
+         "a finished task without a finish time"),
+        ("UPDATE background_tasks SET attempts = 4 WHERE id = %s",
+         "more attempts than max_attempts"),
+        ("UPDATE background_tasks SET subject_type = 'candidate' WHERE id = %s",
+         "a subject type without a subject id"),
+        ("UPDATE background_tasks SET kind = 'Bulk Upload' WHERE id = %s",
+         "a malformed kind"),
+    ):
+        try:
+            cursor.execute(statement, (parent,))
+        except check_violation:
+            continue
+        raise ValidationError(f"background_tasks accepted {problem}")
+    cursor.execute("DELETE FROM background_tasks WHERE id = %s", (parent,))
+    if _query_scalar(cursor, "SELECT COUNT(*) FROM background_tasks") != 0:
+        raise ValidationError("deleting a background task left its child tasks behind")
+
+
 def validate_against_postgres(database_url: str, found: tuple) -> None:
     """Run the schema and the legacy reconciliation on real PostgreSQL.
 
-    Fresh: schema_postgres.sql twice (idempotence), the contract, and the
-    one-application-per-job rules. Legacy: the baseline with the old column
+    Fresh: schema_postgres.sql twice (idempotence), the contract, the
+    one-application-per-job rules and the background task constraints. Legacy: the baseline with the old column
     names and values, reconciled, then adopted the way --upgrade adopts an
     untracked database; every legacy value must survive. Duplicates: duplicate
     legacy responses are reported, never deleted.
@@ -645,6 +680,7 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
             cursor.execute(schema_sql)
             _validate_database_contract(cursor, schemas["fresh"])
             _validate_applications_per_job(cursor, errors.UniqueViolation)
+            _validate_background_tasks(cursor, errors.CheckViolation)
 
         with inside("legacy"):
             # The baseline with known aliases and the action_type flavor of the

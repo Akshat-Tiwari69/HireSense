@@ -642,9 +642,9 @@ def test_schedule_rejects_requested_job_outside_candidate_scope(
     )
     monkeypatch.setattr(
         interviewer_routes,
-        "generate_assessment_questions",
+        "create_scheduled_assessment",
         lambda **_kwargs: (_ for _ in ()).throw(
-            AssertionError("unauthorized job reached question generation")
+            AssertionError("unauthorized job reached scheduling")
         ),
     )
 
@@ -686,11 +686,6 @@ def test_failed_invitation_cancels_schedule_without_exposing_link(
         },
     )
     monkeypatch.setattr(interviewer_routes, "_get_schedule_job_context", lambda *_args: None)
-    monkeypatch.setattr(
-        interviewer_routes,
-        "generate_assessment_questions",
-        lambda **_kwargs: {"mcq_questions": [], "psychometric_scenarios": []},
-    )
     monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
     monkeypatch.setattr(interviewer_routes, "create_scheduled_assessment", lambda **_kwargs: 17)
     if delivery_raises:
@@ -755,14 +750,14 @@ def test_successful_invitation_preserves_schedule_response(monkeypatch, intervie
         "_get_schedule_job_context",
         lambda *_args: {"id": 4, "title": "Data Analyst", "required_skills": []},
     )
+    monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
+    queued, woken = [], []
     monkeypatch.setattr(
         interviewer_routes,
-        "generate_assessment_questions",
-        lambda **_kwargs: {
-            "mcq_questions": [{}] * 10, "coding_problem": None, "psychometric_scenarios": [{}] * 3,
-        },
+        "enqueue_task",
+        lambda kind, **kwargs: queued.append((kind, kwargs)) or 5,
     )
-    monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
+    monkeypatch.setattr(interviewer_routes, "wake_task_runner", lambda: woken.append(True))
     created = {}
     monkeypatch.setattr(
         interviewer_routes,
@@ -798,6 +793,29 @@ def test_successful_invitation_preserves_schedule_response(monkeypatch, intervie
     assert email["time_zone"] == "America/Los_Angeles"
     assert email["job_title"] == "Data Analyst"
     assert email["schedule_id"] == 17
+    # The standard sections; the questions themselves come from a background task.
+    assert email["sections"] == [
+        {"key": "knowledge", "count": 10},
+        {"key": "workstyle", "count": 3},
+    ]
+    assert "questions_data" not in created
+    assert woken == [True]
+    # The task is queued inside the scheduling transaction.
+    created["on_created"]("transaction cursor", 17)
+    assert queued == [(
+        "assessment_questions",
+        {
+            "payload": {
+                "candidate_skills": [],
+                "job_skills": [],
+                "job_title": "Data Analyst",
+                "is_technical_role": False,
+            },
+            "subject": ("scheduled_assessment", 17),
+            "created_by": 7,
+            "cursor": "transaction cursor",
+        },
+    )]
     assert email["sections"] == [
         {"key": "knowledge", "count": 10}, {"key": "workstyle", "count": 3},
     ]

@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 # The newest migration in database/migrations. database/validate_schema.py fails
 # when they differ, so adding a migration always raises this.
-REQUIRED_SCHEMA_VERSION = 2
+REQUIRED_SCHEMA_VERSION = 3
 
 # A database installed before migrations were tracked has no history table. It
 # is at the baseline, which its first --upgrade records.

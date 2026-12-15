@@ -19,6 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../ui/dialog';
+import ScreeningScore from '../workspace/ScreeningScore';
 import StatusBadge from '../workspace/StatusBadge';
 import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
 import { formatLocalDate } from '../../lib/datetime';
@@ -192,12 +193,25 @@ const CandidateDetailsModal = ({
               <div className="grid gap-5 rounded-xl border border-slate-200 bg-white p-5 md:grid-cols-[12rem_1fr]">
                 <div className="border-b border-slate-200 pb-5 md:border-b-0 md:border-r md:pb-0 md:pr-5">
                   <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-500">Role match</p>
-                  <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-950 tabular-nums">
-                    {Math.round(matchScore)}%
-                  </p>
-                  <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
-                    <div className="h-full rounded-full bg-blue-600" style={{ width: `${matchScore}%` }} />
-                  </div>
+                  {selectedCandidate.analysisStatus === 'pending' || selectedCandidate.analysisStatus === 'failed' ? (
+                    <div className="mt-2">
+                      <ScreeningScore status={selectedCandidate.analysisStatus} error={selectedCandidate.analysisError} />
+                      <p className="mt-2 text-xs text-slate-500">
+                        {selectedCandidate.analysisStatus === 'pending'
+                          ? 'The resume is being screened. The score appears here in a minute or two.'
+                          : selectedCandidate.analysisError || 'The resume could not be screened.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-950 tabular-nums">
+                        {Math.round(matchScore)}%
+                      </p>
+                      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                        <div className="h-full rounded-full bg-blue-600" style={{ width: `${matchScore}%` }} />
+                      </div>
+                    </>
+                  )}
                   <div className="mt-4 border-t border-slate-200 pt-4">
                     <p className="text-xs text-slate-500">AI recommendation</p>
                     <p className="mt-1 text-sm font-semibold text-slate-950">

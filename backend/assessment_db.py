@@ -1002,7 +1002,13 @@ def create_scheduled_assessment(
     job_id=None,
     reviewer_sector_id=None,
     access_token=None,
+    on_created=None,
 ):
+    """Schedule an assessment and move the candidate to under_review.
+
+    ``on_created(cursor, schedule_id)`` runs inside the same transaction, for
+    example to queue the task that prepares the questions.
+    """
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
@@ -1132,6 +1138,8 @@ def create_scheduled_assessment(
                 raise AssessmentStateError(
                     f"Candidate {candidate_id} does not exist"
                 )
+            if on_created is not None:
+                on_created(cursor, result[0])
             conn.commit()
             return result[0]
 
@@ -1836,6 +1844,51 @@ def verify_assessment_access_token(
 # ============================================================================
 #                        ASSESSMENT QUESTIONS & TIME
 # ============================================================================
+
+def store_prepared_questions(schedule_id, questions_data):
+    """Give a schedule its question set unless it already has one or has started.
+
+    The assessment_questions task calls this after generating the set. A
+    candidate who starts first gets a set from the offline bank instead, and
+    the late set is dropped. Returns whether the set was stored.
+    """
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE scheduled_assessments
+                SET questions_data = %s, updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                  AND status = 'scheduled'
+                  AND questions_data IS NULL
+                """,
+                (json.dumps(with_canonical_mcq_keys(questions_data)), schedule_id),
+            )
+            stored = cursor.rowcount == 1
+            conn.commit()
+            return stored
+    except Exception as e:
+        raise DatabaseError(f"Error storing prepared questions: {str(e)}") from e
+
+
+def schedule_question_state(schedule_id):
+    """(status, has_questions) for a schedule, or None when it does not exist."""
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT status, questions_data IS NOT NULL
+                FROM scheduled_assessments WHERE id = %s
+                """,
+                (schedule_id,),
+            )
+            row = cursor.fetchone()
+        return (row[0], bool(row[1])) if row else None
+    except Exception as e:
+        raise DatabaseError(f"Error reading a schedule: {str(e)}") from e
+
 
 def save_assessment_questions(assessment_id, questions_data):
     try:

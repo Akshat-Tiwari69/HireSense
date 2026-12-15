@@ -4,6 +4,7 @@ import { Input } from '../../ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/table';
 import { TabsContent } from '../../ui/tabs';
+import ScreeningScore from '../../workspace/ScreeningScore';
 import StatusBadge from '../../workspace/StatusBadge';
 import { Briefcase, Edit, Loader2, RotateCcw, Search, Trash2, UserPlus } from 'lucide-react';
 
@@ -100,9 +101,11 @@ const CandidatesTab = ({
                       {candidate.applied_job_title || <span className="text-muted-foreground">Not recorded</span>}
                     </TableCell>
                     <TableCell>
-                      <span className={`font-semibold tabular-nums ${scoreClassName(matchScore)}`}>
-                        {matchScore}%
-                      </span>
+                      <ScreeningScore status={candidate.analysis_status} error={candidate.analysis_error}>
+                        <span className={`font-semibold tabular-nums ${scoreClassName(matchScore)}`}>
+                          {matchScore}%
+                        </span>
+                      </ScreeningScore>
                     </TableCell>
                     <TableCell><StatusBadge status={candidate.status || 'applied'} /></TableCell>
                     <TableCell>

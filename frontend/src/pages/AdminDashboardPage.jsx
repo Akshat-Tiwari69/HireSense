@@ -3,10 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { Tabs, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
   Users, Shield, UserPlus, BarChart3, Mail, Briefcase,
-  AlertTriangle, Upload, BookOpen,
+  AlertTriangle, Upload, BookOpen, ListChecks,
 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
 import { isoToLocalInputValue, localInputValueToIso } from '../lib/datetime';
+import { runTask } from '../lib/tasks';
 import { api } from '../services/api';
 import LoadingScreen from '../components/common/LoadingScreen';
 import { useAuth } from '../contexts/AuthContext';
@@ -23,12 +24,16 @@ import BulkUploadTab from '../components/admin/tabs/BulkUploadTab';
 import QuestionBankTab from '../components/admin/tabs/QuestionBankTab';
 import AnalyticsTab from '../components/admin/tabs/AnalyticsTab';
 import AuditLogTab from '../components/admin/tabs/AuditLogTab';
+import TasksTab from '../components/admin/tabs/TasksTab';
 
 // Modal components
 import UserModal from '../components/admin/modals/UserModal';
 import CandidateModal from '../components/admin/modals/CandidateModal';
 import JobModal from '../components/admin/modals/JobModal';
 import SectorModal from '../components/admin/modals/SectorModal';
+
+// Resumes are screened in the background; while any is, the list refreshes this often.
+const SCREENING_REFRESH_MS = 15000;
 
 const AdminDashboardPage = () => {
   const navigate = useNavigate();
@@ -93,8 +98,7 @@ const AdminDashboardPage = () => {
   const [bulkFile, setBulkFile] = useState(null);
   const [bulkJobId, setBulkJobId] = useState('');
   const [bulkUploading, setBulkUploading] = useState(false);
-  const [bulkProgress, setBulkProgress] = useState(null);
-  const [bulkResults, setBulkResults] = useState(null);
+  const [bulkTask, setBulkTask] = useState(null);
 
   // Absence of Details State
   const [absenceCandidates, setAbsenceCandidates] = useState([]);
@@ -356,19 +360,20 @@ const AdminDashboardPage = () => {
       formData.append('file', qbFile);
       formData.append('description', qbDescription);
       formData.append('tags', qbTags);
-      const res = await api.post('/api/admin/question-bank/upload', formData, {
+      // The server reads the file as a background task; wait for the stored bank.
+      const bank = await runTask(() => api.post('/api/admin/question-bank/upload', formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
-      });
+      }), { timeoutMs: 10 * 60 * 1000 });
       toast({
-        title: 'Uploaded',
-        description: res.data.message || 'Question bank uploaded successfully'
+        title: 'Question bank added',
+        description: `${bank.questions_count} ${bank.questions_count === 1 ? 'question' : 'questions'} from ${bank.filename || 'the file'}.`,
       });
       setQbFile(null);
       setQbDescription('');
       setQbTags('');
       fetchQuestionBanks();
     } catch (err) {
-      const msg = err?.response?.data?.message || 'Upload failed';
+      const msg = err?.response?.data?.message || (err?.name === 'TaskError' ? err.message : 'Upload failed');
       toast({ variant: 'destructive', title: 'Upload Error', description: msg });
     } finally {
       setQbUploading(false);
@@ -451,12 +456,22 @@ const AdminDashboardPage = () => {
       // The change is saved; the next refresh shows it.
     }
   };
+  const refreshCandidatesRef = useRef(null);
+  refreshCandidatesRef.current = refreshCandidateRecords;
+
+  const screeningPending = candidates.some((candidate) => candidate.analysis_status === 'pending');
+  useEffect(() => {
+    if (!screeningPending) return undefined;
+    const timer = window.setInterval(() => refreshCandidatesRef.current?.(), SCREENING_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [screeningPending]);
 
   const handleMatchCandidate = async (candidateId) => {
     setMatchingCandidate(candidateId);
     try {
-      const res = await api.post('/api/jobs/match-candidate', { candidate_id: candidateId });
-      const matches = res.data.data?.matches || [];
+      // Matching runs as a background task; wait for its suggestions.
+      const result = await runTask(() => api.post('/api/jobs/match-candidate', { candidate_id: candidateId }));
+      const matches = result.matches || [];
       const best = matches[0];
       toast({
         title: 'AI Matching Complete',
@@ -466,7 +481,8 @@ const AdminDashboardPage = () => {
       });
       refreshCandidateRecords();
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Matching Failed', description: err?.response?.data?.message || 'Could not match candidate' });
+      const message = err?.response?.data?.message || (err?.name === 'TaskError' ? err.message : 'Could not match candidate');
+      toast({ variant: 'destructive', title: 'Matching Failed', description: message });
     } finally {
       setMatchingCandidate(null);
     }
@@ -656,6 +672,10 @@ const AdminDashboardPage = () => {
               <BarChart3 className="mr-2 h-4 w-4" />
               Analytics
             </TabsTrigger>
+            <TabsTrigger value="tasks">
+              <ListChecks className="mr-2 h-4 w-4" />
+              Tasks
+            </TabsTrigger>
             <TabsTrigger value="audit-log" onClick={fetchAuditLog}>
               <Shield className="mr-2 h-4 w-4" />
               Audit trail
@@ -736,10 +756,8 @@ const AdminDashboardPage = () => {
             setBulkJobId={setBulkJobId}
             bulkUploading={bulkUploading}
             setBulkUploading={setBulkUploading}
-            bulkProgress={bulkProgress}
-            setBulkProgress={setBulkProgress}
-            bulkResults={bulkResults}
-            setBulkResults={setBulkResults}
+            bulkTask={bulkTask}
+            setBulkTask={setBulkTask}
           />
 
           <QuestionBankTab
@@ -764,6 +782,8 @@ const AdminDashboardPage = () => {
           <AnalyticsTab
             analytics={analytics}
           />
+
+          <TasksTab />
 
           <AuditLogTab
             auditLogs={auditLogs}

@@ -179,6 +179,7 @@ def test_interviewer_candidate_returns_assessment_status_separately(monkeypatch)
             7, "Candidate", "candidate@example.com", "123", "resume.pdf",
             '["Python"]', 3, "BSc", 88, "Potential", None, None,
             "applied", None, None, 41, None, "in_progress", 12, "Backend Engineer",
+            "running", None,
         )],
         [],
     ])
@@ -199,6 +200,10 @@ def test_interviewer_candidate_returns_assessment_status_separately(monkeypatch)
     assert "sa.scheduled_time < CURRENT_TIMESTAMP - make_interval(mins => %s)" in query
     assert candidate["status"] == "applied"
     assert candidate["assessment_status"] == "in_progress"
+    # The resume analysis task is still running.
+    assert "task.kind = 'resume_analysis'" in query
+    assert candidate["analysis_status"] == "pending"
+    assert candidate["analysis_error"] is None
 
 
 def test_interviewer_candidates_name_their_job_and_the_person_s_other_applications(
@@ -210,12 +215,12 @@ def test_interviewer_candidates_name_their_job_and_the_person_s_other_applicatio
             (
                 7, "Asha", "Asha@Example.com", "123", "resume.pdf", "[]", 3, "BSc",
                 88, "High Match", None, None, "applied", None, None, None, None, None,
-                12, "Backend Engineer",
+                12, "Backend Engineer", None, None,
             ),
             (
                 8, "Ravi", "ravi@example.com", "456", "ravi.pdf", "[]", 1, "BSc",
                 40, "Reject", None, None, "applied", None, None, None, None, None,
-                13, "Data Analyst",
+                13, "Data Analyst", "failed", "The resume file is missing.",
             ),
         ],
         [
@@ -243,6 +248,9 @@ def test_interviewer_candidates_name_their_job_and_the_person_s_other_applicatio
         "applied_at": "2026-12-01",
     }]
     assert ravi["other_applications"] == []
+    assert asha["analysis_status"] == "done"
+    assert ravi["analysis_status"] == "failed"
+    assert ravi["analysis_error"] == "The resume file is missing."
     others_query, others_params = connection.cursor_instance.calls[1]
     compact = " ".join(others_query.split())
     assert "WHERE LOWER(c.email) = ANY(%s) AND c.sector_id = %s" in compact

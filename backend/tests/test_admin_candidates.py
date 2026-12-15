@@ -336,6 +336,8 @@ def test_all_candidates_feed_hides_resume_path(monkeypatch):
         "under_review",
         12,
         "Backend Engineer",
+        "failed",
+        "The file could not be read as a valid PDF or DOCX document.",
     )])
     monkeypatch.setattr(admin_candidates, "get_connection", lambda: connection)
 
@@ -350,3 +352,6 @@ def test_all_candidates_feed_hides_resume_path(monkeypatch):
     # Each row is one application, so the directory names its role.
     assert candidate["applied_job_id"] == 12
     assert candidate["applied_job_title"] == "Backend Engineer"
+    # Its newest resume analysis task failed, so the directory says why.
+    assert candidate["analysis_status"] == "failed"
+    assert candidate["analysis_error"].startswith("The file could not be read")

@@ -22,7 +22,8 @@ from candidate_db import (
     get_candidate_by_id,
     get_interviewer_candidates,
 )
-from assessment_questions import generate_assessment_questions, section_outline
+from assessment_questions import section_outline
+from background_tasks import enqueue as enqueue_task, wake as wake_task_runner
 from code_runner_config import code_runner_enabled as _code_runner_enabled
 from assessment_db import (
     AssessmentStateError,
@@ -638,17 +639,26 @@ def schedule_assessment(candidate_id):
                 'message': 'Selected job is not open or authorized for this candidate',
             }), 400
 
-        # Pre-cache independent question types before creating the schedule.
-        questions_data = generate_assessment_questions(
-            candidate_skills=candidate_skills,
-            job_skills=job_required_skills,
-            job_title=applied_job_title,
-            is_technical_role=is_technical_role,
-        )
-        
         # Get interviewer ID from JWT
         interviewer_id = int(get_jwt_identity())
-        
+
+        # The questions are written by the AI generator in a background task,
+        # queued in the same transaction as the schedule. Starting before the
+        # task finishes uses a set from the offline bank instead.
+        def queue_question_preparation(cursor, schedule_id):
+            enqueue_task(
+                'assessment_questions',
+                payload={
+                    'candidate_skills': candidate_skills,
+                    'job_skills': job_required_skills,
+                    'job_title': applied_job_title,
+                    'is_technical_role': is_technical_role,
+                },
+                subject=('scheduled_assessment', schedule_id),
+                created_by=interviewer_id,
+                cursor=cursor,
+            )
+
         # Create the schedule and token together so an invitation can never point
         # at a partially-created schedule.
         access_token = generate_assessment_token()
@@ -657,11 +667,12 @@ def schedule_assessment(candidate_id):
             interviewer_id=interviewer_id,
             scheduled_time=scheduled_time,
             is_technical_role=is_technical_role,
-            questions_data=questions_data,
             job_id=selected_job_id,
             reviewer_sector_id=reviewer_sector_id,
             access_token=access_token,
+            on_created=queue_question_preparation,
         )
+        wake_task_runner()
         # FRONTEND_URL was validated before any schedule state was created.
         # Keep the bearer token in the URL fragment so browsers and reverse
         # proxies never send it in HTTP request paths or access logs.
@@ -682,7 +693,7 @@ def schedule_assessment(candidate_id):
                 interviewer_name=interviewer_name,
                 additional_info=additional_info,
                 time_zone=data.get('time_zone'),
-                sections=section_outline(questions_data, is_technical_role),
+                sections=section_outline(None, is_technical_role),
                 job_title=applied_job_title or None,
                 schedule_id=scheduled_assessment_id,
             )

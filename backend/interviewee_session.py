@@ -301,11 +301,14 @@ def start_assessment_with_token():
             applied_job_title, job_required_skills = _fetch_job_for_candidate(
                 assessment['candidate_id'], start_result.get('job_id')
             )
+            # The scheduled task has not stored its set yet. The candidate is
+            # waiting, so take the set from the bank instead of the AI provider.
             generated = generate_assessment_questions(
                 candidate_skills=candidate_skills,
                 job_skills=job_required_skills,
                 job_title=applied_job_title,
                 is_technical_role=is_technical_role,
+                use_ai=False,
             )
             mcq_questions = generated['mcq_questions']
             coding_problem = generated['coding_problem']

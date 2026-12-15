@@ -7,9 +7,10 @@ otherwise, and filled from the bank for any part that generation fails to
 produce. Each set then gets its own option order, with the answer key moved
 to match, so two candidates never share an answer pattern.
 
-The set is stored once, when the assessment is scheduled (or started, for a
-schedule without stored questions), and never reshuffled, so saved answers
-always point at the options the candidate saw.
+The set is stored once and never reshuffled, so saved answers always point at
+the options the candidate saw. Scheduling queues a background task that
+generates it (task_handlers.py); a candidate who starts before that task has
+finished gets a set from the bank, without waiting for the AI provider.
 """
 
 from __future__ import annotations
@@ -34,6 +35,10 @@ PSYCHOMETRIC_COUNT = 3
 CODING_DIFFICULTY = "medium"
 
 
+class _BankOnly(Exception):
+    """Skip the AI generator and take every question from the bank."""
+
+
 def _complete(items, count, sample, text_field):
     """Return exactly ``count`` items: valid generated ones first, then bank ones."""
     kept = [
@@ -45,14 +50,19 @@ def _complete(items, count, sample, text_field):
     return [{**item, "id": index} for index, item in enumerate(kept, start=1)]
 
 
-def generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role):
+def generate_assessment_questions(
+    candidate_skills, job_skills, job_title, is_technical_role, *, use_ai=True
+):
     """Return the stored question set for a new assessment.
 
     MCQs, coding and psychometric scenarios are generated concurrently, and
-    each falls back to the bank on its own.
+    each falls back to the bank on its own. ``use_ai=False`` takes the whole
+    set from the bank at once, for a candidate who is waiting.
     """
     generated = {}
     try:
+        if not use_ai:
+            raise _BankOnly
         generator = get_ai_question_generator()
         tasks = {
             "mcq_questions": lambda: generator.generate_mcq_questions(
@@ -86,6 +96,8 @@ def generate_assessment_questions(candidate_skills, job_skills, job_title, is_te
                     generated[name] = future.result()
                 except Exception as exc:
                     logger.warning("%s generation failed (%s)", name, type(exc).__name__)
+    except _BankOnly:
+        pass
     except Exception as exc:
         logger.warning("Question generation failed (%s)", type(exc).__name__)
 

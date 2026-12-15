@@ -5,6 +5,7 @@ import { Label } from '../../ui/label';
 import { Loader2, Sparkles } from 'lucide-react';
 import { api } from '../../../services/api';
 import { useToast } from '../../../hooks/use-toast';
+import { runTask } from '../../../lib/tasks';
 
 const SectorModal = ({
   sectorModalOpen,
@@ -20,21 +21,18 @@ const SectorModal = ({
   const enhanceSector = async () => {
     setEnhancingSector(true);
     try {
-      const response = await api.post('/api/admin/ai-enhance', {
+      // The AI call runs as a background task; wait for its result.
+      const enhanced = await runTask(() => api.post('/api/admin/ai-enhance', {
         type: 'sector',
         title: sectorForm.name,
         description: sectorForm.description,
-      });
-      if (response.data.status === 'success') {
-        setSectorForm((current) => ({
-          ...current,
-          name: response.data.enhanced_title || current.name,
-          description: response.data.enhanced_description || current.description,
-        }));
-        toast({ title: 'Sector refined', description: 'The name and description were updated.', duration: 3000 });
-      } else {
-        toast({ title: 'Enhancement failed', description: response.data.message, variant: 'destructive' });
-      }
+      }));
+      setSectorForm((current) => ({
+        ...current,
+        name: enhanced.enhanced_title || current.name,
+        description: enhanced.enhanced_description || current.description,
+      }));
+      toast({ title: 'Sector refined', description: 'The name and description were updated.', duration: 3000 });
     } catch (error) {
       toast({ title: 'Enhancement failed', description: error.response?.data?.message || error.message, variant: 'destructive' });
     } finally {

@@ -364,7 +364,89 @@ def test_delete_physically_removes_only_unreferenced_draft(monkeypatch):
     assert not connection.cursor_instance.steps
 
 
-def test_matching_is_sector_scoped_and_refreshes_stale_automatic_rows(monkeypatch):
+def test_matching_request_queues_a_sector_scoped_task(monkeypatch):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
+            {
+                "contains": "SELECT id, sector_id FROM candidates WHERE id = %s",
+                "fetchone": {"id": 7, "sector_id": 2},
+            },
+            {
+                "contains": "AND sector_id = %s) AS any_open",
+                "fetchone": {"any_open": True},
+            },
+        ],
+    )
+    queued = []
+    monkeypatch.setattr(
+        job_routes,
+        "enqueue_task",
+        lambda kind, **kwargs: queued.append((kind, kwargs)) or 31,
+    )
+
+    response = app.test_client().post(
+        "/api/jobs/match-candidate",
+        headers=auth_headers("recruiter", sector_id=2),
+        json={"candidate_id": 7},
+        environ_base={"REMOTE_ADDR": "203.0.113.9"},
+    )
+
+    # Matching reads the resume and asks the AI provider, so it is queued.
+    assert response.status_code == 202
+    assert response.get_json()["data"]["task"] == {
+        "id": 31, "kind": "candidate_match", "state": "queued",
+    }
+    assert connection.cursor_instance.executions[1][1] == [2]
+    assert queued == [(
+        "candidate_match",
+        {
+            "payload": {"sector_id": 2, "ip": "203.0.113.9"},
+            "subject": ("candidate", 7),
+            "created_by": 5,
+        },
+    )]
+
+
+@pytest.mark.parametrize(
+    ("steps", "status"),
+    [
+        (
+            [{"contains": "FROM candidates WHERE id = %s", "fetchone": {"id": 7, "sector_id": 3}}],
+            403,
+        ),
+        (
+            [
+                {"contains": "FROM candidates WHERE id = %s", "fetchone": {"id": 7, "sector_id": 2}},
+                {"contains": "AS any_open", "fetchone": {"any_open": False}},
+            ],
+            404,
+        ),
+        (
+            [
+                {"contains": "FROM candidates WHERE id = %s", "fetchone": None},
+                {"contains": "AS any_open", "fetchone": {"any_open": True}},
+            ],
+            404,
+        ),
+    ],
+)
+def test_matching_request_queues_nothing_it_may_not_or_cannot_match(monkeypatch, steps, status):
+    install_connections(monkeypatch, steps)
+    monkeypatch.setattr(
+        job_routes, "enqueue_task", lambda *_a, **_k: pytest.fail("queued a match")
+    )
+
+    response = app.test_client().post(
+        "/api/jobs/match-candidate",
+        headers=auth_headers("recruiter", sector_id=2),
+        json={"candidate_id": 7},
+    )
+
+    assert response.status_code == status
+
+
+def test_matching_task_is_sector_scoped_and_refreshes_stale_automatic_rows(monkeypatch):
     first, second = install_connections(
         monkeypatch,
         [
@@ -416,13 +498,9 @@ def test_matching_is_sector_scoped_and_refreshes_stale_automatic_rows(monkeypatc
     )
     monkeypatch.setattr(job_routes, "_extract_resume_text", lambda *args: "")
 
-    response = app.test_client().post(
-        "/api/jobs/match-candidate",
-        headers=auth_headers("recruiter", sector_id=2),
-        json={"candidate_id": 7},
-    )
+    matches = job_routes.run_candidate_match(7, 2, 5, "203.0.113.9")
 
-    assert response.status_code == 200
+    assert matches[0]["job_title"] == "Engineer"
     assert "parsed_skills_json" not in first.cursor_instance.executions[0][0]
     assert first.cursor_instance.executions[1][1] == [2]
     assert "DELETE FROM candidate_job_matches" in second.cursor_instance.executions[2][0]
@@ -430,7 +508,25 @@ def test_matching_is_sector_scoped_and_refreshes_stale_automatic_rows(monkeypatc
     update_sql, update_params = second.cursor_instance.executions[5]
     assert "match_score" not in update_sql
     assert update_params == (10, 7)
+    # The audit entry names the recruiter who asked, from the task.
+    audit_params = second.cursor_instance.executions[7][1]
+    assert audit_params[0] == 5 and audit_params[-1] == "203.0.113.9"
     assert second.commits == 1
+
+
+def test_matching_task_refuses_an_application_moved_to_another_sector(monkeypatch):
+    install_connections(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM candidates WHERE id = %s",
+                "fetchone": {"id": 7, "sector_id": 3, "parsed_skills": "[]"},
+            },
+        ],
+    )
+
+    with pytest.raises(PermissionError):
+        job_routes.run_candidate_match(7, 2, 5)
 
 
 def test_candidate_match_read_rejects_cross_sector_access(monkeypatch):

@@ -26,6 +26,7 @@ import CandidateDetailsModal from '../components/interviewer/CandidateDetailsMod
 import { useAuth } from '../contexts/AuthContext';
 import WorkspaceShell from '../components/workspace/WorkspaceShell';
 import MetricCard from '../components/workspace/MetricCard';
+import ScreeningScore from '../components/workspace/ScreeningScore';
 import StatusBadge from '../components/workspace/StatusBadge';
 import { resolveCandidateStatus } from '../lib/assessment';
 import { browserTimeZone, formatLocalDateTime, localDateTimeToIso } from '../lib/datetime';
@@ -36,14 +37,19 @@ const getScoreBadgeColor = (score) => {
   return 'border-red-200 bg-red-50 text-red-700';
 };
 
-const ScoreBadge = ({ score }) => (
-  <Badge
-    variant="outline"
-    className={`${getScoreBadgeColor(score)} px-2.5 py-1 font-semibold tabular-nums`}
-    aria-label={`${score} percent AI match`}
-  >
-    {score}%
-  </Badge>
+// Resumes are screened in the background; while any is, the list refreshes this often.
+const SCREENING_REFRESH_MS = 15000;
+
+const ScoreBadge = ({ candidate }) => (
+  <ScreeningScore status={candidate.analysisStatus} error={candidate.analysisError}>
+    <Badge
+      variant="outline"
+      className={`${getScoreBadgeColor(candidate.aiMatchScore)} px-2.5 py-1 font-semibold tabular-nums`}
+      aria-label={`${candidate.aiMatchScore} percent AI match`}
+    >
+      {candidate.aiMatchScore}%
+    </Badge>
+  </ScreeningScore>
 );
 
 // The job this application is for, and how many other applications the person has.
@@ -199,8 +205,9 @@ const InterviewerDashboardPage = () => {
     hired: 0,
   }), [realtimeCandidates]);
 
-  const fetchCandidates = useCallback(async () => {
-    setIsLoading(true);
+  // A silent refresh (while resumes are being screened) shows no spinner and no error.
+  const fetchCandidates = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setIsLoading(true);
     try {
       const res = await api.get('/api/interviewer/candidates');
       const list = res?.data?.data || [];
@@ -218,6 +225,8 @@ const InterviewerDashboardPage = () => {
           status: normalizedStatus,
           aiRecommendation: c.shortlist_status || null,
           aiMatchScore: Math.round(Number(c.match_score) || 0),
+          analysisStatus: c.analysis_status || 'done',
+          analysisError: c.analysis_error || null,
           assessmentDecision: c.assessment_decision,
           assessmentScheduled: c.assessment_date || null,
           assessmentId: c.assessment_id || null,
@@ -236,16 +245,25 @@ const InterviewerDashboardPage = () => {
 
       setRealtimeCandidates(mapped);
     } catch (err) {
-      const message = err?.response?.data?.message || 'Failed to load candidates';
-      toast({ variant: 'destructive', title: 'Load failed', description: message });
+      if (!silent) {
+        const message = err?.response?.data?.message || 'Failed to load candidates';
+        toast({ variant: 'destructive', title: 'Load failed', description: message });
+      }
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   }, [toast]);
 
   useEffect(() => {
     fetchCandidates();
   }, [fetchCandidates]);
+
+  const screeningPending = realtimeCandidates.some((candidate) => candidate.analysisStatus === 'pending');
+  useEffect(() => {
+    if (!screeningPending) return undefined;
+    const timer = window.setInterval(() => fetchCandidates({ silent: true }), SCREENING_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [fetchCandidates, screeningPending]);
 
   useEffect(() => {
     // The readiness probe reports whether an isolated code runner is configured.
@@ -649,7 +667,7 @@ const InterviewerDashboardPage = () => {
                           <p className="mt-1 break-all text-sm text-muted-foreground">{candidate.email}</p>
                           <ApplicationRole candidate={candidate} className="mt-2" />
                         </div>
-                        <ScoreBadge score={candidate.aiMatchScore} />
+                        <ScoreBadge candidate={candidate} />
                       </div>
                       <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
                         <div><StatusBadge status={candidate.status} /></div>
@@ -691,7 +709,7 @@ const InterviewerDashboardPage = () => {
                           <TableCell className="min-w-[180px]">
                             <ApplicationRole candidate={candidate} />
                           </TableCell>
-                          <TableCell><ScoreBadge score={candidate.aiMatchScore} /></TableCell>
+                          <TableCell><ScoreBadge candidate={candidate} /></TableCell>
                           <TableCell><StatusBadge status={candidate.status} /></TableCell>
                           <TableCell className="min-w-[250px] text-right">
                             <CandidateActions

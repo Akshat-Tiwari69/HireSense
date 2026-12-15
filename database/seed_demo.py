@@ -20,7 +20,9 @@ import argparse
 import io
 import os
 import secrets
+import shutil
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,21 +30,24 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 sys.path.insert(0, str(BACKEND))
 # Seeding sends invitations and decisions; record them, never email anyone.
 os.environ["DEMO_MODE"] = "true"
+# The seeder runs background tasks itself (settle_tasks), never in a runner thread.
+os.environ["BACKGROUND_TASKS_ENABLED"] = "false"
 
 from docx import Document  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 
 from app import app  # noqa: E402
 from assessment_db import ASSESSMENT_RULES_VERSION, get_assessment_questions  # noqa: E402
+from background_tasks import run_pending_tasks  # noqa: E402
 from db_config import db_connection  # noqa: E402
 from demo_mode import DEMO_ACCOUNTS  # noqa: E402
 from interviewee_answers import _resolve_correct_answer  # noqa: E402
-from storage_config import get_upload_root  # noqa: E402
+from storage_config import get_upload_root, get_upload_subdirectory  # noqa: E402
 
 DEMO_EMAIL_SUFFIX = "@hiresense.demo"
 # Deleted children-first so foreign keys never block the reset.
 DEMO_TABLES = (
-    "audit_log", "email_logs", "custom_question_bank", "candidate_job_matches",
+    "background_tasks", "audit_log", "email_logs", "custom_question_bank", "candidate_job_matches",
     "proctoring_violations", "mcq_responses", "coding_submissions",
     "psychometric_responses", "assessments", "scheduled_assessments",
     "candidates", "job_descriptions",
@@ -177,7 +182,8 @@ def reset():
         cursor = conn.cursor()
         cursor.execute(
             "SELECT resume_path FROM candidates "
-            "UNION SELECT screenshot_path FROM proctoring_violations"
+            "UNION SELECT screenshot_path FROM proctoring_violations "
+            "UNION SELECT file_path FROM custom_question_bank"
         )
         stored_paths = [row[0] for row in cursor.fetchall()]
         for table in DEMO_TABLES:
@@ -192,6 +198,8 @@ def reset():
             removed += 1
         except OSError as error:
             print(f"  could not remove {entry.name}: {error.strerror}")
+    # Archives and unpacked resumes of bulk uploads that had not finished: their tasks are gone.
+    shutil.rmtree(get_upload_subdirectory("bulk"), ignore_errors=True)
     print(f"Reset: removed hiring data, demo accounts, and {removed} uploaded files.")
 
 
@@ -265,6 +273,28 @@ def existing_row(query, params):
         return cursor.fetchone()
 
 
+def settle_tasks(timeout=300):
+    """Run due background tasks here, then wait for any the running app took.
+
+    Resume analysis and question sets are background tasks (#73), and later
+    steps need their results. The nightly reset stops the API, but a first seed
+    may run beside it, and then its worker can claim a task first.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        run_pending_tasks()
+        busy = existing_row(
+            "SELECT COUNT(*) FROM background_tasks "
+            "WHERE status = 'running' OR (status = 'queued' AND run_after <= now())",
+            (),
+        )[0]
+        if not busy:
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit(f"{busy} background tasks did not finish within {timeout} seconds.")
+        time.sleep(1)
+
+
 def seed():
     for limiter in app.extensions.get("limiter", ()):
         limiter.enabled = False  # seeding is a burst of legitimate requests
@@ -306,6 +336,7 @@ def seed():
                 "file": (resume, f"{name.replace(' ', '_')}_Resume.docx"),
                 "job_id": str(job_ids[job_index]), "name": name, "email": email,
             }, content_type="multipart/form-data")["candidate_id"]
+        settle_tasks()  # the resume analysis
 
         if stage == "screen_reject":
             api.call("post", f"/api/interviewer/candidates/{candidate_id}/reject", token=interviewer,
@@ -316,6 +347,7 @@ def seed():
                                       "is_technical_role": False})
             api.call("post", "/api/proctor/assign-assessment", token=proctor,
                      json={"scheduled_assessment_id": schedule["scheduled_assessment_id"]})
+            settle_tasks()  # the question set
         elif stage in {"completed", "hired", "no_hire"}:
             schedule = api.call("post", f"/api/interviewer/candidates/{candidate_id}/schedule", token=interviewer,
                                 json={"scheduled_time": (datetime.now(timezone.utc)
@@ -323,6 +355,7 @@ def seed():
                                       "is_technical_role": False})
             api.call("post", "/api/proctor/assign-assessment", token=proctor,
                      json={"scheduled_assessment_id": schedule["scheduled_assessment_id"]})
+            settle_tasks()
             access_token = schedule["assessment_link"].split("#token=", 1)[1]
             assessment_id = take_assessment(api, access_token, accuracy, violations)
             if stage != "completed":

@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Loader2, Sparkles } from 'lucide-react';
 import { api } from '../../../services/api';
 import { useToast } from '../../../hooks/use-toast';
+import { runTask } from '../../../lib/tasks';
 
 const JobModal = ({
   jobModalOpen,
@@ -24,23 +25,20 @@ const JobModal = ({
   const enhanceJob = async () => {
     setEnhancingJob(true);
     try {
-      const response = await api.post('/api/admin/ai-enhance', {
+      // The AI call runs as a background task; wait for its result.
+      const enhanced = await runTask(() => api.post('/api/admin/ai-enhance', {
         type: 'job',
         title: jobForm.title,
         description: jobForm.description,
-      });
-      if (response.data.status === 'success') {
-        setJobForm((current) => ({
-          ...current,
-          title: response.data.enhanced_title || current.title,
-          description: response.data.enhanced_description || current.description,
-          required_skills: response.data.required_skills || current.required_skills,
-          preferred_skills: response.data.preferred_skills || current.preferred_skills,
-        }));
-        toast({ title: 'Role refined', description: 'The title, description, and skills were updated.', duration: 3000 });
-      } else {
-        toast({ title: 'Enhancement failed', description: response.data.message, variant: 'destructive' });
-      }
+      }));
+      setJobForm((current) => ({
+        ...current,
+        title: enhanced.enhanced_title || current.title,
+        description: enhanced.enhanced_description || current.description,
+        required_skills: enhanced.required_skills || current.required_skills,
+        preferred_skills: enhanced.preferred_skills || current.preferred_skills,
+      }));
+      toast({ title: 'Role refined', description: 'The title, description, and skills were updated.', duration: 3000 });
     } catch (error) {
       toast({ title: 'Enhancement failed', description: error.response?.data?.message || error.message, variant: 'destructive' });
     } finally {

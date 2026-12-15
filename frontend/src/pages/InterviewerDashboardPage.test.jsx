@@ -119,3 +119,30 @@ describe('InterviewerDashboardPage applications', () => {
     expect(others).toHaveTextContent(/under review/i);
   });
 });
+
+describe('InterviewerDashboardPage resume screening', () => {
+  beforeEach(() => {
+    api.get.mockReset();
+  });
+
+  it('marks applications whose resume is still being screened or could not be', async () => {
+    const screening = [
+      { ...applications[2], id: 20, match_score: 0, analysis_status: 'pending', analysis_error: null },
+      {
+        ...applications[2], id: 21, name: 'Lin Candidate', match_score: 0,
+        analysis_status: 'failed', analysis_error: 'The file is password protected.',
+      },
+    ];
+    api.get.mockImplementation((url) => (url === '/api/interviewer/candidates'
+      ? Promise.resolve({ data: { data: screening } })
+      : Promise.resolve({ data: { code_runner: 'disabled' } })));
+
+    renderPage();
+
+    const rows = within(await screen.findByRole('table')).getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('Screening');
+    expect(rows[0]).not.toHaveTextContent('0%');
+    expect(rows[1]).toHaveTextContent('Not scored');
+    expect(within(rows[1]).getByTitle('The file is password protected.')).toBeInTheDocument();
+  });
+});

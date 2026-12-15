@@ -505,7 +505,73 @@ CREATE INDEX IF NOT EXISTS idx_custom_question_bank_uploaded_by
 
 
 -- ============================================================================
--- 8. SEED DATA
+-- 8. BACKGROUND TASKS
+-- ============================================================================
+
+-- Slow work queued by requests and run by the application worker
+-- (backend/background_tasks.py): document reading and AI calls.
+CREATE TABLE IF NOT EXISTS background_tasks (
+    id SERIAL PRIMARY KEY,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    priority INTEGER NOT NULL DEFAULT 5,
+    parent_id INTEGER REFERENCES background_tasks(id) ON DELETE CASCADE,
+    subject_type TEXT,
+    subject_id INTEGER,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result JSONB,
+    last_error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    run_after TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    locked_by TEXT,
+    heartbeat_at TIMESTAMPTZ,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT background_tasks_kind_check CHECK (kind ~ '^[a-z][a-z_]{0,39}$'),
+    CONSTRAINT background_tasks_status_check CHECK (
+        status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')
+    ),
+    CONSTRAINT background_tasks_priority_check CHECK (priority BETWEEN 0 AND 9),
+    CONSTRAINT background_tasks_attempts_check CHECK (
+        max_attempts BETWEEN 1 AND 10 AND attempts BETWEEN 0 AND max_attempts
+    ),
+    CONSTRAINT background_tasks_subject_check CHECK (
+        (subject_type IS NULL) = (subject_id IS NULL)
+    ),
+    CONSTRAINT background_tasks_finished_check CHECK (
+        (status IN ('succeeded', 'failed', 'cancelled')) = (finished_at IS NOT NULL)
+    )
+);
+
+COMMENT ON TABLE background_tasks IS
+    'Slow work queued by requests (document reading, AI calls) and run by the application worker.';
+COMMENT ON COLUMN background_tasks.priority IS
+    '0 runs first. Work someone is waiting on outranks bulk work.';
+COMMENT ON COLUMN background_tasks.run_after IS
+    'A queued task is not claimed before this time; retries push it back.';
+COMMENT ON COLUMN background_tasks.heartbeat_at IS
+    'Refreshed while a runner works on the task; a stale heartbeat means the runner stopped.';
+
+CREATE INDEX IF NOT EXISTS idx_background_tasks_due
+    ON background_tasks(priority, run_after, id) WHERE status = 'queued';
+CREATE INDEX IF NOT EXISTS idx_background_tasks_running
+    ON background_tasks(heartbeat_at) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_background_tasks_subject
+    ON background_tasks(subject_type, subject_id, id) WHERE subject_type IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_background_tasks_parent
+    ON background_tasks(parent_id) WHERE parent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_background_tasks_created_by
+    ON background_tasks(created_by);
+CREATE INDEX IF NOT EXISTS idx_background_tasks_status_created
+    ON background_tasks(status, created_at DESC);
+
+
+-- ============================================================================
+-- 9. SEED DATA
 -- ============================================================================
 
 INSERT INTO sectors (name, description, email_alias) VALUES
@@ -521,7 +587,7 @@ ON CONFLICT (name) DO NOTHING;
 
 
 -- ============================================================================
--- 9. SUPABASE DATA API HARDENING
+-- 10. SUPABASE DATA API HARDENING
 -- ============================================================================
 
 -- HireSense accesses PostgreSQL exclusively through the Flask backend. Supabase
@@ -578,7 +644,7 @@ BEGIN
         'scheduled_assessments', 'assessments', 'mcq_responses',
         'coding_submissions', 'psychometric_responses',
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
-        'audit_log', 'custom_question_bank'
+        'audit_log', 'custom_question_bank', 'background_tasks'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import io
 import inspect
 import zipfile
+from pathlib import Path
 
 import pytest
 from flask import Flask
@@ -121,8 +122,8 @@ def test_upload_rejects_invalid_pdf_before_parsing_or_persisting(tmp_path, monke
     def unexpected_call(*_args, **_kwargs):
         raise AssertionError("invalid files must be rejected before parsing or persistence")
 
-    monkeypatch.setattr(resume_routes, "parse_resume", unexpected_call)
-    monkeypatch.setattr(resume_routes, "insert_candidate_application", unexpected_call)
+    monkeypatch.setattr(resume_routes, "insert_pending_application", unexpected_call)
+    monkeypatch.setattr(resume_routes, "enqueue_task", unexpected_call)
 
     response = app.test_client().post(
         "/resume/upload",
@@ -162,7 +163,7 @@ def _valid_pdf_upload(**fields):
     }
 
 
-def test_manual_email_duplicate_is_normalized_and_rejected_before_parsing(
+def test_manual_email_duplicate_is_normalized_and_rejected_before_storing(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
@@ -177,12 +178,11 @@ def test_manual_email_duplicate_is_normalized_and_rejected_before_parsing(
         }
 
     def unexpected_call(*_args, **_kwargs):
-        raise AssertionError("duplicates must be rejected before resume parsing or AI")
+        raise AssertionError("duplicates must be rejected before anything is stored")
 
     monkeypatch.setattr(resume_routes, "get_application_for_job", existing_application)
-    monkeypatch.setattr(resume_routes, "parse_resume", unexpected_call)
-    monkeypatch.setattr(resume_routes, "analyze_resume", unexpected_call)
-    monkeypatch.setattr(resume_routes, "insert_candidate_application", unexpected_call)
+    monkeypatch.setattr(resume_routes, "insert_pending_application", unexpected_call)
+    monkeypatch.setattr(resume_routes, "enqueue_task", unexpected_call)
 
     response = _resume_client(tmp_path).post(
         "/resume/upload",
@@ -222,7 +222,6 @@ def test_upload_rejects_oversized_manual_fields_before_database_or_parsing(
         raise AssertionError("oversized fields must be rejected at the request boundary")
 
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", unexpected_call)
-    monkeypatch.setattr(resume_routes, "parse_resume", unexpected_call)
     monkeypatch.setattr(resume_routes, "get_application_for_job", unexpected_call)
 
     fields = {
@@ -245,47 +244,13 @@ def test_upload_rejects_oversized_manual_fields_before_database_or_parsing(
 def test_unique_constraint_race_returns_the_same_generic_conflict(
     tmp_path, monkeypatch
 ):
-    import resume_analyzer
-
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
     monkeypatch.setattr(resume_routes, "get_application_for_job", lambda _email, _job_id: None)
-    monkeypatch.setattr(
-        resume_routes,
-        "parse_resume",
-        lambda _path, _job: {
-            "name": "Candidate",
-            "email": "candidate@example.test",
-            "phone": "+91 98765 43210",
-            "skills": [],
-            "experience": 0,
-            "match_score": 50,
-        },
-    )
-
-    monkeypatch.setattr(resume_routes, "read_resume_text", lambda _path: "")
-    monkeypatch.setattr(
-        resume_analyzer.ResumeAnalyzer,
-        "extract_resume_data",
-        lambda _self, _text: None,
-    )
-    monkeypatch.setattr(
-        resume_routes,
-        "analyze_resume",
-        lambda **_kwargs: {
-            "pros": [],
-            "cons": [],
-            "overall_assessment": "",
-            "recommendation": "Pending Review",
-            "confidence_score": 0,
-        },
-    )
 
     def duplicate_insert(**_kwargs):
         raise DuplicateApplicationError("private database detail")
 
-    monkeypatch.setattr(
-        resume_routes, "insert_candidate_application", duplicate_insert
-    )
+    monkeypatch.setattr(resume_routes, "insert_pending_application", duplicate_insert)
 
     response = _resume_client(tmp_path).post(
         "/resume/upload",
@@ -305,59 +270,37 @@ def test_unique_constraint_race_returns_the_same_generic_conflict(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_successful_public_upload_returns_only_a_minimal_application_receipt(
+def test_successful_public_upload_stores_the_application_and_queues_its_analysis(
     tmp_path, monkeypatch
 ):
-    import resume_analyzer
-
     monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
     monkeypatch.setattr(resume_routes, "get_application_for_job", lambda _email, _job_id: None)
-    monkeypatch.setattr(
-        resume_routes,
-        "parse_resume",
-        lambda _path, _job: {
-            "name": "Private Candidate",
-            "email": "private@example.test",
-            "phone": "+91 98765 43210",
-            "skills": ["sensitive skill"],
-            "experience": 7,
-            "match_score": 91,
-        },
-    )
+    stored, queued, woken = {}, [], []
 
-    monkeypatch.setattr(resume_routes, "read_resume_text", lambda _path: "")
-    monkeypatch.setattr(
-        resume_analyzer.ResumeAnalyzer,
-        "extract_resume_data",
-        lambda _self, _text: None,
-    )
-    monkeypatch.setattr(
-        resume_routes,
-        "analyze_resume",
-        lambda **_kwargs: {
-            "pros": ["private strength"],
-            "cons": ["private concern"],
-            "overall_assessment": "private assessment",
-            "recommendation": "private recommendation",
-            "confidence_score": 99,
-        },
-    )
+    def store(on_created, **fields):
+        stored.update(fields)
+        on_created("transaction cursor", 123)
+        return 123
+
+    monkeypatch.setattr(resume_routes, "insert_pending_application", store)
     monkeypatch.setattr(
         resume_routes,
-        "insert_candidate_application",
-        lambda **_kwargs: 123,
+        "enqueue_task",
+        lambda kind, **kwargs: queued.append((kind, kwargs)) or 9,
     )
+    monkeypatch.setattr(resume_routes, "wake_task_runner", lambda: woken.append(True))
 
     response = _resume_client(tmp_path).post(
         "/resume/upload",
         data=_valid_pdf_upload(
             name="Private Candidate",
-            email="private@example.test",
+            email="Private@Example.test",
             phone="+91 98765 43210",
         ),
         content_type="multipart/form-data",
     )
 
+    # The applicant hears back at once; nothing private is echoed.
     assert response.status_code == 200
     assert response.get_json() == {
         "status": "success",
@@ -365,9 +308,83 @@ def test_successful_public_upload_returns_only_a_minimal_application_receipt(
         "data": {
             "candidate_id": 123,
             "application_status": "applied",
+            "analysis_status": "pending",
             "selected_job": {"id": 7, "title": "Engineer"},
         },
     }
+    assert stored["name"] == "Private Candidate"
+    assert stored["email"] == "private@example.test"
+    assert stored["phone"] == "+91 98765 43210"
+    assert stored["job_id"] == 7
+    assert [path.name for path in tmp_path.iterdir()] == [Path(stored["resume_path"]).name]
+    # The resume is read and analysed by a task queued in the same transaction.
+    assert queued == [(
+        "resume_analysis",
+        {
+            "payload": {"fill_name": False},
+            "subject": ("candidate", 123),
+            "cursor": "transaction cursor",
+        },
+    )]
+    assert woken == [True]
+
+
+def test_upload_without_a_name_lets_the_analysis_fill_it_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
+    monkeypatch.setattr(resume_routes, "get_application_for_job", lambda _email, _job_id: None)
+    stored, queued = {}, []
+
+    def store(on_created, **fields):
+        stored.update(fields)
+        on_created("cursor", 5)
+        return 5
+
+    monkeypatch.setattr(resume_routes, "insert_pending_application", store)
+    monkeypatch.setattr(
+        resume_routes, "enqueue_task", lambda kind, **kwargs: queued.append(kwargs) or 1
+    )
+    monkeypatch.setattr(resume_routes, "wake_task_runner", lambda: None)
+
+    response = _resume_client(tmp_path).post(
+        "/resume/upload",
+        data=_valid_pdf_upload(email="asha.rao@example.test"),
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
+    assert stored["name"] == "Asha Rao"
+    assert stored["phone"] == ""
+    assert queued[0]["payload"] == {"fill_name": True}
+
+
+@pytest.mark.parametrize(
+    ("email", "message"),
+    [
+        (None, "Please provide your email address."),
+        ("not-an-email", "Please provide a valid email address."),
+    ],
+)
+def test_upload_needs_an_email_because_the_resume_is_read_later(
+    tmp_path, monkeypatch, email, message
+):
+    monkeypatch.setattr(
+        resume_routes,
+        "_get_job_description_for_id",
+        lambda _job_id: pytest.fail("checked the job before the email"),
+    )
+    fields = {"name": "Candidate"}
+    if email is not None:
+        fields["email"] = email
+
+    response = _resume_client(tmp_path).post(
+        "/resume/upload",
+        data=_valid_pdf_upload(**fields),
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["message"] == message
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_resume_upload_logging_does_not_include_candidate_pii():
@@ -377,40 +394,8 @@ def test_resume_upload_logging_does_not_include_candidate_pii():
     assert "Email: {email}" not in source
 
 
-@pytest.mark.parametrize(
-    ("reason", "status", "message"),
-    [
-        ("too_slow", 400, resume_routes.RESUME_READ_MESSAGES["too_slow"]),
-        ("too_large", 400, resume_routes.RESUME_READ_MESSAGES["too_large"]),
-        ("unreadable", 400, resume_routes.UNREADABLE_RESUME_MESSAGE),
-        ("busy", 503, resume_routes.RESUME_READER_BUSY_MESSAGE),
-    ],
-)
-def test_a_resume_the_reader_gives_up_on_is_refused_with_its_reason(
-    tmp_path, monkeypatch, reason, status, message
-):
-    from document_text import DocumentTextError
+def test_the_upload_request_never_reads_the_resume_or_calls_the_ai_provider():
+    source = inspect.getsource(resume_routes)
 
-    monkeypatch.setattr(resume_routes, "_get_job_description_for_id", _active_job)
-    monkeypatch.setattr(resume_routes, "get_application_for_job", lambda _email, _job_id: None)
-    monkeypatch.setattr(resume_routes, "parse_resume", lambda _path, _job: {})
-
-    def give_up(_path):
-        raise DocumentTextError(reason)
-
-    monkeypatch.setattr(resume_routes, "read_resume_text", give_up)
-    monkeypatch.setattr(
-        resume_routes,
-        "insert_candidate_application",
-        lambda **_kwargs: pytest.fail("an unreadable resume must not be stored"),
-    )
-
-    response = _resume_client(tmp_path).post(
-        "/resume/upload",
-        data=_valid_pdf_upload(name="Candidate", email="candidate@example.test"),
-        content_type="multipart/form-data",
-    )
-
-    assert response.status_code == status
-    assert response.get_json() == {"status": "error", "message": message}
-    assert list(tmp_path.iterdir()) == []
+    for slow_call in ("read_resume_text", "read_document", "analyze_resume", "ResumeAnalyzer"):
+        assert slow_call not in source

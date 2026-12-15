@@ -13,6 +13,7 @@ from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
 import psycopg2
 
+from background_tasks import enqueue as enqueue_task
 from candidate_db import shortlist_for_score
 from db_config import db_connection
 from document_text import SUPPORTED_SUFFIXES, DocumentTextError, read_document
@@ -842,13 +843,175 @@ def get_job_posting_detail(job_id):
 #                  CANDIDATE-JOB MATCHING
 # ============================================================================
 
+class MatchSubjectGone(LookupError):
+    """The application to match was deleted."""
+
+
+def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
+    """Match an application against the open jobs in scope and store the suggestions.
+
+    Runs in the candidate_match background task: it reads the resume and makes
+    an AI call. ``scoped_sector`` limits the jobs (and the application) to one
+    sector, as for the recruiter who asked. Returns the matches, best first.
+
+    Raises MatchSubjectGone, PermissionError, ValueError (nothing to match
+    against) or ConcurrentJobChangeError (worth retrying).
+    """
+    with db_connection() as conn:
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
+        cursor.execute(
+            """
+            SELECT id, parsed_skills, years_experience,
+                   education, resume_path, sector_id, updated_at
+            FROM candidates WHERE id = %s
+            """,
+            (candidate_id,),
+        )
+        candidate = cursor.fetchone()
+        if not candidate:
+            raise MatchSubjectGone('The application was deleted.')
+        if scoped_sector is not None and candidate.get('sector_id') != scoped_sector:
+            raise PermissionError('You can only access candidates in your own sector')
+
+        jobs_query = (
+            "SELECT * FROM job_descriptions WHERE status = 'active' "
+            "AND (closes_at IS NULL OR closes_at > CURRENT_TIMESTAMP)"
+        )
+        jobs_params = []
+        if scoped_sector is not None:
+            jobs_query += " AND sector_id = %s"
+            jobs_params.append(scoped_sector)
+        jobs_query += " ORDER BY id"
+        cursor.execute(jobs_query, jobs_params)
+        jobs = cursor.fetchall()
+
+    if not jobs:
+        raise ValueError('No active job postings to match against')
+
+    skills = _parse_skills(candidate.get('parsed_skills') or '[]')
+    experience = candidate.get('years_experience') or 0
+    education = candidate.get('education') or ''
+    resume_text = _extract_resume_text(candidate.get('resume_path'), candidate_id)
+
+    from job_matcher import match_candidate_to_jobs
+    matches = match_candidate_to_jobs(skills, experience, education, resume_text, jobs)
+
+    allowed_job_ids = {int(job['id']) for job in jobs}
+    job_versions = {int(job['id']): job.get('updated_at') for job in jobs}
+    job_titles = {int(job['id']): job.get('title') for job in jobs}
+    if any(match.get('job_id') not in allowed_job_ids for match in matches):
+        raise ValueError('Matcher returned a job outside the authorized active-job set')
+
+    with db_connection() as conn:
+        cursor = conn.cursor(cursor_factory=RealDictCursor)
+        cursor.execute(
+            "SELECT sector_id, updated_at FROM candidates WHERE id = %s FOR UPDATE",
+            (candidate_id,),
+        )
+        current_candidate = cursor.fetchone()
+        if not current_candidate:
+            raise MatchSubjectGone('The application was deleted.')
+        if (
+            scoped_sector is not None
+            and current_candidate.get('sector_id') != scoped_sector
+        ):
+            raise PermissionError('You can only access candidates in your own sector')
+        if current_candidate.get('updated_at') != candidate.get('updated_at'):
+            raise ConcurrentJobChangeError(
+                'Candidate data changed during matching; please retry'
+            )
+        cursor.execute(
+            """
+            SELECT id, updated_at FROM job_descriptions
+            WHERE id = ANY(%s) AND status = 'active'
+              AND (closes_at IS NULL OR closes_at > CURRENT_TIMESTAMP)
+            FOR SHARE
+            """,
+            (list(allowed_job_ids),),
+        )
+        current_job_versions = {
+            int(row['id']): row.get('updated_at') for row in cursor.fetchall()
+        }
+        if current_job_versions != job_versions:
+            raise ConcurrentJobChangeError(
+                'Active jobs changed during matching; please retry'
+            )
+
+        # Remove stale automatic suggestions, while preserving recruiter
+        # confirmations/rejections as hiring history.
+        cursor.execute(
+            """
+            DELETE FROM candidate_job_matches
+            WHERE candidate_id = %s AND status = 'auto_matched'
+              AND NOT (job_id = ANY(%s))
+            """,
+            (candidate_id, list(allowed_job_ids)),
+        )
+        for match in matches:
+            cursor.execute("""
+                INSERT INTO candidate_job_matches
+                (candidate_id, job_id, match_score, skill_match_score,
+                 experience_match_score, ai_reasoning)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (candidate_id, job_id) DO UPDATE
+                SET match_score = EXCLUDED.match_score,
+                    skill_match_score = EXCLUDED.skill_match_score,
+                    experience_match_score = EXCLUDED.experience_match_score,
+                    ai_reasoning = EXCLUDED.ai_reasoning,
+                    matched_at = CURRENT_TIMESTAMP
+            """, (
+                candidate_id, match['job_id'], match['match_score'],
+                match['skill_match_score'], match['experience_match_score'],
+                match.get('ai_reasoning', ''),
+            ))
+
+        cursor.execute(
+            """
+            SELECT job_id, match_score
+            FROM candidate_job_matches
+            WHERE candidate_id = %s AND status <> 'rejected'
+              AND job_id = ANY(%s)
+            ORDER BY match_score DESC, job_id
+            LIMIT 1
+            """,
+            (candidate_id, list(allowed_job_ids)),
+        )
+        best = cursor.fetchone()
+        # Matches are suggestions: the application keeps its own job and score.
+        cursor.execute("""
+            UPDATE candidates
+            SET best_match_job_id = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+        """, (
+            best.get('job_id') if best else None,
+            candidate_id,
+        ))
+        audit_log(
+            conn, actor_id, 'match_candidate', 'candidate', candidate_id,
+            {
+                'matches_count': len(matches),
+                'best_job_id': best.get('job_id') if best else None,
+            },
+            ip_address,
+        )
+        conn.commit()
+
+    for match in matches:
+        match['job_title'] = job_titles.get(match['job_id'])
+    return matches
+
+
 @jobs_bp.route('/match-candidate', methods=['POST'])
 @jwt_required()
 @require_role('recruiter')
 def match_candidate_to_jobs_endpoint():
     """
-    Trigger AI matching for a specific candidate against all active jobs.
+    Queue AI matching for a specific candidate against all active jobs.
     Body: { "candidate_id": 5 }
+
+    Matching reads the resume and asks the AI provider, so it runs as a
+    background task: the answer (202) carries the task to poll at
+    /api/tasks/<id>, whose result holds the matches.
     """
     try:
         data = _json_body()
@@ -861,155 +1024,49 @@ def match_candidate_to_jobs_endpoint():
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
             cursor.execute(
-                """
-                SELECT id, parsed_skills, years_experience,
-                       education, resume_path, sector_id, updated_at
-                FROM candidates WHERE id = %s
-                """,
-                (candidate_id,),
+                "SELECT id, sector_id FROM candidates WHERE id = %s", (candidate_id,)
             )
             candidate = cursor.fetchone()
             if candidate:
                 _assert_sector_access(candidate.get('sector_id'), claims, 'candidates')
 
             jobs_query = (
-                "SELECT * FROM job_descriptions WHERE status = 'active' "
+                "SELECT EXISTS (SELECT 1 FROM job_descriptions WHERE status = 'active' "
                 "AND (closes_at IS NULL OR closes_at > CURRENT_TIMESTAMP)"
             )
             jobs_params = []
             if scoped_sector is not None:
                 jobs_query += " AND sector_id = %s"
                 jobs_params.append(scoped_sector)
-            jobs_query += " ORDER BY id"
-            cursor.execute(jobs_query, jobs_params)
-            jobs = cursor.fetchall()
+            cursor.execute(jobs_query + ") AS any_open", jobs_params)
+            any_open = cursor.fetchone()['any_open']
 
         if not candidate:
             return jsonify({'status': 'error', 'message': 'Candidate not found'}), 404
-        if not jobs:
+        if not any_open:
             return jsonify({'status': 'error', 'message': 'No active job postings to match against'}), 404
 
-        # Parse candidate skills
-        skills = _parse_skills(candidate.get('parsed_skills') or '[]')
-        experience = candidate.get('years_experience') or 0
-        education = candidate.get('education') or ''
-
-        resume_text = _extract_resume_text(candidate.get('resume_path'), candidate_id)
-
-        # Run matching
-        from job_matcher import match_candidate_to_jobs
-        matches = match_candidate_to_jobs(skills, experience, education, resume_text, jobs)
-
-        allowed_job_ids = {int(job['id']) for job in jobs}
-        job_versions = {int(job['id']): job.get('updated_at') for job in jobs}
-        if any(match.get('job_id') not in allowed_job_ids for match in matches):
-            raise ValueError('Matcher returned a job outside the authorized active-job set')
-
-        with db_connection() as conn:
-            cursor = conn.cursor(cursor_factory=RealDictCursor)
-            cursor.execute(
-                "SELECT sector_id, updated_at FROM candidates WHERE id = %s FOR UPDATE",
-                (candidate_id,),
-            )
-            current_candidate = cursor.fetchone()
-            if not current_candidate:
-                return jsonify({'status': 'error', 'message': 'Candidate not found'}), 404
-            _assert_sector_access(
-                current_candidate.get('sector_id'), claims, 'candidates'
-            )
-            if current_candidate.get('updated_at') != candidate.get('updated_at'):
-                raise ConcurrentJobChangeError(
-                    'Candidate data changed during matching; please retry'
-                )
-            cursor.execute(
-                """
-                SELECT id, updated_at FROM job_descriptions
-                WHERE id = ANY(%s) AND status = 'active'
-                  AND (closes_at IS NULL OR closes_at > CURRENT_TIMESTAMP)
-                FOR SHARE
-                """,
-                (list(allowed_job_ids),),
-            )
-            current_job_versions = {
-                int(row['id']): row.get('updated_at') for row in cursor.fetchall()
-            }
-            if current_job_versions != job_versions:
-                raise ConcurrentJobChangeError(
-                    'Active jobs changed during matching; please retry'
-                )
-
-            # Remove stale automatic suggestions, while preserving recruiter
-            # confirmations/rejections as hiring history.
-            cursor.execute(
-                """
-                DELETE FROM candidate_job_matches
-                WHERE candidate_id = %s AND status = 'auto_matched'
-                  AND NOT (job_id = ANY(%s))
-                """,
-                (candidate_id, list(allowed_job_ids)),
-            )
-            for match in matches:
-                cursor.execute("""
-                    INSERT INTO candidate_job_matches
-                    (candidate_id, job_id, match_score, skill_match_score,
-                     experience_match_score, ai_reasoning)
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (candidate_id, job_id) DO UPDATE
-                    SET match_score = EXCLUDED.match_score,
-                        skill_match_score = EXCLUDED.skill_match_score,
-                        experience_match_score = EXCLUDED.experience_match_score,
-                        ai_reasoning = EXCLUDED.ai_reasoning,
-                        matched_at = CURRENT_TIMESTAMP
-                """, (
-                    candidate_id, match['job_id'], match['match_score'],
-                    match['skill_match_score'], match['experience_match_score'],
-                    match.get('ai_reasoning', ''),
-                ))
-
-            cursor.execute(
-                """
-                SELECT job_id, match_score
-                FROM candidate_job_matches
-                WHERE candidate_id = %s AND status <> 'rejected'
-                  AND job_id = ANY(%s)
-                ORDER BY match_score DESC, job_id
-                LIMIT 1
-                """,
-                (candidate_id, list(allowed_job_ids)),
-            )
-            best = cursor.fetchone()
-            # Matches are suggestions: the application keeps its own job and score.
-            cursor.execute("""
-                UPDATE candidates
-                SET best_match_job_id = %s, updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-            """, (
-                best.get('job_id') if best else None,
-                candidate_id,
-            ))
-            audit_log(
-                conn, get_jwt_identity(), 'match_candidate', 'candidate', candidate_id,
-                {
-                    'matches_count': len(matches),
-                    'best_job_id': best.get('job_id') if best else None,
-                },
-                request.remote_addr,
-            )
-            conn.commit()
-
+        actor_id = int(get_jwt_identity())
+        task_id = enqueue_task(
+            'candidate_match',
+            payload={
+                'sector_id': scoped_sector,
+                'ip': request.remote_addr,
+            },
+            subject=('candidate', candidate_id),
+            created_by=actor_id,
+        )
         return jsonify({
             'status': 'success',
-            'message': f'Matched candidate to {len(matches)} job(s)',
-            'data': {'matches': matches}
-        })
+            'message': 'Matching started',
+            'data': {'task': {'id': task_id, 'kind': 'candidate_match', 'state': 'queued'}},
+        }), 202
     except ValueError as exc:
         return jsonify({'status': 'error', 'message': str(exc)}), 400
     except PermissionError as exc:
         return jsonify({'status': 'error', 'message': str(exc)}), 403
-    except ConcurrentJobChangeError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 409
     except Exception:
-        logger.exception("[MATCH] Error for candidate")
+        logger.exception("[MATCH] Could not queue matching for a candidate")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
 
 

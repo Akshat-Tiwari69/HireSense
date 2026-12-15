@@ -150,8 +150,9 @@ Resumes (public applications and bulk uploads) and question banks are read by a
 short-lived child Python process (`backend/document_text.py`), never inside the
 Gunicorn worker. The worker waits on a pipe, so a slow or hostile file cannot
 stall other requests or live proctoring, and a reader that hits a limit is
-killed. The applicant or admin sees why the file was refused and can upload a
-simpler copy. These settings in `/etc/hiresense/hiresense.env` are optional:
+killed. Admins see why a file was refused (in the resume import results, the
+**Tasks** list, or as "Not scored" on the application) and can upload a simpler
+copy. These settings in `/etc/hiresense/hiresense.env` are optional:
 
 | Setting | Default | Limit per file |
 | --- | --- | --- |
@@ -167,6 +168,39 @@ The reader inherits this unit's sandbox, cannot write files or dump core, and
 refuses network calls from Python. These limits contain resource use; they are
 not a security boundary against an exploit in the PDF or DOCX libraries, which
 the dependency audit in CI keeps patched.
+
+## Background tasks
+
+Slow work never runs inside a request. Screening a resume from the public form,
+unpacking and screening a bulk upload (one task per resume), reading a question
+bank, preparing a scheduled assessment's questions, role matching and AI writing
+help are background tasks (`backend/background_tasks.py`, handlers in
+`backend/task_handlers.py`). The request stores the work in the
+`background_tasks` table and answers at once; the page then polls
+`GET /api/tasks/<id>`. Admins see every task, and retry failed ones, under
+**Tasks** in the admin workspace.
+
+The runner lives in the Gunicorn worker, like the abandoned-assessment sweep, so
+it ships with ordinary deploys and needs no unit of its own. Never start
+Gunicorn with `--preload`. A worker that stops normally (a deploy) hands its
+running tasks back as it exits, without using up an attempt; if it is killed,
+its tasks are queued again two minutes later. A failing task gets three
+attempts, 30 seconds and then 2 minutes apart. After that an admin can retry it
+once the cause is fixed, unless retrying cannot help (an unreadable file, a
+deleted role), and its upload is kept until then. Finished tasks are deleted
+after 30 days. Both settings are optional:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `BACKGROUND_TASK_CONCURRENCY` | 8 | Tasks run at once (1-16); bulk uploads always leave one free |
+| `BACKGROUND_TASKS_ENABLED` | empty | Empty runs tasks in the Gunicorn worker; `false` stops them, and queued work waits |
+
+A task spends most of its time waiting on the AI provider, which costs the event
+loop nothing, and documents are still read at most
+`DOCUMENT_PARSE_MAX_CONCURRENT` at a time. On a test server pinned to one CPU, a
+100-resume upload with a 3-second AI provider took about two minutes at the
+default, while other requests kept answering in a few milliseconds (median
+3 ms, 95th percentile 15 ms). The demo seeder runs due tasks itself.
 
 ## Code runner
 
