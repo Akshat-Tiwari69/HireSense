@@ -1,5 +1,7 @@
 """How the background task runner treats outcomes, retries and its slots."""
 
+from types import SimpleNamespace
+
 import pytest
 
 import background_tasks
@@ -293,7 +295,11 @@ def test_a_task_whose_outcome_cannot_be_recorded_is_left_for_the_stale_check(mon
     assert runner.running_ids() == []
 
 
-def test_a_runner_step_heartbeats_and_maintains_on_schedule(monkeypatch):
+@pytest.mark.parametrize("boot_seconds", [5.0, 45.0, 86_400.0])
+def test_a_runner_step_heartbeats_and_maintains_on_schedule(monkeypatch, boot_seconds):
+    # time.monotonic() counts from boot, so a fresh machine starts near zero.
+    clock = [boot_seconds]
+    monkeypatch.setattr(background_tasks, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     calls = []
     monkeypatch.setattr(background_tasks, "heartbeat", lambda worker, ids: calls.append(("beat", ids)))
     monkeypatch.setattr(background_tasks, "run_maintenance", lambda: calls.append("maintenance"))
@@ -301,10 +307,18 @@ def test_a_runner_step_heartbeats_and_maintains_on_schedule(monkeypatch):
     runner = TaskRunner(concurrency=1, spawn=lambda *_args: None)
     runner._running[9] = 3
 
-    runner.step()
-    runner.step()
+    for elapsed in (0, 1, 20, 39, 60):
+        clock[0] = boot_seconds + elapsed
+        runner.step()
+        calls.append(elapsed)
 
-    assert calls == [("beat", [9]), "maintenance"]
+    assert calls == [
+        ("beat", [9]), "maintenance", 0,
+        1,
+        ("beat", [9]), 20,
+        39,
+        ("beat", [9]), "maintenance", 60,
+    ]
 
 
 def test_a_stopping_runner_claims_nothing_more_and_hands_back_its_tasks(monkeypatch):

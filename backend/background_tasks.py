@@ -635,8 +635,10 @@ class TaskRunner:
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stopping = False
-        self._last_heartbeat = 0.0
-        self._last_maintenance = 0.0
+        # The first step always does both. time.monotonic() counts from boot,
+        # so it can be smaller than either interval on a fresh machine.
+        self._last_heartbeat = float("-inf")
+        self._last_maintenance = float("-inf")
 
     def wake(self) -> None:
         self._wake.set()
