@@ -41,7 +41,7 @@ TABLE_COLUMNS = {
     },
     "coding_submissions": {
         "id", "assessment_id", "problem_id", "language", "code",
-        "test_cases_passed", "total_test_cases", "submitted_at",
+        "test_cases_passed", "total_test_cases", "submitted_at", "test_results",
     },
     "psychometric_responses": {
         "id", "assessment_id", "question_id", "trait", "score",
@@ -225,6 +225,7 @@ REQUIRED_CHECK_CONSTRAINTS = {
     "candidates_status_check",
     "candidates_years_experience_check",
     "coding_submissions_counts_check",
+    "coding_submissions_test_results_check",
     "email_logs_status_check",
     "job_descriptions_experience_check",
     "job_descriptions_experience_level_check",

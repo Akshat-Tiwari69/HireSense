@@ -16,13 +16,7 @@ import {
 } from '@codemirror/view';
 
 import { MAX_CODE_LENGTH } from '../../lib/codeDrafts';
-
-// Each language's grammar is its own download, fetched for the language in
-// use. It brings highlighting, indentation and bracket rules (no autocomplete).
-const LANGUAGES = {
-  python: () => import('@codemirror/lang-python').then((module) => module.pythonLanguage),
-  javascript: () => import('@codemirror/lang-javascript').then((module) => module.javascriptLanguage),
-};
+import { CODE_THEME, LANGUAGES } from '../../lib/codeMirror';
 
 // Holds the grammar, which arrives after the editor is created.
 const languageSlot = new Compartment();
@@ -31,16 +25,7 @@ const languageSlot = new Compartment();
 // draft, so it is neither reported back nor undoable.
 const externalValue = Annotation.define();
 
-const editorTheme = Prec.highest(EditorView.theme({
-  '&': { height: '100%', fontSize: '13px', backgroundColor: '#020617' },
-  '.cm-scroller': {
-    fontFamily: '"Cascadia Code", "SFMono-Regular", Consolas, monospace',
-    lineHeight: '1.5rem',
-  },
-  '.cm-gutters': { backgroundColor: '#020617', borderRight: '1px solid #1e293b' },
-  '.cm-content': { padding: '12px 0' },
-  '&.cm-focused': { outline: '2px solid #3b82f6', outlineOffset: '-2px' },
-}, { dark: true }));
+const editorTheme = Prec.highest(EditorView.theme(CODE_THEME, { dark: true }));
 
 const CodeEditor = ({ value, onChange, language, label }) => {
   const hintId = useId();

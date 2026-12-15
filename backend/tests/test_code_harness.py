@@ -27,7 +27,7 @@ LANGUAGES = [
 
 
 def run_locally(source, language):
-    """Stand-in for Piston: run the wrapped source and return stdout, or None on failure."""
+    """Stand-in for the code runner: run the wrapped source, answer like Piston's run."""
     completed = subprocess.run(
         [*_INTERPRETERS[language], source],
         capture_output=True,
@@ -35,7 +35,13 @@ def run_locally(source, language):
         timeout=20,
         check=False,
     )
-    return completed.stdout.strip() if completed.returncode == 0 else None
+    return {
+        "stdout": completed.stdout,
+        "stderr": completed.stderr,
+        "code": completed.returncode,
+        "signal": None,
+        "status": None if completed.returncode == 0 else "RE",
+    }
 
 
 SOLUTIONS = {
@@ -215,11 +221,12 @@ SOLUTIONS = {
 def test_correct_solutions_pass_every_fallback_problem(monkeypatch, problem, language):
     starter = questions_bank.normalize_starter_code(problem["starter_code"])
     python_name = questions_bank.get_starter_function_name(starter["python"], "python")
-    monkeypatch.setattr(interviewee_answers, "_run_one_piston", run_locally)
+    monkeypatch.setattr(interviewee_answers, "_call_runner", run_locally)
 
-    passed, total = interviewee_answers._evaluate_server_side(
+    passed, total, cases = interviewee_answers._evaluate_server_side(
         SOLUTIONS[python_name][language], language, problem["test_cases"], starter
     )
+    assert [case["passed"] for case in cases] == [True] * total
 
     assert total == len(problem["test_cases"][:10])
     assert passed == total
@@ -229,7 +236,7 @@ def test_correct_solutions_pass_every_fallback_problem(monkeypatch, problem, lan
 def test_wrong_and_crashing_solutions_fail(monkeypatch, language):
     problem = next(p for p in questions_bank.CODING_PROBLEMS if p["title"] == "Two Sum")
     starter = questions_bank.normalize_starter_code(problem["starter_code"])
-    monkeypatch.setattr(interviewee_answers, "_run_one_piston", run_locally)
+    monkeypatch.setattr(interviewee_answers, "_call_runner", run_locally)
     wrong = {
         "python": "def two_sum(nums, target):\n    return [1, 0]\n",
         "javascript": "function twoSum(nums, target) { return [1, 0]; }\n",
@@ -240,9 +247,10 @@ def test_wrong_and_crashing_solutions_fail(monkeypatch, language):
     }
 
     for source in (wrong[language], crash[language]):
-        assert interviewee_answers._evaluate_server_side(
+        passed, total, _cases = interviewee_answers._evaluate_server_side(
             source, language, problem["test_cases"], starter
-        ) == (0, len(problem["test_cases"]))
+        )
+        assert (passed, total) == (0, len(problem["test_cases"]))
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
@@ -258,8 +266,8 @@ def test_none_and_json_literals_round_trip(language):
         ('{"a": [1, 2]}', '{"a":[1,2]}'),
         ('"text"', '"text"'),
     ]:
-        stdout = run_locally(build_wrapper(source, language, tc_input, "echo"), language)
-        _printed, result = split_output(stdout)
+        run = run_locally(build_wrapper(source, language, tc_input, "echo"), language)
+        _printed, result = split_output(run["stdout"])
         assert outputs_match(result, expected), (tc_input, result)
 
 

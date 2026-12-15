@@ -20,6 +20,7 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import ScreeningScore from '../workspace/ScreeningScore';
+import AssessmentReview from './AssessmentReview';
 import StatusBadge from '../workspace/StatusBadge';
 import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
 import { formatLocalDate } from '../../lib/datetime';
@@ -144,7 +145,7 @@ const CandidateDetailsModal = ({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-4xl p-0">
-        <DialogHeader className="border-b border-slate-200 px-6 py-5 pr-14 sm:px-8">
+        <DialogHeader className="min-w-0 border-b border-slate-200 px-6 py-5 pr-14 sm:px-8">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-3.5">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-slate-950 text-sm font-semibold text-white">
@@ -182,7 +183,9 @@ const CandidateDetailsModal = ({
         </DialogHeader>
 
         {selectedCandidate && (
-          <div className="space-y-8 px-6 py-6 sm:px-8">
+          // min-w-0 lets wide content, such as long lines of code, scroll inside
+          // its own box instead of widening the dialog.
+          <div className="min-w-0 space-y-8 px-6 py-6 sm:px-8">
             <section aria-labelledby="candidate-evidence-heading">
               <div className="mb-4 flex items-center gap-2">
                 <FileText className="h-4 w-4 text-slate-500" aria-hidden="true" />
@@ -315,6 +318,10 @@ const CandidateDetailsModal = ({
                 </div>
               )}
             </section>
+
+            {assessmentDetails?.id ? (
+              <AssessmentReview key={assessmentDetails.id} assessmentId={assessmentDetails.id} />
+            ) : null}
 
             {assessmentDetails?.final_decision && (
               <section className="rounded-xl border border-slate-200 bg-slate-50 p-5" aria-labelledby="recorded-decision-heading">

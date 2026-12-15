@@ -51,12 +51,13 @@ def test_evaluation_runs_at_most_the_scored_test_cases(monkeypatch):
 
     def run_one(wrapper, language):
         ran.append(wrapper)
-        return f"{RESULT_MARKER}4\n"
+        return {"stdout": f"{RESULT_MARKER}4\n", "stderr": "", "code": 0,
+                "signal": None, "status": None}
 
-    monkeypatch.setattr(interviewee_answers, "_run_one_piston", run_one)
+    monkeypatch.setattr(interviewee_answers, "_call_runner", run_one)
     cases = [{"input": "2, 2", "expected": "4"} for _index in range(12)]
 
-    passed, total = interviewee_answers._evaluate_server_side(
+    passed, total, _cases = interviewee_answers._evaluate_server_side(
         "def add(a, b):\n    return a + b\n",
         "python",
         cases,

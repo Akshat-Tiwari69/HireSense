@@ -61,7 +61,7 @@ values.
 | `scheduled_assessments` | Invitation, assignment, question cache, and scheduling lifecycle | `id`, `candidate_id`, `interviewer_id`, `scheduled_time`, `status`, `created_at`, `updated_at`, `access_token_hash`, `started_at`, `is_technical_role`, `questions_data`, `job_id`, `proctor_id` |
 | `assessments` | Candidate session, timer, scoring, and decision record | `id`, `candidate_id`, `job_id`, `technical_score`, `psychometric_score`, `overall_score`, `automated_recommendation`, `automated_rationale`, `recommended_next_step`, `final_decision`, `final_rationale`, `proctoring_violations`, `status`, `scheduled_assessment_id`, `started_at`, `completed_at`, `created_at`, `questions_data`, `time_elapsed_seconds` |
 | `mcq_responses` | Latest answer per assessment question | `id`, `assessment_id`, `question_id`, `selected_answer`, `is_correct`, `time_spent`, `created_at` |
-| `coding_submissions` | Latest code per assessment problem | `id`, `assessment_id`, `problem_id`, `language`, `code`, `test_cases_passed`, `total_test_cases`, `submitted_at` |
+| `coding_submissions` | Latest code per assessment problem, with each scored test's result for reviewers | `id`, `assessment_id`, `problem_id`, `language`, `code`, `test_cases_passed`, `total_test_cases`, `submitted_at`, `test_results` |
 | `psychometric_responses` | Latest response and score per scenario | `id`, `assessment_id`, `question_id`, `trait`, `score`, `scenario_response`, `created_at` |
 | `proctoring_violations` | Canonical monitoring event and optional evidence path | `id`, `assessment_id`, `violation_type`, `description`, `screenshot_path`, `timestamp`, `severity` |
 | `email_logs` | Delivery audit for system email | `id`, `recipient_email`, `recipient_name`, `email_type`, `subject`, `status`, `error_message`, `sent_at` |
@@ -74,8 +74,14 @@ values.
 current application readers accept serialized JSON arrays and normalized text.
 `pros` and `cons` are newline-separated text. JSON documents live in
 `questions_data`, `parsed_questions`, `audit_log.details`,
-`background_tasks.payload` and `background_tasks.result`, and no other
-canonical field.
+`background_tasks.payload`, `background_tasks.result` and
+`coding_submissions.test_results`, and no other canonical field.
+`coding_submissions.test_results` holds the SHA-256 of the code it describes
+and one result per scored test case, in the problem's order: whether it
+passed, whether it was hidden, the returned value, printed output, errors,
+exit code and the runner's message, each output cut to 2,000 characters.
+Reviewers are shown it only while the hash and the pass count still match the
+row, and rows saved before migration 0004 have none.
 
 `job_descriptions.work_mode` replaces the misleading legacy `location` name.
 Reconciliation renames or merges that column without discarding its values,
@@ -119,6 +125,7 @@ The database also enforces:
 - response question/problem IDs are positive, answer times are non-negative,
   and coding pass counts cannot exceed total tests;
 - psychometric scores, when present, are 1–10;
+- stored coding test results, when present, are a JSON object;
 - a background task's priority is 0–9, it has 1–10 attempts and never more
   than that, a subject type always comes with a subject id, and exactly the
   finished statuses (`succeeded`, `failed`, `cancelled`) have `finished_at`.

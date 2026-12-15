@@ -6,6 +6,7 @@ import http.client
 import logging
 import json as _json
 import math
+import re
 import time
 import urllib.error
 import urllib.request
@@ -196,7 +197,7 @@ def submit_answer(assessment_id):
                     _runner_turn_keys(assessment_id),
                     wait_seconds=SUBMISSION_TURN_WAIT_SECONDS,
                 ):
-                    tests_passed, total_tests = _evaluate_server_side(
+                    tests_passed, total_tests, case_results = _evaluate_server_side(
                         submitted_code, language, test_cases, starter_map
                     )
             except RunnerTurnBusy:
@@ -227,6 +228,7 @@ def submit_answer(assessment_id):
                 code=submitted_code,
                 test_cases_passed=tests_passed,
                 total_test_cases=total_tests,
+                test_results=case_results,
                 # A solution sent before the time limit still counts when
                 # scoring it ends after the limit.
                 scoring_seconds=math.ceil(_monotonic() - received_at),
@@ -471,6 +473,9 @@ EVALUATION_BUDGET_SECONDS = 90
 # A submission waits for the candidate's own run or earlier save to finish.
 SUBMISSION_TURN_WAIT_SECONDS = 30
 _MAX_RUNNER_RESPONSE_BYTES = 1_000_000
+# Each stream of a test's output (returned value, printed text, errors) is cut
+# to this many characters before it is stored for reviewers (#65).
+REVIEW_OUTPUT_CHARS = 2_000
 # Piston statuses for a program stopped at a limit: time, stdout or stderr
 # length, or a signal. These are the candidate's failures, not outages.
 _CANDIDATE_LIMIT_STATUSES = {'TO', 'OL', 'EL', 'SG'}
@@ -561,28 +566,88 @@ def _limit_message(run: dict) -> str | None:
     return None
 
 
-def _run_one_piston(wrapped_code: str, language: str) -> str | None:
+def _run_case(wrapped_code: str, language: str) -> dict:
     """Run one test case, distinguishing outages from candidate failures.
 
-    Returns the program's stdout, or None when the candidate's code failed
-    (wrong exit code, or a time, memory or output limit). Raises
+    Returns how the program ended: ``finished`` is true when it exited with
+    code 0 within every limit, and ``stdout``, ``stderr``, ``exit_code`` and
+    ``message`` (the runner's reason for stopping it) describe the run. Raises
     CodeEvaluationUnavailable when the runner cannot give a trustworthy answer.
     """
-    if not isinstance(wrapped_code, str) or len(wrapped_code) > 120_000:
-        return None
-    if language not in _LANG_RUNTIME:
-        return None
+    if (
+        not isinstance(wrapped_code, str)
+        or len(wrapped_code) > 120_000
+        or language not in _LANG_RUNTIME
+    ):
+        return _unrun_case('The test could not be prepared for this code')
     run = _call_runner(wrapped_code, language)
-    if _stopped_at_limit(run):
-        return None
-    if not isinstance(run.get('code'), int):
-        raise CodeEvaluationUnavailable('Coding evaluation service is unavailable')
-    if run['code'] != 0:
-        return None
     stdout = run.get('stdout')
-    if not isinstance(stdout, str):
+    stderr = run.get('stderr') if isinstance(run.get('stderr'), str) else ''
+    exit_code = run.get('code') if isinstance(run.get('code'), int) else None
+    if _stopped_at_limit(run):
+        finished = False
+    elif exit_code is None:
         raise CodeEvaluationUnavailable('Coding evaluation service is unavailable')
-    return stdout.strip()
+    elif exit_code != 0:
+        finished = False
+    elif not isinstance(stdout, str):
+        raise CodeEvaluationUnavailable('Coding evaluation service is unavailable')
+    else:
+        finished = True
+    return {
+        'finished': finished,
+        'stdout': stdout.strip() if isinstance(stdout, str) else '',
+        'stderr': stderr.strip(),
+        'exit_code': exit_code,
+        'message': _limit_message(run),
+    }
+
+
+def _unrun_case(message: str) -> dict:
+    return {'finished': False, 'stdout': '', 'stderr': '', 'exit_code': None, 'message': message}
+
+
+# The runner's working directory in tracebacks and stack traces, before the
+# program's file name: "/tmp/hiresense-runner-x/1f2e/main.py" reads "main.py".
+_RUNNER_PATH = re.compile(r'(?:/[^\s"\'():]+)+/(?=main\.(?:py|js)\b)')
+
+
+def _tidy_errors(stderr: str) -> str:
+    return _RUNNER_PATH.sub('', stderr)
+
+
+def _clip_output(text) -> str:
+    """Cut one stream of a test's output to what is kept for reviewers."""
+    text = str(text or '')
+    if len(text) <= REVIEW_OUTPUT_CHARS:
+        return text
+    return f'{text[:REVIEW_OUTPUT_CHARS]}\n[Cut at {REVIEW_OUTPUT_CHARS:,} characters]'
+
+
+def _score_case(code: str, language: str, test_case: object, func_name: str) -> dict:
+    """Run one stored test case and describe its result for reviewers."""
+    hidden = isinstance(test_case, dict) and bool(test_case.get('is_hidden', False))
+    if not isinstance(test_case, dict):
+        run = _unrun_case('This test case is not valid')
+    else:
+        wrapper = build_wrapper(code, language, test_case.get('input', ''), func_name)
+        run = _run_case(wrapper, language) if wrapper else _unrun_case(
+            'The test could not be prepared for this code'
+        )
+    printed, returned = split_output(run['stdout'])
+    expected = test_case.get('expected', '') if isinstance(test_case, dict) else ''
+    passed = run['finished'] and outputs_match(returned, expected)
+    return {
+        'passed': bool(passed),
+        'hidden': hidden,
+        # The function's return value as JSON, or None if it never returned.
+        'output': None if returned is None else _clip_output(returned),
+        # What the code printed, without the harness's result line.
+        'stdout': _clip_output(printed),
+        'stderr': _clip_output(_tidy_errors(run['stderr'])),
+        'exit_code': run['exit_code'],
+        'message': run['message'],
+    }
 
 
 def _evaluate_server_side(code: str, language: str, test_cases: list, starter_map: dict):
@@ -592,12 +657,13 @@ def _evaluate_server_side(code: str, language: str, test_cases: list, starter_ma
     included in scoring so candidates cannot hard-code visible examples.
     Cases run one at a time, so one candidate never holds more than one of
     the runner's slots.
-    Returns (tests_passed, total_cases).
+    Returns (tests_passed, total_cases, case_results), where case_results
+    describes each scored case in order, for reviewers.
     Raises when evaluation infrastructure cannot produce a trustworthy score.
     """
     all_cases = test_cases[:MAX_SCORED_TEST_CASES] if isinstance(test_cases, list) else []
     if not all_cases:
-        return 0, 0
+        return 0, 0, []
 
     normalized_starters = normalize_starter_code(starter_map)
     func_name = get_starter_function_name(normalized_starters.get(language, ''), language)
@@ -606,29 +672,17 @@ def _evaluate_server_side(code: str, language: str, test_cases: list, starter_ma
             f'Coding evaluation configuration is unavailable for {language!r}'
         )
 
-    def _eval_one(tc):
-        if not isinstance(tc, dict):
-            return False
-        wrapper = build_wrapper(code, language, tc.get('input', ''), func_name)
-        if not wrapper:
-            return False
-        stdout = _run_one_piston(wrapper, language)
-        if stdout is None:
-            return False
-        _printed, returned = split_output(stdout)
-        return outputs_match(returned, tc.get('expected', ''))
-
     deadline = _monotonic() + EVALUATION_BUDGET_SECONDS
-    passed = 0
-    for tc in all_cases:
+    case_results = []
+    for test_case in all_cases:
         if _monotonic() >= deadline:
             logger.warning("[CODE EVAL] Timed out before every test case completed")
             raise CodeEvaluationUnavailable('Coding evaluation service timed out')
-        if _eval_one(tc):
-            passed += 1
+        case_results.append(_score_case(code, language, test_case, func_name))
 
+    passed = sum(1 for result in case_results if result['passed'])
     logger.info(f"[CODE EVAL] Server-side result: {passed}/{len(all_cases)}")
-    return passed, len(all_cases)
+    return passed, len(all_cases), case_results
 
 
 def _resolve_correct_answer(question_id_int, questions):

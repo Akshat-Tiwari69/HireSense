@@ -454,11 +454,48 @@ def get_saved_psychometric_answers(assessment_id):
 #                        RESPONSE TRACKING — CODING
 # ============================================================================
 
+def _code_digest(code):
+    return hashlib.sha256(code.encode('utf-8')).hexdigest()
+
+
+def coding_results_document(code, case_results):
+    """What coding_submissions.test_results stores: each case's result, tied to the code."""
+    return {'code_sha256': _code_digest(code), 'cases': list(case_results)}
+
+
+def trusted_test_results(document, code, tests_passed, total_tests):
+    """Return the stored per-case results, or None when they do not describe this row.
+
+    A row saved before results were kept has none. One whose code or score
+    changed without its results (an older release saving over it) would
+    describe another solution, so it is not trusted either.
+    """
+    if not isinstance(document, dict) or not isinstance(code, str):
+        return None
+    cases = document.get('cases')
+    if document.get('code_sha256') != _code_digest(code):
+        return None
+    if not isinstance(cases, list) or len(cases) != total_tests:
+        return None
+    if not all(isinstance(case, dict) for case in cases):
+        return None
+    if sum(1 for case in cases if case.get('passed') is True) != tests_passed:
+        return None
+    return cases
+
+
 def save_coding_submission(
     assessment_id, problem_id, language, code, test_cases_passed, total_test_cases,
-    scoring_seconds=0,
+    test_results=None, scoring_seconds=0,
 ):
-    """Save a scored solution; ``scoring_seconds`` is how long scoring took."""
+    """Save a scored solution; ``scoring_seconds`` is how long scoring took.
+
+    ``test_results`` lists each scored case's result, in order, for reviewers.
+    """
+    results_json = (
+        None if test_results is None
+        else json.dumps(coding_results_document(code, test_results))
+    )
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
@@ -467,14 +504,15 @@ def save_coding_submission(
                 """
                 INSERT INTO coding_submissions (
                     assessment_id, problem_id, language, code,
-                    test_cases_passed, total_test_cases
+                    test_cases_passed, total_test_cases, test_results
                 )
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (assessment_id, problem_id) DO UPDATE
                 SET language = EXCLUDED.language,
                     code = EXCLUDED.code,
                     test_cases_passed = EXCLUDED.test_cases_passed,
                     total_test_cases = EXCLUDED.total_test_cases,
+                    test_results = EXCLUDED.test_results,
                     submitted_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -484,6 +522,7 @@ def save_coding_submission(
                     code,
                     test_cases_passed,
                     total_test_cases,
+                    results_json,
                 ),
             )
             conn.commit()

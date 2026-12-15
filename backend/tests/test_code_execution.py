@@ -259,7 +259,7 @@ def test_piston_transport_failure_is_not_treated_as_candidate_failure(monkeypatc
     )
 
     with pytest.raises(RuntimeError, match="evaluation service is unavailable"):
-        interviewee_answers._run_one_piston(
+        interviewee_answers._run_case(
             "def solve(value):\n    return value\nprint(solve(1))",
             "python",
         )
@@ -285,13 +285,16 @@ def test_piston_candidate_runtime_error_remains_a_failed_test(monkeypatch):
         lambda *_args, **_kwargs: ProviderResponse(),
     )
 
-    assert interviewee_answers._run_one_piston("print(missing)", "python") is None
+    result = interviewee_answers._run_case("print(missing)", "python")
+
+    assert result["finished"] is False
+    assert (result["exit_code"], result["stderr"]) == (1, "NameError")
 
 
 def test_server_evaluation_propagates_runner_outage(monkeypatch):
     monkeypatch.setattr(
         interviewee_answers,
-        "_run_one_piston",
+        "_call_runner",
         lambda *_args: (_ for _ in ()).throw(RuntimeError("runner offline")),
     )
 

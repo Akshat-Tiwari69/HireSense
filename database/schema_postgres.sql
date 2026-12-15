@@ -354,17 +354,24 @@ CREATE TABLE IF NOT EXISTS coding_submissions (
     test_cases_passed INTEGER NOT NULL DEFAULT 0,
     total_test_cases INTEGER NOT NULL DEFAULT 0,
     submitted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    test_results JSONB,                     -- Each scored case's result (#65)
     FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE,
     CONSTRAINT coding_submissions_counts_check CHECK (
         problem_id > 0
         AND test_cases_passed >= 0
         AND total_test_cases >= 0
         AND test_cases_passed <= total_test_cases
+    ),
+    CONSTRAINT coding_submissions_test_results_check CHECK (
+        test_results IS NULL OR jsonb_typeof(test_results) = 'object'
     )
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_coding_assessment_problem_unique
     ON coding_submissions(assessment_id, problem_id);
+
+COMMENT ON COLUMN coding_submissions.test_results IS
+    'Each scored test case''s result, in order, with the SHA-256 of the code it describes.';
 
 -- Psychometric Responses
 CREATE TABLE IF NOT EXISTS psychometric_responses (

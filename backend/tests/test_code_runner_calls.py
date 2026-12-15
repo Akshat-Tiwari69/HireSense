@@ -129,7 +129,11 @@ def _submit(client):
 def test_a_program_stopped_at_a_limit_fails_the_case(monkeypatch, run):
     _runner_answers(monkeypatch, run)
 
-    assert interviewee_answers._run_one_piston("print(1)", "python") is None
+    result = interviewee_answers._run_case("print(1)", "python")
+
+    assert result["finished"] is False
+    if run.get("status") in {"TO", "SG", "OL"} or run["code"] is None:
+        assert result["message"]
 
 
 def test_an_internal_runner_error_is_an_outage(monkeypatch):
@@ -137,14 +141,14 @@ def test_an_internal_runner_error_is_an_outage(monkeypatch):
                                   "status": "XX", "message": "internal error"})
 
     with pytest.raises(interviewee_answers.CodeEvaluationUnavailable):
-        interviewee_answers._run_one_piston("print(1)", "python")
+        interviewee_answers._run_case("print(1)", "python")
 
 
 def test_a_busy_runner_is_an_outage_not_a_failed_case(monkeypatch):
     _runner_refuses(monkeypatch, 503)
 
     with pytest.raises(interviewee_answers.CodeRunnerBusy):
-        interviewee_answers._run_one_piston("print(1)", "python")
+        interviewee_answers._run_case("print(1)", "python")
 
 
 def test_runner_requests_outlast_the_runners_own_slot_wait(monkeypatch):
@@ -152,7 +156,9 @@ def test_runner_requests_outlast_the_runners_own_slot_wait(monkeypatch):
         monkeypatch, {"stdout": "4\n", "stderr": "", "code": 0, "signal": None, "status": None}
     )
 
-    assert interviewee_answers._run_one_piston("print(4)", "javascript") == "4"
+    result = interviewee_answers._run_case("print(4)", "javascript")
+
+    assert (result["finished"], result["stdout"]) == (True, "4")
     # The runner waits up to 15 s for a slot and runs for up to 3 s.
     assert calls[0]["timeout"] >= 18
     assert calls[0]["payload"]["language"] == "javascript"
@@ -243,13 +249,15 @@ def test_scoring_runs_cases_one_at_a_time(monkeypatch):
         overlaps.append(len(running))
         running.append(1)
         try:
-            return f"\n{RESULT_MARKER}{2 * int(wrapper.rsplit('solve(', 1)[1].split(')')[0])}"
+            doubled = 2 * int(wrapper.rsplit('solve(', 1)[1].split(')')[0])
+            return {"stdout": f"\n{RESULT_MARKER}{doubled}", "stderr": "", "code": 0,
+                    "signal": None, "status": None}
         finally:
             running.pop()
 
-    monkeypatch.setattr(interviewee_answers, "_run_one_piston", run_one)
+    monkeypatch.setattr(interviewee_answers, "_call_runner", run_one)
 
-    passed, total = interviewee_answers._evaluate_server_side(
+    passed, total, _cases = interviewee_answers._evaluate_server_side(
         "def solve(value):\n    return value * 2",
         "python",
         PROBLEM["coding_problem"]["test_cases"],
@@ -264,7 +272,7 @@ def test_scoring_stops_when_its_time_budget_is_spent(monkeypatch):
     calls = []
     monkeypatch.setattr(interviewee_answers, "EVALUATION_BUDGET_SECONDS", 0)
     monkeypatch.setattr(
-        interviewee_answers, "_run_one_piston", lambda *_args: calls.append(1) or None
+        interviewee_answers, "_call_runner", lambda *_args: calls.append(1) or None
     )
 
     with pytest.raises(interviewee_answers.CodeEvaluationUnavailable, match="timed out"):
@@ -283,7 +291,7 @@ def test_a_submission_waits_for_the_candidates_run_then_gives_up(client, monkeyp
     monkeypatch.setattr(
         interviewee_answers, "save_coding_submission", lambda **kwargs: saved.append(kwargs)
     )
-    monkeypatch.setattr(interviewee_answers, "_evaluate_server_side", lambda *_args: (3, 3))
+    monkeypatch.setattr(interviewee_answers, "_evaluate_server_side", lambda *_args: (3, 3, []))
 
     with runner_turn([("assessment", 7)]):
         response = _submit(client)
@@ -297,9 +305,11 @@ def test_a_submission_records_how_long_scoring_took(client, monkeypatch):
     saved = []
     clock = {"now": 100.0}
 
+    case_results = [{"passed": True}, {"passed": True}, {"passed": False}]
+
     def slow_scoring(*_args):
         clock["now"] += 4.2
-        return 2, 3
+        return 2, 3, case_results
 
     monkeypatch.setattr(interviewee_answers, "_monotonic", lambda: clock["now"])
     monkeypatch.setattr(
@@ -311,5 +321,6 @@ def test_a_submission_records_how_long_scoring_took(client, monkeypatch):
 
     assert response.status_code == 200
     assert saved[0]["test_cases_passed"] == 2
+    assert saved[0]["test_results"] == case_results
     # Scoring that ends after the time limit still saves a solution sent in time.
     assert saved[0]["scoring_seconds"] == 5

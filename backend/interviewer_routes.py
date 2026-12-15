@@ -23,6 +23,7 @@ from candidate_db import (
     get_interviewer_candidates,
 )
 from assessment_questions import section_outline
+from assessment_review import AssessmentNotFinished, load_assessment_review
 from background_tasks import enqueue as enqueue_task, wake as wake_task_runner
 from code_runner_config import code_runner_enabled as _code_runner_enabled
 from assessment_db import (
@@ -971,6 +972,34 @@ def get_assessment_results(candidate_id):
             'status': 'error',
             'message': 'Internal server error'
         }), 500
+
+
+@interviewer_bp.route('/assessments/<int:assessment_id>/review', methods=['GET'])
+@jwt_required()
+@require_interviewer_role
+@require_assessment_assignment
+def get_assessment_review(assessment_id):
+    """
+    Every answer of a finished assessment, for the reviewer who decides on it.
+
+    Returns each multiple-choice question with the candidate's answer and the
+    correct one, each scenario with the candidate's choice and the best
+    response, and the submitted code with each test's result, hidden tests
+    included. Only the reviewer assigned to the assessment may read it.
+    """
+    try:
+        review = load_assessment_review(assessment_id)
+    except AssessmentNotFinished:
+        return jsonify({
+            'status': 'error',
+            'message': 'The candidate has not finished this assessment yet.',
+        }), 409
+    except DatabaseError:
+        logger.exception("Could not load the review of assessment %s", assessment_id)
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+    if review is None:
+        return jsonify({'status': 'error', 'message': 'Assessment not found'}), 404
+    return jsonify({'status': 'success', 'data': review}), 200
 
 
 @interviewer_bp.route('/assessments/<int:assessment_id>/final-decision', methods=['POST'])

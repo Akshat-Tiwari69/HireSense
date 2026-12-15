@@ -628,11 +628,52 @@ def _validate_background_tasks(cursor, check_violation) -> None:
         raise ValidationError("deleting a background task left its child tasks behind")
 
 
+def _validate_coding_test_results(cursor, check_violation) -> None:
+    """A code submission keeps its per-case results as one object (migration 0004)."""
+
+    cursor.execute(
+        "INSERT INTO candidates (name, email, phone, resume_path) "
+        "VALUES ('Coder', 'coder@example.invalid', '0', '/dev/null') RETURNING id"
+    )
+    candidate = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO assessments (candidate_id) VALUES (%s) RETURNING id", (candidate,)
+    )
+    assessment = cursor.fetchone()[0]
+    # The release before 0004 names no test results.
+    cursor.execute(
+        "INSERT INTO coding_submissions (assessment_id, problem_id, language, code) "
+        "VALUES (%s, 1, 'python', 'pass') RETURNING test_results",
+        (assessment,),
+    )
+    if cursor.fetchone()[0] is not None:
+        raise ValidationError("a code submission without test results did not store NULL")
+    cursor.execute(
+        "UPDATE coding_submissions SET test_results = "
+        "'{\"code_sha256\": \"0\", \"cases\": []}'::jsonb WHERE assessment_id = %s",
+        (assessment,),
+    )
+    try:
+        cursor.execute(
+            "UPDATE coding_submissions SET test_results = '[]'::jsonb "
+            "WHERE assessment_id = %s",
+            (assessment,),
+        )
+    except check_violation:
+        pass
+    else:
+        raise ValidationError("coding_submissions accepted test results that are not an object")
+    cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate,))
+    if _query_scalar(cursor, "SELECT COUNT(*) FROM coding_submissions") != 0:
+        raise ValidationError("deleting a candidate left its code submission behind")
+
+
 def validate_against_postgres(database_url: str, found: tuple) -> None:
     """Run the schema and the legacy reconciliation on real PostgreSQL.
 
     Fresh: schema_postgres.sql twice (idempotence), the contract, the
-    one-application-per-job rules and the background task constraints. Legacy: the baseline with the old column
+    one-application-per-job rules, the background task constraints and the
+    shape of stored coding test results. Legacy: the baseline with the old column
     names and values, reconciled, then adopted the way --upgrade adopts an
     untracked database; every legacy value must survive. Duplicates: duplicate
     legacy responses are reported, never deleted.
@@ -681,6 +722,7 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
             _validate_database_contract(cursor, schemas["fresh"])
             _validate_applications_per_job(cursor, errors.UniqueViolation)
             _validate_background_tasks(cursor, errors.CheckViolation)
+            _validate_coding_test_results(cursor, errors.CheckViolation)
 
         with inside("legacy"):
             # The baseline with known aliases and the action_type flavor of the
