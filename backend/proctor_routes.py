@@ -7,7 +7,6 @@ import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import wraps
-from pathlib import Path
 
 import psycopg2
 from flask import Blueprint, jsonify, request, send_file
@@ -25,7 +24,13 @@ from assessment_db import (
     section_scores_for_display,
 )
 from db_config import get_connection, return_connection
-from storage_config import get_upload_root, is_within_upload_root
+from session_integrity import (
+    VerdictRefused,
+    load_verdict,
+    parse_verdict,
+    record_verdict,
+    violation_screenshot_file,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -150,12 +155,15 @@ COMPLETED_ASSESSMENTS_SQL = f"""
         {SECTION_COUNT_COLUMNS},
         COALESCE(violations.violation_count, 0) AS violation_count,
         COALESCE(violations.violation_count, 0) AS proctoring_violations,
+        verdicts.verdict,
+        a.final_decision IS NOT NULL AS decision_recorded,
         sa.proctor_id,
         a.completed_at
     FROM assessments a
     JOIN candidates c ON a.candidate_id = c.id
     LEFT JOIN scheduled_assessments sa ON a.scheduled_assessment_id = sa.id
     LEFT JOIN job_descriptions jd ON jd.id = COALESCE(a.job_id, sa.job_id)
+    LEFT JOIN proctoring_verdicts verdicts ON verdicts.assessment_id = a.id
     {SECTION_COUNT_JOINS}
     LEFT JOIN LATERAL (
         SELECT COUNT(*) AS violation_count
@@ -311,7 +319,8 @@ def get_assessment_violations(assessment_id):
     user_id = get_current_user_id()
     with _db_cursor() as cursor:
         cursor.execute(f"""
-            SELECT {RULES_ACCEPTANCE_COLUMNS}
+            SELECT a.status, a.final_decision IS NOT NULL AS decision_recorded,
+                   {RULES_ACCEPTANCE_COLUMNS}
             FROM assessments a
             JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
             {RULES_ACCEPTANCE_JOIN}
@@ -328,13 +337,43 @@ def get_assessment_violations(assessment_id):
             ORDER BY timestamp DESC, id DESC
         """, (assessment_id,))
         violations = _private_screenshot_routes(_rows(cursor))
-        return jsonify({
-            "status": "success",
-            "data": violations,
-            "rules_acceptance": rules_acceptance(
-                assessment["rules_accepted_at"], assessment["rules_version"]
-            ),
-        })
+    return jsonify({
+        "status": "success",
+        "data": violations,
+        "rules_acceptance": rules_acceptance(
+            assessment["rules_accepted_at"], assessment["rules_version"]
+        ),
+        "assessment_status": assessment["status"],
+        "decision_recorded": assessment["decision_recorded"],
+        "verdict": load_verdict(assessment_id),
+    })
+
+
+@proctor_bp.route("/assessments/<int:assessment_id>/verdict", methods=["PUT"])
+@proctor_required
+@database_endpoint
+def put_assessment_verdict(assessment_id):
+    """Record the session verdict that the hiring reviewer sees (#66).
+
+    Body: ``verdict`` (clear, review_needed or integrity_concern) and
+    ``notes``, required unless the session was clear. Only the assigned
+    proctor may record it, once the session has ended and until the hiring
+    decision is recorded. Every change is written to the audit log.
+    """
+    try:
+        verdict, notes = parse_verdict(request.get_json(silent=True))
+        current, changed = record_verdict(
+            assessment_id,
+            get_current_user_id(),
+            verdict,
+            notes,
+            ip_address=request.remote_addr,
+        )
+    except VerdictRefused as exc:
+        raise RequestError(exc.message, exc.status_code) from exc
+    if changed:
+        logger.info("Proctor verdict for assessment %s: %s", assessment_id, verdict)
+    return jsonify({"status": "success", "data": current, "changed": changed})
 
 
 @proctor_bp.route("/violations/<int:violation_id>/screenshot", methods=["GET"])
@@ -355,15 +394,8 @@ def get_violation_screenshot(violation_id):
         )
         row = cursor.fetchone()
 
-    if not row or not row["screenshot_path"]:
-        raise RequestError("Screenshot not found", 404)
-    storage_path = row["screenshot_path"]
-    if not isinstance(storage_path, str) or not storage_path.startswith("/uploads/"):
-        raise RequestError("Screenshot not found", 404)
-
-    relative_path = Path(storage_path.removeprefix("/uploads/"))
-    file_path = (get_upload_root() / relative_path).resolve()
-    if not is_within_upload_root(file_path) or not file_path.is_file():
+    file_path = violation_screenshot_file(row["screenshot_path"]) if row else None
+    if file_path is None:
         raise RequestError("Screenshot not found", 404)
     return send_file(file_path, conditional=True, max_age=0)
 

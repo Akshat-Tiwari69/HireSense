@@ -48,7 +48,7 @@ DEMO_EMAIL_SUFFIX = "@hiresense.demo"
 # Deleted children-first so foreign keys never block the reset.
 DEMO_TABLES = (
     "background_tasks", "audit_log", "email_logs", "custom_question_bank", "candidate_job_matches",
-    "proctoring_violations", "mcq_responses", "coding_submissions",
+    "proctoring_verdicts", "proctoring_violations", "mcq_responses", "coding_submissions",
     "psychometric_responses", "assessments", "scheduled_assessments",
     "candidates", "job_descriptions",
 )
@@ -139,6 +139,21 @@ CANDIDATES = [
     ("Rohan Mehta", 2, ["Python", "SQL", "PostgreSQL", "Statistics"], 5,
      "B.E. Information Technology, Pune University", "applied", 0, []),
 ]
+
+# The proctor's verdict on sessions that raised integrity events, by (name, job),
+# recorded before any hiring decision, as the API requires.
+PROCTOR_VERDICTS = {
+    ("Rohan Mehta", 0): (
+        "clear",
+        "The tab switch lasted a few seconds and the paste was a short variable name. "
+        "Nothing to follow up.",
+    ),
+    ("Priya Das", 2): (
+        "integrity_concern",
+        "A second person sat beside the candidate for about a minute during the "
+        "multiple-choice section, and the candidate looked away from the screen to talk to them.",
+    ),
+}
 
 
 class Api:
@@ -358,6 +373,10 @@ def seed():
             settle_tasks()
             access_token = schedule["assessment_link"].split("#token=", 1)[1]
             assessment_id = take_assessment(api, access_token, accuracy, violations)
+            if (name, job_index) in PROCTOR_VERDICTS:
+                verdict, notes = PROCTOR_VERDICTS[(name, job_index)]
+                api.call("put", f"/api/proctor/assessments/{assessment_id}/verdict", token=proctor,
+                         json={"verdict": verdict, "notes": notes})
             if stage != "completed":
                 api.call("post", f"/api/interviewer/assessments/{assessment_id}/final-decision", token=interviewer,
                          json={"decision": "hire" if stage == "hired" else "no-hire",

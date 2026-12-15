@@ -183,6 +183,14 @@ def test_assigned_reviewers_receive_latest_completed_assessment(
         },
         raising=False,
     )
+    monkeypatch.setattr(
+        interviewer_routes,
+        "load_integrity",
+        lambda assessment_id, screenshot_url: {
+            "assessment_id": assessment_id,
+            "evidence": screenshot_url(5),
+        },
+    )
     sector_id = 12 if role != "interviewer" else None
 
     response = interviewer_app.test_client().get(
@@ -192,6 +200,11 @@ def test_assigned_reviewers_receive_latest_completed_assessment(
 
     assert response.status_code == 200
     assert response.get_json()["data"]["overall_score"] == 79.6
+    # Evidence is served by the reviewer's own assignment-checked route.
+    assert response.get_json()["data"]["integrity"] == {
+        "assessment_id": 17,
+        "evidence": "/api/interviewer/violations/5/screenshot",
+    }
     assert requested == [(3, 7, sector_id)]
 
 

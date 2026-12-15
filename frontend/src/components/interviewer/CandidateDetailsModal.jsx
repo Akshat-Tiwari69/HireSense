@@ -21,9 +21,11 @@ import {
 } from '../ui/dialog';
 import ScreeningScore from '../workspace/ScreeningScore';
 import AssessmentReview from './AssessmentReview';
+import IntegritySummary from './IntegritySummary';
 import StatusBadge from '../workspace/StatusBadge';
 import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
 import { formatLocalDate } from '../../lib/datetime';
+import { integrityWarning } from '../../lib/integrity';
 
 const clampScore = (value) => Math.min(100, Math.max(0, Number(value) || 0));
 
@@ -134,6 +136,7 @@ const CandidateDetailsModal = ({
     ? selectedCandidate.otherApplications
     : [];
   const sectionScores = describeSectionScores(assessmentDetails || {});
+  const warning = integrityWarning(assessmentDetails?.integrity);
   const canMakeDecision = selectedCandidate?.status === 'Completed'
     && assessmentDetails
     && !assessmentDetails.final_decision;
@@ -290,6 +293,15 @@ const CandidateDetailsModal = ({
                     <p className="text-sm leading-6 text-slate-700">
                       {assessmentDetails.automated_rationale || 'No automated rationale is available.'}
                     </p>
+                    {warning ? (
+                      <div className="flex gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-900">
+                        <AlertTriangle className="mt-1 h-4 w-4 shrink-0" aria-hidden="true" />
+                        <p>
+                          <span className="font-semibold">Integrity flags. </span>
+                          {warning}
+                        </p>
+                      </div>
+                    ) : null}
                     {assessmentDetails.recommended_next_step && (
                       <div className="border-t border-slate-200 pt-4">
                         <p className="text-xs font-medium text-slate-500">Recommended next step</p>
@@ -318,6 +330,13 @@ const CandidateDetailsModal = ({
                 </div>
               )}
             </section>
+
+            {assessmentDetails?.integrity ? (
+              <IntegritySummary
+                integrity={assessmentDetails.integrity}
+                startedAt={assessmentDetails.started_at}
+              />
+            ) : null}
 
             {assessmentDetails?.id ? (
               <AssessmentReview key={assessmentDetails.id} assessmentId={assessmentDetails.id} />

@@ -1,7 +1,7 @@
 # Database schema
 
 HireSense uses PostgreSQL (including Supabase-hosted PostgreSQL) through the
-Flask backend. The canonical contract contains exactly 15 application tables.
+Flask backend. The canonical contract contains exactly 16 application tables.
 [`database/schema_contract.py`](../database/schema_contract.py) is the
 machine-readable source of truth; this document explains its data model.
 
@@ -27,6 +27,8 @@ erDiagram
     ASSESSMENTS ||--o{ CODING_SUBMISSIONS : contains
     ASSESSMENTS ||--o{ PSYCHOMETRIC_RESPONSES : contains
     ASSESSMENTS ||--o{ PROCTORING_VIOLATIONS : records
+    ASSESSMENTS ||--o| PROCTORING_VERDICTS : concludes
+    USERS ||--o{ PROCTORING_VERDICTS : records
     CANDIDATES ||--o{ CANDIDATE_JOB_MATCHES : receives
     JOB_DESCRIPTIONS ||--o{ CANDIDATE_JOB_MATCHES : receives
     USERS ||--o{ CANDIDATE_JOB_MATCHES : reviews
@@ -42,8 +44,8 @@ is unique when present. `scheduled_assessments` has no `assessment_id` column.
 The link may be null for a legacy or manually created assessment.
 
 Deleting a candidate cascades to that candidate's schedules, assessments, and
-job matches; deleting an assessment cascades to its answers, submissions, and
-violations. Deleting a scheduled interviewer is restricted. Optional ownership,
+job matches; deleting an assessment cascades to its answers, submissions,
+violations, and proctor verdict. Deleting a scheduled interviewer is restricted. Optional ownership,
 sector, job, proctor, reviewer, uploader, and audit-user links become null when
 their referenced row is removed.
 
@@ -64,6 +66,7 @@ values.
 | `coding_submissions` | Latest code per assessment problem, with each scored test's result for reviewers | `id`, `assessment_id`, `problem_id`, `language`, `code`, `test_cases_passed`, `total_test_cases`, `submitted_at`, `test_results` |
 | `psychometric_responses` | Latest response and score per scenario | `id`, `assessment_id`, `question_id`, `trait`, `score`, `scenario_response`, `created_at` |
 | `proctoring_violations` | Canonical monitoring event and optional evidence path | `id`, `assessment_id`, `violation_type`, `description`, `screenshot_path`, `timestamp`, `severity` |
+| `proctoring_verdicts` | The assigned proctor's current conclusion about a finished session, with notes for the hiring reviewer | `id`, `assessment_id`, `verdict`, `notes`, `proctor_id`, `created_at`, `updated_at` |
 | `email_logs` | Delivery audit for system email | `id`, `recipient_email`, `recipient_name`, `email_type`, `subject`, `status`, `error_message`, `sent_at` |
 | `candidate_job_matches` | Per-job matching score, explanation, and review state | `id`, `candidate_id`, `job_id`, `match_score`, `skill_match_score`, `experience_match_score`, `ai_reasoning`, `status`, `matched_at`, `reviewed_by`, `reviewed_at` |
 | `audit_log` | Immutable-style staff action trail | `id`, `user_id`, `user_email`, `action`, `entity_type`, `entity_id`, `details`, `ip_address`, `created_at` |
@@ -92,7 +95,8 @@ The raw assessment access token is returned only in the invitation link and is
 never stored or logged. `access_token_hash` is its unique SHA-256 lookup value.
 `resume_path`, `custom_question_bank.file_path`, and
 `proctoring_violations.screenshot_path` are storage references; violation images
-are exposed only through the assignment-checked proctor endpoint.
+are exposed only through the assignment-checked endpoints for the session's
+proctor and its hiring reviewer.
 
 ## Allowed values and checks
 
@@ -109,6 +113,7 @@ are exposed only through the assignment-checked proctor endpoint.
 | `assessments.status` | `started`, `in_progress`, `completed` |
 | `assessments.final_decision` | null, `Hire`, `No-Hire` |
 | `proctoring_violations.severity` | `low`, `medium`, `high`, `critical` |
+| `proctoring_verdicts.verdict` | `clear`, `review_needed`, `integrity_concern` |
 | `email_logs.status` | `sent`, `failed`, `bounced` |
 | `candidate_job_matches.status` | `auto_matched`, `confirmed`, `rejected` |
 | `background_tasks.status` | `queued`, `running`, `succeeded`, `failed`, `cancelled` |
@@ -126,6 +131,7 @@ The database also enforces:
   and coding pass counts cannot exceed total tests;
 - psychometric scores, when present, are 1–10;
 - stored coding test results, when present, are a JSON object;
+- a proctor verdict's notes, when present, are 1–2,000 characters;
 - a background task's priority is 0–9, it has 1–10 attempts and never more
   than that, a subject type always comes with a subject id, and exactly the
   finished statuses (`succeeded`, `failed`, `cancelled`) have `finished_at`.
@@ -149,7 +155,8 @@ Staff email addresses are unique case-insensitively through an index on
 - at most one active (`scheduled` or `in_progress`) schedule per candidate;
 - at most one assessment per schedule;
 - one candidate/job match per pair;
-- one MCQ, coding, or psychometric row per assessment/question or problem.
+- one MCQ, coding, or psychometric row per assessment/question or problem;
+- one proctor verdict per assessment.
 
 Several repeated values are intentional lifecycle snapshots, not competing
 foreign keys:
@@ -171,6 +178,10 @@ foreign keys:
   `proctoring_violations` rows and is updated in the same transaction;
 - `audit_log.user_email` preserves the actor identity even if `user_id` is later
   nulled;
+- `proctoring_verdicts` holds only the current verdict. Each change also
+  writes a `record_proctoring_verdict` row to `audit_log` with the previous
+  verdict and notes, and the verdict stops changing once the assessment has a
+  final decision;
 - `background_tasks.subject_type` and `subject_id` name the record a task works
   on (an application or a schedule) without a foreign key, so deleting the
   record leaves the task's history; the task then ends as `cancelled`.
@@ -193,7 +204,7 @@ handwritten index inventory here.
 The browser never accesses these tables directly. Flask uses a direct PostgreSQL
 connection, and request authorization is enforced by the backend.
 
-All 15 tables have RLS enabled. The schema revokes public-schema, table,
+All 16 tables have RLS enabled. The schema revokes public-schema, table,
 sequence, and function access from Supabase Data API roles `anon` and
 `authenticated`. When the restricted `hiresense_app` role exists, it receives a
 `hiresense_backend_access` policy on each table and only normal DML/sequence

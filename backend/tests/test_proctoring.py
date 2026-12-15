@@ -672,12 +672,15 @@ def test_websocket_offer_requires_candidate_role(monkeypatch):
     assert emitted == [("error", {"message": "Not authorized for this assessment"}, "staff")]
 
 
-def _event_log(monkeypatch, assessment_row, violations=()):
+def _event_log(monkeypatch, assessment_row, violations=(), verdict=None):
     app = _jwt_app()
+    if assessment_row is not None:
+        assessment_row = {"status": "completed", "decision_recorded": False, **assessment_row}
     cursor = FakeCursor(fetchone_values=[assessment_row], fetchall_value=list(violations))
     connection = FakeConnection(cursor)
     monkeypatch.setattr(proctor_routes, "get_db", lambda: connection)
     monkeypatch.setattr(proctor_routes, "return_connection", _close_connection)
+    monkeypatch.setattr(proctor_routes, "load_verdict", lambda _assessment_id: verdict)
 
     response = app.test_client().get(
         "/api/proctor/assessments/4/violations",
@@ -700,6 +703,9 @@ def test_event_log_shows_when_the_candidate_accepted_the_rules(monkeypatch):
         "rules_version": "2026-12-14",
     }
     assert body["data"][0]["violation_type"] == "tab_hidden"
+    assert (body["assessment_status"], body["decision_recorded"], body["verdict"]) == (
+        "completed", False, None,
+    )
     assignment_query, params = cursor.executions[0]
     assert assessment_db.RULES_ACCEPTANCE_JOIN in assignment_query
     assert "sa.proctor_id = %s" in assignment_query

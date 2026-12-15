@@ -668,12 +668,58 @@ def _validate_coding_test_results(cursor, check_violation) -> None:
         raise ValidationError("deleting a candidate left its code submission behind")
 
 
+def _validate_proctoring_verdicts(cursor, check_violation, unique_violation) -> None:
+    """One known verdict per assessment, gone with its assessment (migration 0005)."""
+
+    cursor.execute(
+        "INSERT INTO users (email, password_hash, role, name) "
+        "VALUES ('watcher@example.invalid', 'x', 'proctor', 'Watcher') RETURNING id"
+    )
+    proctor = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO candidates (name, email, phone, resume_path) "
+        "VALUES ('Watched', 'watched@example.invalid', '0', '/dev/null') RETURNING id"
+    )
+    candidate = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO assessments (candidate_id) VALUES (%s) RETURNING id", (candidate,)
+    )
+    assessment = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO proctoring_verdicts (assessment_id, verdict, notes, proctor_id) "
+        "VALUES (%s, 'clear', 'The second face was a poster.', %s)",
+        (assessment, proctor),
+    )
+    for statement, error, problem in (
+        ("INSERT INTO proctoring_verdicts (assessment_id, verdict) VALUES (%s, 'clear')",
+         unique_violation, "a second verdict for one assessment"),
+        ("UPDATE proctoring_verdicts SET verdict = 'suspicious' WHERE assessment_id = %s",
+         check_violation, "an unknown verdict"),
+        ("UPDATE proctoring_verdicts SET notes = '' WHERE assessment_id = %s",
+         check_violation, "empty notes"),
+    ):
+        try:
+            cursor.execute(statement, (assessment,))
+        except error:
+            continue
+        raise ValidationError(f"proctoring_verdicts accepted {problem}")
+    cursor.execute("DELETE FROM users WHERE id = %s", (proctor,))
+    if _query_scalar(
+        cursor,
+        "SELECT COUNT(*) FROM proctoring_verdicts WHERE proctor_id IS NULL",
+    ) != 1:
+        raise ValidationError("deleting a proctor did not keep their verdict without a name")
+    cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate,))
+    if _query_scalar(cursor, "SELECT COUNT(*) FROM proctoring_verdicts") != 0:
+        raise ValidationError("deleting a candidate left its proctoring verdict behind")
+
+
 def validate_against_postgres(database_url: str, found: tuple) -> None:
     """Run the schema and the legacy reconciliation on real PostgreSQL.
 
     Fresh: schema_postgres.sql twice (idempotence), the contract, the
-    one-application-per-job rules, the background task constraints and the
-    shape of stored coding test results. Legacy: the baseline with the old column
+    one-application-per-job rules, the background task constraints, the
+    shape of stored coding test results and the proctor verdict rules. Legacy: the baseline with the old column
     names and values, reconciled, then adopted the way --upgrade adopts an
     untracked database; every legacy value must survive. Duplicates: duplicate
     legacy responses are reported, never deleted.
@@ -723,6 +769,9 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
             _validate_applications_per_job(cursor, errors.UniqueViolation)
             _validate_background_tasks(cursor, errors.CheckViolation)
             _validate_coding_test_results(cursor, errors.CheckViolation)
+            _validate_proctoring_verdicts(
+                cursor, errors.CheckViolation, errors.UniqueViolation
+            )
 
         with inside("legacy"):
             # The baseline with known aliases and the action_type flavor of the

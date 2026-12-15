@@ -104,6 +104,69 @@ describe('CandidateDetailsModal', () => {
     expect(screen.getByText(/accepted the assessment rules and monitoring on .+ \(rules version 2026-12-14\)/)).toBeInTheDocument();
   });
 
+  it('warns beside the recommendation when integrity needs weighing, and shows the evidence', () => {
+    const details = (integrity) => ({
+      id: 17,
+      status: 'completed',
+      overall_score: 80,
+      technical_score: 82,
+      psychometric_score: 74,
+      automated_recommendation: 'Recommend for Hire',
+      automated_rationale: 'Strong evidence across the assessment.',
+      started_at: '2026-12-15T10:00:00Z',
+      integrity,
+    });
+    const candidate = { id: 7, name: 'Ada Candidate', email: 'ada@example.com', status: 'Completed', pros: [], cons: [] };
+    const flagged = {
+      events_total: 1,
+      by_severity: { critical: 0, high: 1, medium: 0, low: 0 },
+      by_type: [{ type: 'multiple_faces', count: 1, highest_severity: 'high' }],
+      events: [{
+        id: 3, type: 'multiple_faces', severity: 'high', description: 'Two faces on camera.',
+        timestamp: '2026-12-15T10:09:00Z', screenshot_url: null,
+      }],
+      proctor_assigned: true,
+      verdict: { verdict: 'integrity_concern', notes: 'A second person helped.', proctor_name: 'Ira Sen', recorded_at: null },
+    };
+    const { rerender } = render(
+      <CandidateDetailsModal
+        open
+        onOpenChange={vi.fn()}
+        selectedCandidate={candidate}
+        assessmentDetails={details(flagged)}
+        decisionLoading={false}
+        onDownloadResume={vi.fn()}
+        onFinalDecision={vi.fn()}
+      />,
+    );
+
+    const warning = screen.getByText(/1 high-severity integrity event was recorded/);
+    expect(warning).toHaveTextContent('The proctor raised an integrity concern.');
+    expect(warning).toHaveTextContent('does not account for integrity');
+    expect(screen.getByRole('heading', { name: 'Integrity' })).toBeInTheDocument();
+    expect(screen.getByText('A second person helped.')).toBeInTheDocument();
+    expect(screen.getByText('Two faces on camera.')).toBeInTheDocument();
+
+    rerender(
+      <CandidateDetailsModal
+        open
+        onOpenChange={vi.fn()}
+        selectedCandidate={candidate}
+        assessmentDetails={details({
+          ...flagged,
+          events_total: 1,
+          by_severity: { critical: 0, high: 0, medium: 0, low: 1 },
+          verdict: { verdict: 'clear', notes: null, proctor_name: 'Ira Sen', recorded_at: null },
+        })}
+        decisionLoading={false}
+        onDownloadResume={vi.fn()}
+        onFinalDecision={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/high-severity integrity event/)).not.toBeInTheDocument();
+    expect(screen.getByText('Nothing in the session needs follow-up.')).toBeInTheDocument();
+  });
+
   it("names the role and lists the person's other applications", () => {
     render(
       <CandidateDetailsModal

@@ -43,6 +43,7 @@ from email_service import (
     send_assessment_invitation,
     send_final_decision_email
 )
+from session_integrity import load_integrity, violation_evidence, violation_screenshot_file
 from storage_config import get_upload_root, is_within_upload_root
 from user_db import DatabaseError
 
@@ -961,17 +962,50 @@ def get_assessment_results(candidate_id):
                 'status': 'error',
                 'message': 'No assessment found for this candidate'
             }), 404
-        
+
+        # What was flagged during the session and the proctor's verdict (#66).
+        assessment['integrity'] = load_integrity(assessment['id'], _interviewer_screenshot_url)
         return jsonify({
             'status': 'success',
             'data': assessment
         }), 200
         
     except Exception:
+        logger.exception("Could not load the assessment of candidate %s", candidate_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'
         }), 500
+
+
+def _interviewer_screenshot_url(violation_id):
+    return f'/api/interviewer/violations/{violation_id}/screenshot'
+
+
+@interviewer_bp.route('/violations/<int:violation_id>/screenshot', methods=['GET'])
+@jwt_required()
+@require_interviewer_role
+def get_violation_screenshot(violation_id):
+    """
+    The image kept with an integrity event, for the reviewer of its assessment.
+
+    Answers 404 when the event has no image or its assessment is not assigned
+    to the caller, so nobody learns which events exist.
+    """
+    try:
+        evidence = violation_evidence(violation_id)
+        if evidence is None or not _assessment_is_assigned(
+            evidence[0], int(get_jwt_identity()), _reviewer_sector_id(get_jwt())
+        ):
+            file_path = None
+        else:
+            file_path = violation_screenshot_file(evidence[1])
+    except Exception:
+        logger.exception("Could not load the screenshot of integrity event %s", violation_id)
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+    if file_path is None:
+        return jsonify({'status': 'error', 'message': 'Screenshot not found'}), 404
+    return send_file(file_path, conditional=True, max_age=0)
 
 
 @interviewer_bp.route('/assessments/<int:assessment_id>/review', methods=['GET'])

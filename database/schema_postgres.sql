@@ -412,6 +412,30 @@ CREATE TABLE IF NOT EXISTS proctoring_violations (
 
 CREATE INDEX IF NOT EXISTS idx_proctoring_violations_assessment ON proctoring_violations(assessment_id);
 
+-- Proctor Session Verdicts: the assigned proctor's conclusion, one per assessment (#66)
+CREATE TABLE IF NOT EXISTS proctoring_verdicts (
+    id SERIAL PRIMARY KEY,
+    assessment_id INTEGER NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+    verdict TEXT NOT NULL,                  -- 'clear', 'review_needed', 'integrity_concern'
+    notes TEXT,
+    proctor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT proctoring_verdicts_verdict_check CHECK (
+        verdict IN ('clear', 'review_needed', 'integrity_concern')
+    ),
+    CONSTRAINT proctoring_verdicts_notes_check CHECK (
+        notes IS NULL OR char_length(notes) BETWEEN 1 AND 2000
+    )
+);
+
+COMMENT ON TABLE proctoring_verdicts IS
+    'The assigned proctor''s conclusion about a session, shown to the hiring reviewer. Changes are in audit_log.';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_proctoring_verdicts_assessment_unique
+    ON proctoring_verdicts(assessment_id);
+CREATE INDEX IF NOT EXISTS idx_proctoring_verdicts_proctor ON proctoring_verdicts(proctor_id);
+
 
 -- ============================================================================
 -- 5. EMAIL & COMMUNICATION TABLES
@@ -651,7 +675,8 @@ BEGIN
         'scheduled_assessments', 'assessments', 'mcq_responses',
         'coding_submissions', 'psychometric_responses',
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
-        'audit_log', 'custom_question_bank', 'background_tasks'
+        'audit_log', 'custom_question_bank', 'background_tasks',
+        'proctoring_verdicts'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN
