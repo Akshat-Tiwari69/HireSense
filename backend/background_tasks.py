@@ -276,6 +276,11 @@ def wake() -> None:
         _runner.wake()
 
 
+def runner_started() -> bool:
+    """Whether this process runs queued tasks (the monitor expects progress then)."""
+    return _runner is not None
+
+
 _CLAIM_SQL = """
     UPDATE background_tasks AS task
     SET status = 'running',

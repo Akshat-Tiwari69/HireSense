@@ -14,3 +14,4 @@ httpx==0.26.0
 eventlet==0.41.0
 python-socketio==5.16.3
 python-engineio==4.13.3
+sentry-sdk==3.1.0

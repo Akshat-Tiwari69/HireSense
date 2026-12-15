@@ -1,0 +1,39 @@
+[Unit]
+Description=HireSense health checks and alerts
+Documentation=https://github.com/Akshat-Tiwari69/HireSense/blob/main/deploy/RUNBOOK.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# A throwaway account: it reads only /etc/hiresense/monitor.env (through
+# systemd, as root) and keeps its alert state in /var/lib/hiresense-monitor.
+DynamicUser=true
+StateDirectory=hiresense-monitor
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/hiresense/monitor.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py
+TimeoutStartSec=50s
+UMask=0077
+
+CapabilityBoundingSet=
+NoNewPrivileges=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+InaccessiblePaths=-/etc/hiresense/hiresense.env -/var/lib/hiresense -/opt/hiresense/repository.git

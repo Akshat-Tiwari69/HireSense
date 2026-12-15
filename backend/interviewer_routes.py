@@ -435,6 +435,7 @@ def get_candidate_details(candidate_id):
         }), 200
         
     except Exception:
+        logger.exception("Could not load candidate %s", candidate_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'
@@ -483,6 +484,7 @@ def download_resume(candidate_id):
         return send_file(path, as_attachment=True, download_name=path.name)
         
     except Exception:
+        logger.exception("Could not send the resume of candidate %s", candidate_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'
@@ -543,6 +545,7 @@ def reject_candidate(candidate_id):
             'message': str(error),
         }), 409
     except Exception:
+        logger.exception("Could not reject candidate %s", candidate_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'
@@ -1145,6 +1148,7 @@ def make_final_decision(assessment_id):
             'message': str(error)
         }), 409
     except Exception:
+        logger.exception("Could not record the decision for assessment %s", assessment_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'

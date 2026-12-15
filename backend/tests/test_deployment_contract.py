@@ -150,3 +150,44 @@ def test_ci_fails_on_known_vulnerable_dependencies():
     assert "pip-audit -r backend/requirements.txt" in workflow
     assert "npm audit --omit=dev --audit-level=high" in workflow
     assert "pip-audit==" in dev_requirements
+
+
+def test_monitor_runs_every_minute_with_no_privileges_or_app_secrets():
+    unit = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-monitor.service").read_text())
+    timer = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-monitor.timer").read_text())
+
+    assert unit["Type"] == ["oneshot"]
+    assert unit["DynamicUser"] == ["true"]
+    assert unit["CapabilityBoundingSet"] == [""]
+    assert unit["NoNewPrivileges"] == ["true"]
+    assert unit["ProtectSystem"] == ["strict"]
+    # Its own settings only; the application's secrets stay out of reach.
+    assert unit["EnvironmentFile"] == ["-/etc/hiresense/monitor.env"]
+    assert "-/etc/hiresense/hiresense.env" in unit["InaccessiblePaths"][0].split()
+    assert unit["ExecStart"] == [
+        "/usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py"
+    ]
+    # Finishes well inside the minute, so runs never queue up.
+    assert unit["TimeoutStartSec"] == ["50s"]
+    assert timer["OnUnitActiveSec"] == ["1min"]
+
+
+def test_journald_keeps_a_bounded_month_of_logs():
+    journald = _directives((REPOSITORY_ROOT / "deploy" / "journald-hiresense.conf").read_text())
+
+    assert journald["MaxRetentionSec"] == ["30day"]
+    assert journald["SystemMaxUse"] == ["1G"]
+
+
+def test_monitor_install_steps_match_the_unit():
+    readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text()
+    runbook = (REPOSITORY_ROOT / "deploy" / "RUNBOOK.md").read_text()
+
+    assert "/usr/local/lib/hiresense-monitor/hiresense_monitor.py" in readme
+    assert "deploy/monitor/monitor.env.example" in readme
+    assert "/etc/systemd/journald.conf.d/hiresense.conf" in readme
+    assert "--test-alert" in readme
+    # Alerts point at the runbook; it covers every check the monitor runs.
+    for heading in ("Backend", "Code runner", "Server errors", "Email delivery",
+                    "Background tasks", "Disk space", "Failed timer job", "Heartbeat"):
+        assert f"## {heading}" in runbook, heading

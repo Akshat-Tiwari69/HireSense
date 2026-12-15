@@ -271,14 +271,10 @@ curl -s http://127.0.0.1:5000/api/health/ready   # "code_runner": "enabled"
 **Monitoring.** `/api/health/ready` reports `code_runner` as `enabled` (it ran a
 test program in the last 30 s), `unavailable` (switched on but not running
 programs, so coding questions fail), `disabled`, or briefly `checking`. A
-broken runner never fails readiness or a deploy. The `Production health`
-workflow checks the live endpoint every 30 minutes and fails when the database
-is down or behind the release's migrations, or a switched-on runner is down;
-GitHub emails failed scheduled runs to the
-person who added or last changed the schedule. Set the repository variable
-`HIRESENSE_HEALTH_URL` if the domain changes. `journalctl -u
-hiresense-runner.service` logs one line per run (language, status, exit code,
-time), never the code.
+broken runner never fails readiness or a deploy, but the monitor (see
+[Monitoring and alerts](#monitoring-and-alerts)) alerts when a switched-on runner
+stops working or its units fail. `journalctl -u hiresense-runner.service` logs
+one line per run (language, status, exit code, time), never the code.
 
 **Kill switch.** To stop all code execution at once:
 
@@ -313,6 +309,117 @@ refused: a missing `node` (set `Environment=RUNNER_NODE=/path/to/node` with
 is missing or systemd is too old). If port 2000 is taken, change `ListenStream=`
 in the socket and `CODE_RUNNER_URL` together. The runner exits by itself and
 systemd restarts it if it ever cannot clean a slot.
+
+## Monitoring and alerts
+
+Three layers, each catching what the others cannot:
+
+- **The monitor** (`deploy/monitor/hiresense_monitor.py`) runs on the server
+  every minute. It alerts by Telegram and/or email when the backend stops
+  answering or is not ready, the code runner breaks, requests fail with HTTP 5xx
+  (5 or more in 5 minutes), an email fails to send, queued background work
+  stops moving (10 minutes), the disk passes 80%, or a timer job (the demo
+  reset, backups) or the runner's units fail. A stopped backend alerts within
+  three minutes. It alerts once when a check starts failing, every three hours
+  while it still fails, and once when it recovers. The nightly demo reset does
+  not count as an outage.
+- **A heartbeat**: every run pings a Healthchecks.io check, which alerts when the
+  pings stop, that is, when the server or the monitor is down.
+- **The `Production health` workflow** checks the public site from GitHub every
+  30 minutes (`deploy/check_public_site.py`): the API is ready and the web app,
+  its script and a client-side route load. It catches DNS, TLS and Caddy
+  failures, and GitHub emails a failed run to whoever last changed its
+  schedule. Set the repository variable `HIRESENSE_SITE_URL` if the domain
+  changes.
+
+What to do about each alert is in [RUNBOOK.md](RUNBOOK.md); every alert links
+to it.
+
+### Install the monitor
+
+An administrator change, like the other units, from the release being deployed:
+
+```bash
+cd /opt/hiresense/current
+sudo install -D -m 0644 -o root -g root deploy/monitor/hiresense_monitor.py \
+  /usr/local/lib/hiresense-monitor/hiresense_monitor.py
+sudo install -m 0600 -o root -g root deploy/monitor/monitor.env.example /etc/hiresense/monitor.env
+sudoedit /etc/hiresense/monitor.env    # alert channels and the heartbeat URL
+sudo install -m 0644 -o root -g root deploy/hiresense-monitor.service \
+  deploy/hiresense-monitor.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+`deploy/monitor/monitor.env.example` explains every setting. Telegram needs a
+bot token and your chat id; email needs Resend or SMTP details for the
+monitor's own use (it never reads `/etc/hiresense/hiresense.env`). Send a test
+alert, look at every check, then start the timer:
+
+```bash
+sudo systemd-run --pipe --wait --quiet -p DynamicUser=yes \
+  -p EnvironmentFile=/etc/hiresense/monitor.env \
+  /usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py --test-alert
+sudo systemd-run --pipe --wait --quiet -p DynamicUser=yes \
+  -p EnvironmentFile=/etc/hiresense/monitor.env \
+  /usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py --status
+sudo systemctl enable --now hiresense-monitor.timer
+```
+
+To prove it end to end, stop the backend for three minutes and wait for the
+alert, then start it again and wait for the recovery message:
+
+```bash
+sudo systemctl stop hiresense.service; sleep 180; sudo systemctl start hiresense.service
+```
+
+The monitor runs as a throwaway system user with no privileges, and keeps its
+state in `/var/lib/hiresense-monitor`. It reads `/api/health/ready` and
+`/api/health/metrics` on the loopback address; the second answers only callers
+on the server itself (through the public site it is a 404) and gives counts,
+never names or addresses. Releases do not update the monitor: when one changes
+`deploy/monitor/` or its units, repeat the `install` commands and
+`sudo systemctl daemon-reload`.
+
+### Heartbeat
+
+On [healthchecks.io](https://healthchecks.io) (the free plan is enough), add a
+check with a period of 1 minute and a grace time of 3 minutes, connect it to
+your email or Telegram, and put its ping URL in `MONITOR_HEARTBEAT_URL`. Each
+ping carries the names of the checks that are failing.
+
+### Error tracking
+
+Set `SENTRY_DSN` in `/etc/hiresense/hiresense.env` (a Sentry project, or a
+self-hosted GlitchTip, which speaks Sentry's API) and restart
+`hiresense.service`. Unhandled exceptions and errors the backend logs become
+events tagged with their `request_id`, the release's commit and the route.
+Browser errors reach the same project through the backend (`POST
+/api/client-errors`), so the site's Content-Security-Policy stays as it is; each
+distinct browser error is sent once an hour, at most 100 an hour in all.
+
+Nothing personal is sent: no request bodies, cookies, query strings, users, IP
+addresses or local variables, only the `User-Agent`, `Accept` and content
+headers, and email addresses, phone numbers, JWTs and tokens are removed from
+messages. Optional: `SENTRY_ENVIRONMENT` (default `APP_ENV`) and
+`SENTRY_RELEASE` (default the deployed commit). Set alert rules in Sentry itself,
+for example on every new issue.
+
+### Logs
+
+The backend logs JSON lines in production (`LOG_FORMAT=text` for plain text).
+Each line written during a request has the request's id, which is also the
+`X-Request-ID` header of every answer and the `request_id` of a 500 answer;
+[RUNBOOK.md](RUNBOOK.md) shows how to search them. Assessment links' tokens
+never reach the log.
+
+Logs hold IP addresses and staff ids. To keep about a month of them and never
+let them fill the disk (this applies to the whole host):
+
+```bash
+sudo install -D -m 0644 -o root -g root deploy/journald-hiresense.conf \
+  /etc/systemd/journald.conf.d/hiresense.conf
+sudo systemctl restart systemd-journald
+```
 
 ## Public demo deployment
 

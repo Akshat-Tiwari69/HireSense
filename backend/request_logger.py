@@ -1,19 +1,23 @@
 """
 Request Logging Middleware for Flask
-Logs all API requests with timing, status, and user info
+Logs all API requests with timing, status, user and request id
 """
 
 import logging
+import secrets
 import time
 import contextlib
 import re
 from flask import request, g
 from flask_jwt_extended import get_jwt_identity
 
+from ops_metrics import record_response
+
 logger = logging.getLogger('request_logger')
+REQUEST_ID_HEADER = "X-Request-ID"
 
 _ASSESSMENT_TOKEN_PATH = re.compile(
-    r"(?P<prefix>/api/interviewee/assessment/(?:verify|start-by-token)/)[^/?#]+",
+    r"(?P<prefix>/api/interviewee/assessment/(?:verify|start-by-token)/)[^/?#\s\"'<>]+",
     re.IGNORECASE,
 )
 
@@ -48,6 +52,11 @@ class SensitivePathFilter(logging.Filter):
 _SENSITIVE_PATH_FILTER = SensitivePathFilter()
 
 
+def new_request_id() -> str:
+    """A short random id (16 hex characters) for one request."""
+    return secrets.token_hex(8)
+
+
 def init_request_logging(app):
     """Initialize request logging for Flask app"""
 
@@ -64,9 +73,15 @@ def init_request_logging(app):
     @app.before_request
     def before_request():
         g.start_time = time.perf_counter()
+        # Returned as X-Request-ID and stamped on every log line and error
+        # report for this request, so one id finds all of them.
+        g.request_id = new_request_id()
 
     @app.after_request
     def after_request(response):
+        request_id = g.get('request_id')
+        if request_id:
+            response.headers[REQUEST_ID_HEADER] = request_id
         if hasattr(g, 'start_time'):
             duration = time.perf_counter() - g.start_time
             user_id = None
@@ -75,12 +90,25 @@ def init_request_logging(app):
             with contextlib.suppress(Exception):
                 user_id = get_jwt_identity()
             safe_path = redact_sensitive_path(request.path)
+            record_response(request.path, response.status_code)
             logger.info(
-                f"{request.method} {safe_path} | "
-                f"Status: {response.status_code} | "
-                f"Duration: {duration:.3f}s | "
-                f"User: {user_id or 'anonymous'} | "
-                f"IP: {request.remote_addr}"
+                "%s %s | Status: %s | Duration: %.3fs | User: %s | IP: %s",
+                request.method,
+                safe_path,
+                response.status_code,
+                duration,
+                user_id or 'anonymous',
+                request.remote_addr,
+                extra={
+                    "http": {
+                        "method": request.method,
+                        "path": safe_path,
+                        "status": response.status_code,
+                        "duration_ms": round(duration * 1000, 1),
+                        "user_id": user_id,
+                        "ip": request.remote_addr,
+                    }
+                },
             )
         return response
 

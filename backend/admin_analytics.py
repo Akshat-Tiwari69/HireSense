@@ -54,6 +54,7 @@ def get_db_stats():
         stats = _fetch_database_stats()
         return jsonify({'status': 'success', 'data': stats}), 200
     except Exception:
+        logger.exception("Could not read the database statistics")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
 
 

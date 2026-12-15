@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager
 from dotenv import load_dotenv
@@ -47,6 +47,13 @@ from db_config import get_connection, return_connection
 from json_provider import IsoJSONProvider
 from schema_version import schema_readiness
 from user_db import get_user_by_id, user_auth_version
+from log_setup import configure_logging
+from error_tracking import init_error_tracking
+
+# JSON lines in production (LOG_FORMAT=text for plain text), each with its
+# request's id; then Sentry, when SENTRY_DSN is set.
+configure_logging()
+init_error_tracking()
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -54,12 +61,6 @@ app = Flask(__name__)
 app.json = IsoJSONProvider(app)
 configure_proxy_headers(app)
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
 logger = logging.getLogger(__name__)
 logger.info("HireSense backend starting; configuration source=%s", loaded_env_file)
 
@@ -225,6 +226,10 @@ from task_routes import admin_tasks_bp, tasks_bp
 app.register_blueprint(tasks_bp, url_prefix='/api/tasks')
 app.register_blueprint(admin_tasks_bp, url_prefix='/api/admin')
 
+# The on-host monitor's facts and browser error reports
+from ops_routes import ops_bp
+app.register_blueprint(ops_bp, url_prefix='/api')
+
 # Initialize rate limiting after blueprint registration
 from rate_limiter import init_rate_limiting
 init_rate_limiting(app)
@@ -271,11 +276,16 @@ def handle_http_error(error):
 
 @app.errorhandler(Exception)
 def handle_unexpected_error(error):
-    """Return a safe response while retaining the full exception in server logs."""
+    """Return a safe response while retaining the full exception in server logs.
+
+    The request id lets someone who reports the failure point at its log lines
+    and its error-tracking event.
+    """
     logger.exception("Unhandled request error", exc_info=error)
     return jsonify({
         'status': 'error',
         'message': 'Internal server error',
+        'request_id': g.get('request_id'),
     }), 500
 
 

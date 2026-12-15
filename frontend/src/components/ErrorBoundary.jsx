@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import { AlertTriangle, Home, RefreshCw } from 'lucide-react';
+import { reportError } from '../lib/errorReporting';
 import Logo from './Logo';
 import { Button } from './ui/button';
 
@@ -15,6 +16,7 @@ class ErrorBoundary extends Component {
 
     componentDidCatch(error, errorInfo) {
         console.error('Error caught by boundary:', error, errorInfo);
+        reportError(error, { kind: 'render', componentStack: errorInfo?.componentStack });
         this.setState({ hasError: true, error, errorInfo });
     }
 

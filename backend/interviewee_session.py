@@ -103,6 +103,7 @@ def get_remaining_time(assessment_id):
             }
         }), 200
     except Exception:
+        logger.exception("Could not read the remaining time of assessment %s", assessment_id)
         return jsonify({'status': 'error', 'message': 'Failed to fetch remaining time'}), 500
 
 

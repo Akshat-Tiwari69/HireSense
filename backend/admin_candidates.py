@@ -149,6 +149,7 @@ def get_all_candidates():
 
         return jsonify({'status': 'success', 'data': candidates}), 200
     except Exception:
+        logger.exception("Could not list candidates for the admin dashboard")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
     finally:
         if conn:
