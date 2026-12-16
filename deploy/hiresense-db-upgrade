@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Apply the database migrations that a HireSense release needs, as a logged step.
+
+    sudo hiresense-db-upgrade <40-character-git-sha>
+    sudo hiresense-db-upgrade --check <40-character-git-sha>
+
+Run it in your own SSH session before merging a pull request that adds a
+migration, or when a deploy rolled back because "The database lacks a migration
+this release needs" (deploy/README.md, "Schema migrations"). It:
+
+1. prepares that commit's release with `deploy-hiresense <sha> --prepare-only
+   --allow-non-main`, built and checked like any release but not activated;
+2. asks for the Supabase `postgres` password at a hidden prompt and derives the
+   administrator URL from the runtime DATABASE_URL in /etc/hiresense/hiresense.env;
+3. runs the release's own `run_migration.py --status`, then `--upgrade` when the
+   database needs it, then `--status` again. Each runs as a throwaway system
+   user (systemd-run DynamicUser) that may read the release and gets the
+   database URLs on its standard input, never in its command line or unit;
+4. records each step and its output, never a password, in
+   /var/log/hiresense-db-upgrade.log and in the journal (tag hiresense-db-upgrade).
+
+--check prepares the release and runs its migration command's --help the same
+way, without the password or the database: a test of the install.
+
+The live release is never changed. Needs only Python's standard library.
+"""
+
+from __future__ import annotations
+
+import datetime
+import getpass
+import os
+import re
+import subprocess
+import sys
+from urllib.parse import quote, urlsplit, urlunsplit
+
+DEPLOY = "/usr/local/sbin/deploy-hiresense"
+RELEASES = "/opt/hiresense/releases"
+ENV_FILE = "/etc/hiresense/hiresense.env"
+LOG = "/var/log/hiresense-db-upgrade.log"
+TAG = "hiresense-db-upgrade"
+RELEASE_GROUP = "hiresense"
+USAGE = "usage: sudo hiresense-db-upgrade [--check] <40-character-git-sha>"
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+# Runs inside the throwaway user's Python: reads the two URLs from standard
+# input into its own environment, then runs the migration command.
+BOOTSTRAP = (
+    "import os, runpy, sys\n"
+    "os.environ['DATABASE_URL'] = sys.stdin.readline().rstrip('\\n')\n"
+    "os.environ['DATABASE_ADMIN_URL'] = sys.stdin.readline().rstrip('\\n')\n"
+    "script = sys.argv[1]\n"
+    "sys.argv = sys.argv[1:]\n"
+    "sys.path.insert(0, os.path.dirname(script))\n"
+    "runpy.run_path(script, run_name='__main__')\n"
+)
+
+
+class Stop(RuntimeError):
+    """Stop without changing anything more; the message says why."""
+
+
+def read_env_file(path):
+    """KEY=VALUE lines, as systemd's EnvironmentFile reads them (quotes removed)."""
+    values = {}
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line or line.startswith(("#", ";")) or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            values[key] = value
+    return values
+
+
+def admin_url(runtime_url, password):
+    """The administrator URL: the runtime URL's address with the postgres login.
+
+    Supabase pooler logins carry the project after a dot (hiresense_app.REF,
+    postgres.REF). Migrations need a session, so the transaction pooler's port
+    6543 becomes the session pooler's 5432.
+    """
+    parts = urlsplit(runtime_url)
+    if parts.scheme not in ("postgres", "postgresql") or not parts.hostname or not parts.username:
+        raise Stop("DATABASE_URL in the environment file is not a postgresql:// URL with a user.")
+    _app, dot, project = parts.username.partition(".")
+    user = "postgres" + (dot + project if dot else "")
+    port = parts.port or 5432
+    if parts.hostname.endswith(".pooler.supabase.com") and port == 6543:
+        port = 5432
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    netloc = f"{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, "")), f"{user} at {parts.hostname}:{port}"
+
+
+def migration_command(release, mode):
+    """systemd-run for the release's run_migration.py, as a throwaway user."""
+    return [
+        "systemd-run", "--quiet", "--pipe", "--wait", "--collect",
+        "-p", "DynamicUser=yes",
+        "-p", f"SupplementaryGroups={RELEASE_GROUP}",
+        "-p", f"WorkingDirectory={release}",
+        "-p", "Environment=APP_ENV=production",
+        "-p", "ProtectHome=yes",
+        "-p", "PrivateDevices=yes",
+        "--",
+        f"{release}/.venv/bin/python", "-I", "-B", "-c", BOOTSTRAP,
+        f"{release}/backend/scripts/run_migration.py", f"--{mode}",
+    ]
+
+
+def needs_upgrade(status_output):
+    return ("installed before migrations were tracked" in status_output
+            or "pending. Apply them with --upgrade" in status_output)
+
+
+class Journal:
+    """Prints a line and appends it to the log file; notes go to the journal too."""
+
+    def __init__(self, path=LOG, *, out=sys.stdout, run=subprocess.run):
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        self.file = os.fdopen(descriptor, "a", encoding="utf-8")
+        self.out = out
+        self.run = run
+
+    def line(self, text=""):
+        print(text, file=self.out, flush=True)
+        self.file.write(text + "\n")
+        self.file.flush()
+
+    def note(self, text):
+        self.line(text)
+        self.run(["logger", "-t", TAG, text], check=False)
+
+
+def prepare(sha, journal, *, popen=subprocess.Popen):
+    journal.line(f"-- preparing release {sha}")
+    process = popen([DEPLOY, sha, "--prepare-only", "--allow-non-main"],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    for line in process.stdout:
+        journal.line(line.rstrip("\n"))
+    if process.wait() != 0:
+        raise Stop(f"deploy-hiresense could not prepare {sha} (exit status {process.returncode}).")
+    release = os.path.join(RELEASES, sha)
+    if not os.path.isfile(os.path.join(release, "backend", "scripts", "run_migration.py")):
+        raise Stop(f"{release} has no backend/scripts/run_migration.py.")
+    return release
+
+
+def migrate(release, mode, urls, journal, *, run=subprocess.run):
+    journal.line(f"-- run_migration.py --{mode}")
+    completed = run(migration_command(release, mode), input=urls, capture_output=True,
+                    text=True, errors="replace", timeout=1800, check=False)
+    output = (completed.stdout + completed.stderr).rstrip("\n")
+    for line in output.splitlines():
+        journal.line(line)
+    return completed.returncode, output
+
+
+def ask_password(*, stdin=sys.stdin, ask=getpass.getpass):
+    if stdin.isatty():
+        password = ask("Supabase database password (the postgres one): ")
+    else:
+        password = stdin.readline().rstrip("\n")
+    if not password:
+        raise Stop("No password given. Nothing was changed.")
+    return password
+
+
+def upgrade(sha, journal, *, env_file=ENV_FILE, password_source=ask_password,
+            run=subprocess.run, prepare_release=prepare):
+    release = prepare_release(sha, journal)
+    runtime = read_env_file(env_file).get("DATABASE_URL", "")
+    password = password_source()
+    admin, who = admin_url(runtime, password)
+    urls = f"{runtime}\n{admin}\n"
+    journal.note(f"Migrating for release {sha} as {who}.")
+
+    code, before = migrate(release, "status", urls, journal, run=run)
+    if code == 0:
+        journal.note("The database already has every migration this release needs. Nothing to do.")
+        return 0
+    if not needs_upgrade(before):
+        if "Status check failed" in before:
+            journal.line("Could not sign in: check the password (Supabase dashboard, Database settings).")
+        raise Stop("The status above needs a person to look at it. Nothing was changed.")
+    code, _ = migrate(release, "upgrade", urls, journal, run=run)
+    if code != 0:
+        raise Stop("The upgrade failed, and its transaction was rolled back (see above).")
+    code, _ = migrate(release, "status", urls, journal, run=run)
+    if code != 0:
+        raise Stop("The upgrade was committed, but the status afterwards is not clean (see above).")
+    journal.note(f"Done: the database has every migration release {sha} needs.")
+    return 0
+
+
+def check(sha, journal, *, run=subprocess.run, prepare_release=prepare):
+    release = prepare_release(sha, journal)
+    code, output = migrate(release, "help", "\n\n", journal, run=run)
+    if code != 0 or "--upgrade" not in output:
+        raise Stop("The release's migration command did not run as the throwaway user.")
+    journal.note(f"Check passed: release {sha}'s migration command runs as a throwaway user.")
+    return 0
+
+
+def main(argv=None, *, journal=None):
+    args = sys.argv[1:] if argv is None else argv
+    checking = args[:1] == ["--check"]
+    if checking:
+        args = args[1:]
+    if len(args) != 1 or not _SHA.fullmatch(args[0]):
+        print(USAGE, file=sys.stderr)
+        return 64
+    if os.geteuid() != 0:
+        print("Run it with sudo.", file=sys.stderr)
+        return 77
+    sha = args[0]
+    journal = journal or Journal()
+    journal.line(f"== {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%SZ} "
+                 f"hiresense-db-upgrade {'--check ' if checking else ''}{sha}")
+    try:
+        return check(sha, journal) if checking else upgrade(sha, journal)
+    except Stop as stop:
+        journal.note(f"Stopped: {stop}")
+        return 1
+    except (OSError, subprocess.SubprocessError) as error:
+        journal.note(f"Stopped: {error}")
+        return 1
+    except KeyboardInterrupt:
+        journal.note("Stopped by the user.")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

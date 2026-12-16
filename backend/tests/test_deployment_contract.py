@@ -1,6 +1,7 @@
 """Static checks for production deployment invariants."""
 
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -248,3 +249,60 @@ def test_backup_install_and_restore_steps_match_the_units():
     assert "restore-database" in restore and "run_migration.py --upgrade" in restore
     assert "password manager" in restore
     assert "## Backups" in runbook
+
+
+def test_deploys_check_the_caddy_site_file_before_activation_and_smoke_test_after():
+    deploy = (REPOSITORY_ROOT / "deploy" / "deploy-hiresense").read_text()
+    order = [
+        'find "$dist" ! -type f ! -type d -print -quit',          # plain files only, also for --prepare-only
+        'if [[ "$prepare_only" == "1" ]]',
+        'python3 -I "$CADDY_POLICY" check --installed "$CADDY_SITE" --candidate "$candidate_site"',
+        'ln -sfn "$release_dir" "$APP_ROOT/current.next"',          # activation
+        'curl --fail-with-body',                                    # readiness
+        'install -m 0644 -o root -g root -- "$candidate_site" "$CADDY_SITE.next"',
+        'systemctl reload caddy',
+        '--after-deploy',                                           # the public smoke test
+        'find "$RELEASES" -mindepth 1',                             # pruning, once it all passed
+    ]
+    position = deploy.index("readonly DEPLOY_STATE")
+    for marker in order:  # each step comes after the one before it
+        position = deploy.index(marker, position)
+
+    # The policy is the root's own copy, never the release's.
+    assert "readonly CADDY_POLICY=/usr/local/lib/hiresense-deploy/caddy_site_policy.py" in deploy
+    assert "readonly CADDY_SITE=/etc/caddy/sites.d/hiresense.caddy" in deploy
+    # Every failure after activation restores the Caddy file and the release.
+    assert "trap 'echo \"The deploy failed during activation.\" >&2; rollback' ERR" in deploy
+    # A failed start, readiness check, Caddy reload or smoke test.
+    assert len(re.findall(r"\n\s+rollback\n\s+exit 1\n", deploy)) == 4
+    assert 'runuser -u "$SERVICE_USER" -- python3 -I "$checker" --after-deploy' in deploy
+    assert "sudo hiresense-db-upgrade $release_sha" in deploy
+
+
+def test_deploy_tools_install_steps_match_their_paths():
+    readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text()
+    deploy = (REPOSITORY_ROOT / "deploy" / "deploy-hiresense").read_text()
+    upgrade = (REPOSITORY_ROOT / "deploy" / "hiresense-db-upgrade").read_text()
+
+    assert '"$release/deploy/caddy_site_policy.py" \\\n  /usr/local/lib/hiresense-deploy/caddy_site_policy.py' in readme
+    assert '"$release/deploy/deploy-hiresense" /usr/local/sbin/deploy-hiresense' in readme
+    assert '"$release/deploy/hiresense-db-upgrade" /usr/local/sbin/hiresense-db-upgrade' in readme
+    assert 'DEPLOY = "/usr/local/sbin/deploy-hiresense"' in upgrade
+    assert '"--prepare-only", "--allow-non-main"' in upgrade
+    # Only an administrator may prepare a commit that is not on main.
+    assert '"${SUDO_USER:-root}" == "hiresense-deploy"' in deploy
+
+
+def test_the_outside_check_compares_headers_with_the_caddy_site_file():
+    workflow = (REPOSITORY_ROOT / ".github" / "workflows" / "production-health.yml").read_text()
+
+    assert "deploy/Caddyfile.hiresense" in workflow.split("sparse-checkout:")[1].split("sparse-checkout-cone-mode")[0]
+    assert '--expect-headers-from deploy/Caddyfile.hiresense "$SITE_URL"' in workflow
+
+
+def test_ci_tests_the_site_policy_with_a_pinned_caddy():
+    workflow = (REPOSITORY_ROOT / ".github" / "workflows" / "quality-and-deploy.yml").read_text()
+
+    assert re.search(
+        r'echo "[0-9a-f]{64}  /tmp/caddy_2\.11\.9_linux_amd64\.tar\.gz" \| sha256sum -c -', workflow
+    )
