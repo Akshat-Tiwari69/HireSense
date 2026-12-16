@@ -19,7 +19,7 @@
     "test:coverage": "vitest run --coverage",
     "lint": "eslint . --ext js,jsx --report-unused-disable-directives",
     "dead-code": "knip --no-progress",
-    "check": "npm run test && npm run lint && npm run dead-code && npm run build",
+    "check": "npm run test:coverage && npm run lint && npm run dead-code && npm run build",
     "preview": "vite preview"
   },
   "dependencies": {

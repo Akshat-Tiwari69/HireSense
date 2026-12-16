@@ -49,15 +49,41 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary'],
+      // The session and API layers, and everything a candidate uses while
+      // taking an assessment. `npm run check` fails if a group drops below
+      // its floor.
       include: [
         'src/services/session.js',
         'src/services/api.js',
+        'src/pages/AssessmentPage.jsx',
+        'src/components/assessment/**',
+        'src/lib/assessment.js',
+        'src/lib/codeDrafts.js',
+        'src/lib/integrity.js',
       ],
       thresholds: {
         lines: 80,
         functions: 80,
         branches: 80,
         statements: 80,
+        'src/pages/AssessmentPage.jsx': {
+          lines: 87,
+          functions: 80,
+          branches: 80,
+          statements: 85,
+        },
+        'src/components/assessment/**': {
+          lines: 88,
+          functions: 80,
+          branches: 85,
+          statements: 85,
+        },
+        'src/lib/{assessment,codeDrafts,integrity}.js': {
+          lines: 95,
+          functions: 95,
+          branches: 90,
+          statements: 95,
+        },
       },
     },
   },
