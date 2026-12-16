@@ -223,9 +223,8 @@ Technical assessments stay off (`CODE_RUNNER_ENABLED=false`) until the code
 runner below is installed; non-technical hiring works without it.
 
 The single Eventlet worker is intentional on the one-vCPU host and preserves
-in-process Socket.IO room state. Public WebRTC currently uses STUN only; a TURN
-service is still required for reliable proctor video across restrictive or
-symmetric NAT networks.
+in-process Socket.IO room state. Live proctoring video needs a TURN relay on
+strict networks; see [Live proctoring video](#live-proctoring-video).
 
 ## Uploaded documents
 
@@ -392,6 +391,90 @@ refused: a missing `node` (set `Environment=RUNNER_NODE=/path/to/node` with
 is missing or systemd is too old). If port 2000 is taken, change `ListenStream=`
 in the socket and `CODE_RUNNER_URL` together. The runner exits by itself and
 systemd restarts it if it ever cannot clean a slot.
+
+## Live proctoring video
+
+Staff watch the candidate's camera over WebRTC, one connection per viewer. The
+browsers first try a direct path, using STUN to learn their public addresses.
+Symmetric NAT, blocked UDP and firewalls that allow little more than port 443
+stop that, and then the video needs a TURN relay. Without one the monitor says
+"Video connection failed". Through a relay the video stays encrypted end to end
+(DTLS-SRTP): the relay sees addresses and timing, not the picture.
+
+The backend hands out the ICE servers over the proctoring socket
+(`get_ice_servers`), only to a candidate whose assessment is running or to staff
+assigned to it. TURN credentials are made per request and expire, so nothing
+secret is in the frontend bundle. Readiness reports `video_relay`: `off`, `on`,
+or `misconfigured` (a wrong setting turns the relay off; the reason is logged at
+startup). Each side logs connection changes as `proctoring_video` events
+(`journalctl -u hiresense | grep "Proctoring video"`): connecting, connected
+(direct or relay), failed or closed. A failed connection is never recorded as a
+proctoring violation, because it is the network, not the candidate. The
+candidate's browser retries after 2, 8 and 30 seconds, and a connection still
+not up after 30 seconds counts as failed.
+
+| Setting | Meaning |
+|---------|---------|
+| `PROCTORING_TURN_PROVIDER` | `none` (default), `cloudflare` or `shared-secret` |
+| `PROCTORING_TURN_KEY_ID`, `PROCTORING_TURN_KEY_SECRET` | Cloudflare: the TURN key's ID and secret |
+| `PROCTORING_TURN_URLS`, `PROCTORING_TURN_SECRET` | shared-secret: comma-separated `turn:`/`turns:` URLs, and the server's `static-auth-secret` |
+| `PROCTORING_TURN_TTL_SECONDS` | Credential lifetime, 600 to 172800 (default 7200). Keep it longer than an assessment: a relay will not renew expired credentials. |
+| `PROCTORING_STUN_URLS` | Comma-separated `stun:` URLs, or `none`. Unset means Google's public STUN servers, as before. |
+| `PROCTORING_ICE_TRANSPORT_POLICY` | `all` (default) or `relay`: every connection goes through the relay, so neither side learns the other's IP address. Video then cannot connect at all without a working relay. |
+
+`deploy/hiresense-set-turn` sets these without a secret passing through chat or
+shell history. Install it once, then run it in your own SSH session:
+
+```bash
+sudo install -m 0700 -o root -g root /opt/hiresense/current/deploy/hiresense-set-turn /usr/local/sbin/hiresense-set-turn
+```
+
+It saves the settings (keeping a copy of the env file as
+`hiresense.env.before-turn`), restarts the backend and waits until readiness
+reports the relay on. `sudo hiresense-set-turn off` goes back to STUN only.
+
+### Cloudflare TURN
+
+Recommended: it answers on ports 3478, 5349, 80 and 443 (UDP, TCP and TLS), so
+it gets through firewalls that only allow web traffic, and it needs no open
+ports on this server. Realtime gives 1,000 GB of egress a month free, then
+$0.05 per GB (December 2026).
+
+1. In the Cloudflare dashboard go to **Realtime > TURN Server** and create a
+   TURN key. Copy its key ID and secret; the secret is shown only once.
+2. Run `sudo hiresense-set-turn cloudflare <key ID>` and paste the secret when
+   asked. It asks Cloudflare for test credentials first and saves nothing if
+   that fails.
+
+The backend asks Cloudflare for credentials at most about once an hour per
+assessment and side, and keeps using STUN if Cloudflare cannot be reached. The
+helper also sets `PROCTORING_STUN_URLS=none`, since Cloudflare's answer includes
+its own STUN servers.
+
+### Your own TURN server
+
+Any TURN server with the TURN REST API shared secret works, such as coturn
+(`apt install coturn`). Start from
+[coturn/turnserver.conf.example](coturn/turnserver.conf.example): it relays
+only to public addresses, so a relay can never reach services on this host or
+its private network. Give the relay a DNS name, open UDP and TCP 3478, TCP 5349
+(TURN over TLS, which needs a certificate for that name) and the UDP relay range
+in both the cloud firewall and the host firewall, then run:
+
+```bash
+sudo hiresense-set-turn shared-secret "turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp,turns:turn.example.com:5349?transport=tcp"
+```
+
+Port 443 belongs to Caddy, so networks that allow only port 443 still cannot
+reach a relay on this host.
+
+### Check the relay
+
+Open a live monitor during an assessment: the badge says "Video connected
+directly" or "Video connected through relay". To prove the relay itself works,
+add `--relay-only` to the helper (or set `PROCTORING_ICE_TRANSPORT_POLICY=relay`
+and restart): every connection must then say "through relay". Leave relay-only
+on if you want no IP address to reach the other side.
 
 ## Monitoring and alerts
 

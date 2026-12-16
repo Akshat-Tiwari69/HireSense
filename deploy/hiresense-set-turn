@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Choose the TURN relay for live proctoring video, without secrets in chat or shell history.
+
+Usage (as root, in your own SSH session):
+  hiresense-set-turn cloudflare KEY_ID [--relay-only]
+      Asks for the TURN key's secret, checks it with Cloudflare, saves it.
+      (Cloudflare dashboard: Realtime > TURN Server > Create; the secret is shown once.)
+  hiresense-set-turn shared-secret TURN_URLS [--relay-only]
+      For a TURN server you run, such as coturn with use-auth-secret.
+      TURN_URLS is comma-separated, for example
+      turn:turn.example.com:3478?transport=udp,turns:turn.example.com:5349?transport=tcp
+      Asks for the shared secret (coturn's static-auth-secret).
+  hiresense-set-turn off
+      Back to STUN only, as before.
+
+Options: --env-file PATH (default /etc/hiresense/hiresense.env), --no-restart.
+It restarts hiresense.service and waits until readiness reports the relay on.
+A copy of the previous env file is kept in /etc/hiresense/hiresense.env.before-turn.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+ENV_FILE = "/etc/hiresense/hiresense.env"
+READY_URL = "http://127.0.0.1:5000/api/health/ready"
+CLOUDFLARE_URL = (
+    "https://rtc.live.cloudflare.com/v1/turn/keys/{key_id}/credentials/generate-ice-servers"
+)
+MANAGED_KEYS = (
+    "PROCTORING_TURN_PROVIDER",
+    "PROCTORING_TURN_URLS",
+    "PROCTORING_TURN_SECRET",
+    "PROCTORING_TURN_KEY_ID",
+    "PROCTORING_TURN_KEY_SECRET",
+    "PROCTORING_STUN_URLS",
+    "PROCTORING_ICE_TRANSPORT_POLICY",
+)
+COMMENT = "# Live proctoring video relay (hiresense-set-turn)"
+# Values go into a systemd EnvironmentFile: no spaces, quotes, # or backslashes.
+SECRET = re.compile(r"[A-Za-z0-9._~+/=-]{16,256}")
+KEY_ID = re.compile(r"[A-Za-z0-9_-]{8,128}")
+TURN_URL = re.compile(
+    r"turns?:(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?(?:\?transport=(?:udp|tcp))?"
+)
+
+
+class Stop(Exception):
+    """Stop with a message; nothing after the failed step happened."""
+
+
+def check_cloudflare(key_id: str, secret: str, post=None) -> None:
+    """Ask Cloudflare for short-lived credentials, to prove the key ID and secret work."""
+
+    request = urllib.request.Request(
+        CLOUDFLARE_URL.format(key_id=key_id),
+        data=json.dumps({"ttl": 600, "customIdentifier": "hiresense-setup"}).encode(),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {secret}",
+            "Content-Type": "application/json",
+            "User-Agent": "HireSense",
+        },
+    )
+    try:
+        with (post or urllib.request.urlopen)(request, timeout=10) as response:
+            answer = json.loads(response.read(65_536))
+    except urllib.error.HTTPError as exc:
+        raise Stop(
+            f"Not saved: Cloudflare refused the key ID or secret (HTTP {exc.code}). Nothing was changed."
+        ) from None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise Stop(
+            f"Not saved: Cloudflare could not be reached ({type(exc).__name__}). Nothing was changed."
+        ) from None
+    servers = answer.get("iceServers") if isinstance(answer, dict) else None
+    if isinstance(servers, dict):
+        servers = [servers]
+    if not isinstance(servers, list) or not any(
+        isinstance(server, dict) and server.get("credential") for server in servers
+    ):
+        raise Stop("Not saved: Cloudflare's answer had no TURN credentials. Nothing was changed.")
+
+
+def updated_env(text: str, settings: dict[str, str]) -> str:
+    """The env file with every managed key removed, then ``settings`` appended."""
+
+    kept = []
+    for line in text.splitlines():
+        name = line.split("=", 1)[0].strip()
+        if name.startswith("export "):
+            name = name[len("export "):].strip()
+        if name not in MANAGED_KEYS and line.strip() != COMMENT:
+            kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    if settings:
+        kept.append("")
+        kept.append(COMMENT)
+        kept.extend(f"{name}={value}" for name, value in settings.items())
+    return "\n".join(kept) + "\n"
+
+
+def write_env(path: str, text: str) -> None:
+    """Replace the file atomically, keeping its owner and mode, and a copy of the old one."""
+
+    status = os.stat(path)
+    with open(path, encoding="utf-8") as current:
+        previous = current.read()
+    backup = f"{path}.before-turn"
+    descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as copy:
+        copy.write(previous)
+    os.chmod(backup, 0o600)
+
+    directory = os.path.dirname(path) or "."
+    descriptor, temporary = tempfile.mkstemp(prefix=".hiresense-env-", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chown(temporary, status.st_uid, status.st_gid)
+        os.chmod(temporary, status.st_mode & 0o7777)
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+        raise
+
+
+def wait_until_ready(expected_relay: str, fetch=None, attempts: int = 45, sleep=time.sleep) -> dict:
+    last = None
+    for _ in range(attempts):
+        try:
+            with (fetch or urllib.request.urlopen)(READY_URL, timeout=3) as response:
+                last = json.loads(response.read(65_536))
+        except urllib.error.HTTPError as exc:
+            try:
+                last = json.loads(exc.read(65_536))
+            except ValueError:
+                last = None
+        except (urllib.error.URLError, OSError, ValueError):
+            last = None
+        if isinstance(last, dict) and last.get("video_relay") == expected_relay:
+            return last
+        sleep(1)
+    raise Stop(
+        f"The site restarted, but readiness reports video_relay={last.get('video_relay') if isinstance(last, dict) else 'unknown'}"
+        f" instead of {expected_relay}. Check: journalctl -u hiresense -n 50"
+    )
+
+
+def settings_for(args, ask=None, post=None) -> dict[str, str]:
+    if args.mode == "off":
+        return {}
+    ask = ask or getpass.getpass
+    settings: dict[str, str]
+    if args.mode == "cloudflare":
+        if not KEY_ID.fullmatch(args.value or ""):
+            raise Stop("The key ID should look like the TURN key's ID in the Cloudflare dashboard.")
+        secret = ask("Cloudflare TURN key secret (not shown): ").strip()
+        if not SECRET.fullmatch(secret):
+            raise Stop("That does not look like a TURN key secret. Nothing was changed.")
+        check_cloudflare(args.value, secret, post=post)
+        settings = {
+            "PROCTORING_TURN_PROVIDER": "cloudflare",
+            "PROCTORING_TURN_KEY_ID": args.value,
+            "PROCTORING_TURN_KEY_SECRET": secret,
+            # Cloudflare's answer includes its own STUN servers.
+            "PROCTORING_STUN_URLS": "none",
+        }
+    else:
+        urls = [url.strip() for url in (args.value or "").split(",") if url.strip()]
+        if not urls or not all(TURN_URL.fullmatch(url) for url in urls):
+            raise Stop("TURN_URLS must be comma-separated turn: or turns: URLs.")
+        secret = ask("TURN shared secret, as in coturn's static-auth-secret (not shown): ").strip()
+        if not SECRET.fullmatch(secret):
+            raise Stop(
+                "The secret needs 16 to 256 letters, digits or ._~+/=- characters. Nothing was changed."
+            )
+        settings = {
+            "PROCTORING_TURN_PROVIDER": "shared-secret",
+            "PROCTORING_TURN_URLS": ",".join(urls),
+            "PROCTORING_TURN_SECRET": secret,
+        }
+    if args.relay_only:
+        settings["PROCTORING_ICE_TRANSPORT_POLICY"] = "relay"
+    return settings
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="hiresense-set-turn", description=__doc__.split("\n\n")[0]
+    )
+    parser.add_argument("mode", choices=("cloudflare", "shared-secret", "off"))
+    parser.add_argument("value", nargs="?", help="the key ID (cloudflare) or TURN URLs (shared-secret)")
+    parser.add_argument("--relay-only", action="store_true",
+                        help="send all video through the relay, so no IP address reaches the other side")
+    parser.add_argument("--env-file", default=ENV_FILE)
+    parser.add_argument("--no-restart", action="store_true")
+    args = parser.parse_args(argv)
+    if args.mode == "off" and (args.value or args.relay_only):
+        parser.error("off takes no other arguments")
+    if args.mode != "off" and not args.value:
+        parser.error(f"{args.mode} needs {'the key ID' if args.mode == 'cloudflare' else 'TURN_URLS'}")
+    if os.geteuid() != 0:
+        print("Run it with sudo.", file=sys.stderr)
+        return 77
+
+    try:
+        settings = settings_for(args)
+        with open(args.env_file, encoding="utf-8") as handle:
+            current = handle.read()
+        write_env(args.env_file, updated_env(current, settings))
+        print(f"Saved the relay settings in {args.env_file} (previous copy: {args.env_file}.before-turn).")
+        if args.no_restart:
+            print("Not restarted: run sudo systemctl restart hiresense when ready.")
+            return 0
+        subprocess.run(["systemctl", "restart", "hiresense.service"], check=True)
+        ready = wait_until_ready("on" if settings else "off")
+        print(f"Restarted. Readiness: status={ready.get('status')}, video_relay={ready.get('video_relay')}.")
+        return 0
+    except Stop as stop:
+        print(stop, file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError:
+        print("Saved, but the restart failed. Check: journalctl -u hiresense -n 50", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped. Nothing was changed unless it said Saved.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

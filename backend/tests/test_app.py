@@ -109,6 +109,7 @@ def test_readiness_reports_database_success_and_disabled_code_runner(monkeypatch
         "database": "ok",
         "schema": "current",
         "code_runner": "disabled",
+        "video_relay": "off",
     }
     assert connection.closed is True
 
@@ -127,6 +128,7 @@ def test_readiness_reports_the_runner_probe_without_failing_on_it(monkeypatch, r
         "database": "ok",
         "schema": "current",
         "code_runner": runner_status,
+        "video_relay": "off",
     }
 
 
@@ -144,6 +146,7 @@ def test_readiness_reports_database_failure(monkeypatch):
         "database": "unavailable",
         "schema": "unknown",
         "code_runner": "disabled",
+        "video_relay": "off",
     }
 
 
@@ -176,6 +179,7 @@ def test_release_needing_an_unapplied_migration_is_not_ready(monkeypatch, caplog
         "database": "ok",
         "schema": "behind",
         "code_runner": "disabled",
+        "video_relay": "off",
     }
     assert "run backend/scripts/run_migration.py --upgrade" in caplog.text
 

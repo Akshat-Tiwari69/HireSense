@@ -41,6 +41,7 @@ import {
 } from '../lib/assessment';
 import { api } from '../services/api';
 import { clearCodeDraft, loadCodeDraft, saveCodeDraft } from '../lib/codeDrafts';
+import { candidateVideoText } from '../lib/proctoringVideo';
 
 const SECTION_META = {
   knowledge: { label: 'Knowledge', icon: BookOpen },
@@ -106,7 +107,9 @@ const AssessmentPage = () => {
     ...(scenarios.length ? ['workstyle'] : []),
   ], [isTechnical, questions.length, scenarios.length]);
 
-  const { mediaStream, isStreaming, streamError } = useProctorStream(
+  const {
+    mediaStream, isStreaming, cameraError, connectionError, liveVideo,
+  } = useProctorStream(
     assessmentId,
     accessToken,
     Boolean(proctoringActive && !submitted),
@@ -279,11 +282,13 @@ const AssessmentPage = () => {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [assessmentId, reportViolation, submitted]);
 
+  // Only the camera itself is a proctoring event. A failed video connection is
+  // a network problem, so it is shown but never recorded against the candidate.
   useEffect(() => {
-    if (!streamError || !assessmentId || cameraErrorReportedRef.current === streamError) return;
-    cameraErrorReportedRef.current = streamError;
-    reportViolation('camera_interrupted', streamError, 'high');
-  }, [assessmentId, reportViolation, streamError]);
+    if (!cameraError || !assessmentId || cameraErrorReportedRef.current === cameraError) return;
+    cameraErrorReportedRef.current = cameraError;
+    reportViolation('camera_interrupted', cameraError, 'high');
+  }, [assessmentId, reportViolation, cameraError]);
 
   useEffect(() => {
     if (!assessmentId || submitted) return undefined;
@@ -681,7 +686,9 @@ const AssessmentPage = () => {
                   {isStreaming ? 'Proctoring connected' : 'Connecting camera'}
                 </div>
                 <p className="mt-1 text-xs leading-5 text-slate-500">Camera video and tab visibility are monitored during this session.</p>
-                {streamError && <p className="mt-2 text-xs leading-5 text-red-700">{streamError}</p>}
+                {candidateVideoText(liveVideo) && <p className="mt-2 text-xs leading-5 text-slate-600">{candidateVideoText(liveVideo)}</p>}
+                {cameraError && <p className="mt-2 text-xs leading-5 text-red-700">{cameraError}</p>}
+                {!cameraError && connectionError && <p className="mt-2 text-xs leading-5 text-amber-700">{connectionError}</p>}
                 {violationCount > 0 && <p className="mt-2 text-xs text-slate-500">Session events recorded: {violationCount}</p>}
               </div>
             </div>

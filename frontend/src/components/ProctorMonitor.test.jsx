@@ -1,0 +1,204 @@
+import { act, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import ProctorMonitor from './ProctorMonitor';
+
+const harness = vi.hoisted(() => ({ sockets: [], peers: [], stats: [] }));
+
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: () => ({ token: 'staff-jwt', user: { id: 7 } }),
+}));
+
+vi.mock('socket.io-client', () => ({
+  io: (url, options) => {
+    const handlers = {};
+    const socket = {
+      options,
+      emitted: [],
+      pendingAcks: [],
+      connected: true,
+      on: (event, handler) => {
+        handlers[event] = handler;
+        return socket;
+      },
+      emit: (event, payload) => socket.emitted.push([event, payload]),
+      timeout: () => ({
+        emit: (event, payload, callback) => {
+          socket.emitted.push([event, payload]);
+          socket.pendingAcks.push(callback);
+        },
+      }),
+      disconnect: () => {},
+      fire: (event, payload) => handlers[event]?.(payload),
+      sent: (event) => socket.emitted.filter(([name]) => name === event).map(([, payload]) => payload),
+      answerIce: async (reply) => {
+        const callback = socket.pendingAcks.shift();
+        await act(async () => callback(null, reply));
+      },
+    };
+    harness.sockets.push(socket);
+    return socket;
+  },
+}));
+
+vi.mock('simple-peer', () => ({
+  default: class FakePeer {
+    constructor(options) {
+      this.options = options;
+      this.handlers = {};
+      this.signals = [];
+      this.destroyed = false;
+      harness.peers.push(this);
+    }
+
+    on(event, handler) {
+      this.handlers[event] = handler;
+      return this;
+    }
+
+    signal(data) {
+      this.signals.push(data);
+    }
+
+    destroy() {
+      this.destroyed = true;
+    }
+
+    getStats(callback) {
+      callback(null, harness.stats);
+    }
+
+    fire(event, ...args) {
+      return this.handlers[event]?.(...args);
+    }
+  },
+}));
+
+const settings = (expiresAt) => ({
+  iceServers: [{ urls: ['turns:turn.example.com:443?transport=tcp'], username: 'u', credential: 'c' }],
+  iceTransportPolicy: 'relay',
+  expiresAt,
+  relay: true,
+});
+const LATER = Math.floor(Date.now() / 1000) + 2 * 60 * 60;
+
+const open = async () => {
+  render(<ProctorMonitor assessmentId={21} onClose={() => {}} />);
+  const socket = harness.sockets.at(-1);
+  // The connect handler waits for the ICE answer, so it is not awaited here.
+  await act(async () => {
+    socket.fire('connect');
+  });
+  return socket;
+};
+
+beforeEach(() => {
+  harness.sockets.length = 0;
+  harness.peers.length = 0;
+  harness.stats = [
+    { id: 'T', type: 'transport', selectedCandidatePairId: 'P' },
+    { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', state: 'succeeded' },
+    { id: 'L', type: 'local-candidate', candidateType: 'relay' },
+    { id: 'R', type: 'remote-candidate', candidateType: 'relay' },
+  ];
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('ProctorMonitor', () => {
+  it('joins only once it has the ICE servers, and connects through them', async () => {
+    const socket = await open();
+
+    expect(socket.sent('get_ice_servers')).toEqual([{ assessment_id: 21 }]);
+    expect(socket.sent('join_as_interviewer')).toEqual([]);
+    await socket.answerIce(settings(LATER));
+    expect(socket.sent('join_as_interviewer')).toEqual([{ assessment_id: 21, user_id: 7, token: 'staff-jwt' }]);
+
+    await act(async () => socket.fire('joined', { candidate_present: true }));
+    await act(async () => socket.fire('webrtc_offer', { offer: { type: 'offer', sdp: 'x' } }));
+    const [peer] = harness.peers;
+    expect(peer.options).toMatchObject({
+      initiator: false,
+      config: { iceServers: settings(LATER).iceServers, iceTransportPolicy: 'relay' },
+    });
+    expect(screen.getByText('Connecting video')).toBeInTheDocument();
+
+    socket.fire('ice_candidate', { candidate: { candidate: 'c1' } });
+    await act(async () => peer.fire('connect'));
+
+    expect(peer.signals).toEqual([{ type: 'offer', sdp: 'x' }, { candidate: 'c1' }]);
+    expect(await screen.findByText('Video connected through relay')).toBeInTheDocument();
+    expect(socket.sent('video_state')).toEqual([
+      { assessment_id: 21, state: 'connecting', route: null },
+      { assessment_id: 21, state: 'connected', route: 'relay' },
+    ]);
+    expect(socket.sent('get_ice_servers')).toHaveLength(1);
+  });
+
+  it('keeps ICE candidates that arrive while expiring credentials are renewed', async () => {
+    const socket = await open();
+    await socket.answerIce(settings(Math.floor(Date.now() / 1000) + 60));
+
+    await act(async () => socket.fire('webrtc_offer', { offer: { type: 'offer', sdp: 'x' } }));
+    socket.fire('ice_candidate', { candidate: { candidate: 'early' } });
+    expect(harness.peers).toHaveLength(0);
+    expect(socket.sent('get_ice_servers')).toHaveLength(2);
+
+    await socket.answerIce(settings(LATER));
+
+    expect(harness.peers).toHaveLength(1);
+    expect(harness.peers[0].signals).toEqual([{ type: 'offer', sdp: 'x' }, { candidate: 'early' }]);
+  });
+
+  it('explains a failed connection and recovers when the candidate retries', async () => {
+    const socket = await open();
+    await socket.answerIce(settings(LATER));
+    await act(async () => socket.fire('webrtc_offer', { offer: { type: 'offer', sdp: 'x' } }));
+    const [first] = harness.peers;
+
+    await act(async () => {
+      first.fire('error', new Error('Ice connection failed.'));
+      first.fire('close');
+    });
+
+    expect(screen.getByText('Video connection failed')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('retries on its own');
+    expect(socket.sent('video_state').at(-1)).toEqual({ assessment_id: 21, state: 'failed', route: null });
+
+    await act(async () => socket.fire('webrtc_offer', { offer: { type: 'offer', sdp: 'y' } }));
+
+    expect(harness.peers).toHaveLength(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Connecting video')).toBeInTheDocument();
+  });
+
+  it('calls a connection that never comes up a failure', async () => {
+    const socket = await open();
+    await socket.answerIce(settings(LATER));
+    vi.useFakeTimers();
+    await act(async () => socket.fire('webrtc_offer', { offer: { type: 'offer', sdp: 'x' } }));
+
+    await act(async () => {
+      vi.advanceTimersByTime(30_000);
+    });
+
+    expect(harness.peers[0].destroyed).toBe(true);
+    expect(screen.getByText('Video connection failed')).toBeInTheDocument();
+    expect(socket.sent('video_state').at(-1)).toEqual({ assessment_id: 21, state: 'failed', route: null });
+  });
+
+  it('drops the video when the candidate leaves', async () => {
+    const socket = await open();
+    await socket.answerIce(settings(LATER));
+    await act(async () => socket.fire('webrtc_offer', { offer: { type: 'offer', sdp: 'x' } }));
+
+    await act(async () => socket.fire('candidate_disconnected'));
+    await act(async () => harness.peers[0].fire('close'));
+
+    expect(harness.peers[0].destroyed).toBe(true);
+    expect(screen.getByText('Waiting for candidate')).toBeInTheDocument();
+    expect(socket.sent('video_state').map(({ state }) => state)).toEqual(['connecting']);
+  });
+});
