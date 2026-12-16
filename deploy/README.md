@@ -360,11 +360,22 @@ alert, look at every check, then start the timer:
 sudo systemd-run --pipe --wait --quiet -p DynamicUser=yes \
   -p EnvironmentFile=/etc/hiresense/monitor.env \
   /usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py --test-alert
-sudo systemd-run --pipe --wait --quiet -p DynamicUser=yes \
+sudo systemd-run --pipe --wait --quiet \
   -p EnvironmentFile=/etc/hiresense/monitor.env \
   /usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py --status
 sudo systemctl enable --now hiresense-monitor.timer
 ```
+
+`--status` runs as root here because the monitor's throwaway user cannot ask
+systemd about units (`systemctl` answers "Transport endpoint is not
+connected"). Under the timer, a root step in the unit
+(`hiresense_monitor.py --save-unit-states`) records the units' states for it
+before every run.
+
+If the mail server refuses the login, the test alert says
+`SMTPAuthenticationError` with the server's reason. For a Gmail account that
+means an [app password](https://myaccount.google.com/apppasswords), not the
+account's own password.
 
 To prove it end to end, stop the backend for three minutes and wait for the
 alert, then start it again and wait for the recovery message:

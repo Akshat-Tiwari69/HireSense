@@ -89,6 +89,21 @@ def _describe_sections(sections) -> list[str]:
     return lines
 
 
+def smtp_login(server: smtplib.SMTP, user: str, password: str) -> None:
+    """Sign in with one method, so a refused password is reported as one.
+
+    After refusing a login, Gmail closes the connection. smtplib's login() then
+    retries with the next method on the closed socket and raises
+    SMTPServerDisconnected, which would be logged as a connection failure.
+    """
+    server.ehlo_or_helo_if_needed()
+    if "PLAIN" in server.esmtp_features.get("auth", "").upper().split():
+        server.user, server.password = user, password
+        server.auth("PLAIN", server.auth_plain)
+    else:
+        server.login(user, password)
+
+
 class EmailService:
     """Send candidate notifications through a configured provider."""
 
@@ -369,7 +384,7 @@ class EmailService:
             if self.use_tls and not use_ssl:
                 server.starttls(context=ssl.create_default_context())
                 server.ehlo()
-            server.login(self.smtp_user, self.smtp_pass)
+            smtp_login(server, self.smtp_user, self.smtp_pass)
             server.send_message(message)
 
     def _send_via_smtp(

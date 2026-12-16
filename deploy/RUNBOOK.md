@@ -181,6 +181,11 @@ Fix the cause, then run it again with `sudo systemctl start UNIT`. A successful
 run clears the alert; `sudo systemctl reset-failed UNIT` also clears it without
 a run. The demo reset starts the API again even when seeding fails.
 
+If `--status` or an alert shows a unit as UNKNOWN ("systemd could not be
+asked"), the installed `hiresense-monitor.service` predates its root step that
+records unit states: install the current unit and monitor script again
+([Install the monitor](README.md#install-the-monitor)).
+
 ## Heartbeat
 
 Healthchecks.io stopped hearing from the server. Either the server is down or
