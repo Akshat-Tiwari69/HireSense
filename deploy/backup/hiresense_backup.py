@@ -97,7 +97,12 @@ SELECT c.relname
    )
  ORDER BY 1
 """
-PUBLIC_TABLE_COUNT_SQL = "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'public'"
+RESTORE_TARGET_SQL = (
+    "SELECT count(*), current_setting('server_version_num')::int / 10000 "
+    "FROM pg_catalog.pg_tables WHERE schemaname = 'public'"
+)
+_DUMPED_FROM = re.compile(r";\s+Dumped from database version: (\d+)")
+_CLIENT_VERSION = re.compile(r"\(PostgreSQL\)\s+(\d+)")
 
 
 class ConfigError(ValueError):
@@ -355,12 +360,31 @@ def toc_description(line):
     return fields[2] if len(fields) == 3 else ""
 
 
-def read_toc(dump_path, env, runner=subprocess.run):
+def _toc_lines(dump_path, env, runner):
     completed = run_command(
         ["pg_restore", "--list", str(dump_path)], env=env, timeout=600,
         what="read the database dump's table of contents", runner=runner,
     )
-    return [line for line in completed.stdout.splitlines() if line.strip() and not line.startswith(";")]
+    return completed.stdout.splitlines()
+
+
+def read_toc(dump_path, env, runner=subprocess.run):
+    return [line for line in _toc_lines(dump_path, env, runner) if line.strip() and not line.startswith(";")]
+
+
+def dump_source_major(dump_path, env, runner=subprocess.run):
+    """The PostgreSQL major version the dump was taken from, from its header."""
+    for line in _toc_lines(dump_path, env, runner):
+        match = _DUMPED_FROM.match(line)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def client_major(program, env, runner=subprocess.run):
+    completed = run_command([program, "--version"], env=env, timeout=60, what=f"run {program}", runner=runner)
+    match = _CLIENT_VERSION.search(completed.stdout)
+    return int(match.group(1)) if match else None
 
 
 def verify_dump(dump_path, env, runner=subprocess.run):
@@ -744,26 +768,45 @@ def restore_database(dump_path, environ=os.environ, *, runner=subprocess.run):
     try:
         completed = run_command(
             ["psql", "--no-psqlrc", "--no-password", "--quiet", "--tuples-only", "--no-align",
-             "--set=ON_ERROR_STOP=1", f"--dbname={clean}", f"--command={PUBLIC_TABLE_COUNT_SQL}"],
+             "--set=ON_ERROR_STOP=1", f"--dbname={clean}", f"--command={RESTORE_TARGET_SQL}"],
             env=env, timeout=120, what="connect to the database", runner=runner,
         )
-        existing = int((completed.stdout.strip() or "0").splitlines()[-1])
+        existing, _, server = (completed.stdout.strip().splitlines() or ["0|"])[-1].partition("|")
+        existing, server = int(existing or 0), int(server) if server.strip().isdigit() else None
         if existing:
             raise BackupError(
                 f"That database already has {existing} tables. A restore goes only into a new, empty "
                 "database; this never overwrites one."
             )
+        source = dump_source_major(dump_path, env, runner)
+        if source and server and server < source:
+            raise BackupError(
+                f"The backup was taken from PostgreSQL {source} and this database runs PostgreSQL "
+                f"{server}. Restore it into a database running PostgreSQL {source} or newer."
+            )
+        restorer = client_major("pg_restore", env, runner)
         tables = verify_dump(dump_path, env, runner)
         entries = [line for line in read_toc(dump_path, env, runner) if restorable(line)]
         with tempfile.TemporaryDirectory(prefix="hiresense-restore-") as scratch:
             listing = Path(scratch, "entries.list")
             listing.write_text("\n".join(entries) + "\n", encoding="utf-8")
             say(f"Loading {len(tables)} tables in one transaction ...")
-            run_command(
-                ["pg_restore", "--single-transaction", "--exit-on-error", "--no-owner",
-                 "--no-privileges", f"--use-list={listing}", f"--dbname={clean}", str(dump_path)],
-                env=env, timeout=4 * 3600, what="load the dump", runner=runner,
-            )
+            try:
+                run_command(
+                    ["pg_restore", "--single-transaction", "--exit-on-error", "--no-owner",
+                     "--no-privileges", f"--use-list={listing}", f"--dbname={clean}", str(dump_path)],
+                    env=env, timeout=4 * 3600, what="load the dump", runner=runner,
+                )
+            except BackupError as error:
+                if restorer and server and restorer > server:
+                    # A newer pg_restore sends settings an older server does not know.
+                    raise BackupError(
+                        f"{str(error).rstrip('.; ')}. Nothing was loaded: this pg_restore is from "
+                        f"PostgreSQL {restorer} and the database runs PostgreSQL {server}. Run the "
+                        f"restore with PostgreSQL {server}'s client tools (on Ubuntu, put "
+                        f"/usr/lib/postgresql/{server}/bin first on PATH)."
+                    ) from error
+                raise
     except BackupError as error:
         say(f"Restore FAILED: {error}")
         return 1

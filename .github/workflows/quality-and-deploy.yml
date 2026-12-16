@@ -70,8 +70,9 @@ jobs:
         run: >-
           python database/validate_schema.py
           --database-url postgresql://postgres:postgres@localhost:5432/postgres
-      - name: Install restic for the backup round-trip test
-        # The version Ubuntu 24.04 packages, pinned to the release's published checksum.
+      - name: Install restic and PostgreSQL 16's client tools for the backup round-trip test
+        # restic: the version Ubuntu 24.04 packages, pinned to the release's published checksum.
+        # The client tools match the test database's major version, as a restore requires.
         run: |
           curl -fsSL -o /tmp/restic.bz2 \
             https://github.com/restic/restic/releases/download/v0.16.4/restic_0.16.4_linux_amd64.bz2
@@ -79,7 +80,10 @@ jobs:
           bunzip2 /tmp/restic.bz2
           sudo install -m 0755 /tmp/restic /usr/local/bin/restic
           restic version
-          pg_dump --version
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version
       - run: ruff check backend
       - run: pytest
         working-directory: backend

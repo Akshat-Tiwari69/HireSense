@@ -25,6 +25,10 @@ DATABASE_URL = (
 )
 TOC = """;
 ; Archive created at 2026-12-15 02:15:03 UTC
+;     dbname: postgres
+;     Format: CUSTOM
+;     Dumped from database version: 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
+;     Dumped by pg_dump version: 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
 ;
 6; 2615 2200 SCHEMA - public pg_database_owner
 3455; 0 0 COMMENT - SCHEMA public pg_database_owner
@@ -63,11 +67,12 @@ class FakeTools:
     """Stands in for restic, pg_dump, pg_restore and psql, and records every call."""
 
     def __init__(self, *, version="0.16.4", gaps="", toc=TOC, backup_code=0, backup_stderr="",
-                 failures=None, public_tables="0", restore_tree=None):
+                 failures=None, public_tables="0", restore_tree=None, server=16, client=16):
         self.version, self.gaps, self.toc = version, gaps, toc
         self.backup_code, self.backup_stderr = backup_code, backup_stderr
         # "program" or "program command" -> what it prints to stderr as it fails
         self.failures, self.public_tables, self.restore_tree = failures or {}, public_tables, restore_tree
+        self.server, self.client = server, client
         self.calls, self.use_lists = [], []
 
     def commands(self):
@@ -101,11 +106,13 @@ class FakeTools:
             return done()
         if program == "psql":
             if any(arg.startswith("--command=SELECT count(*)") for arg in args):
-                return done(out=self.public_tables + "\n")
+                return done(out=f"{self.public_tables}|{self.server}\n")
             return done(out=self.gaps)
         if program == "pg_dump":
             Path(next(arg for arg in args if arg.startswith("--file=")).split("=", 1)[1]).write_bytes(b"PGDMP" * 50)
             return done()
+        if program == "pg_restore" and command == "--version":
+            return done(out=f"pg_restore (PostgreSQL) {self.client}.2 (Ubuntu {self.client}.2-1)\n")
         if program == "pg_restore" and "--list" in args:
             return done(out=self.toc)
         if program == "pg_restore" and any(arg.startswith("--use-list=") for arg in args):
@@ -330,6 +337,37 @@ def test_restore_database_never_writes_into_a_database_that_has_tables(tmp_path,
     assert backup.restore_database(dump, environ, runner=tools) == 1
     assert tools.use_lists == []
     assert "already has 17 tables" in capsys.readouterr().out
+
+
+def test_restore_database_refuses_a_database_older_than_the_backup(tmp_path, capsys):
+    dump = tmp_path / backup.DUMP_NAME
+    dump.write_bytes(b"PGDMP")
+    tools = FakeTools(server=15)
+    environ = {"DATABASE_ADMIN_URL": "postgresql://postgres@/hiresense?host=/run/postgresql"}
+
+    assert backup.restore_database(dump, environ, runner=tools) == 1
+    assert tools.use_lists == []
+    assert "taken from PostgreSQL 16 and this database runs PostgreSQL 15" in capsys.readouterr().out
+
+
+def test_a_newer_pg_restore_that_fails_says_which_client_tools_to_use(tmp_path, capsys):
+    dump = tmp_path / backup.DUMP_NAME
+    dump.write_bytes(b"PGDMP")
+    refused = ('pg_restore: error: could not execute query: ERROR:  unrecognized configuration parameter '
+               '"transaction_timeout"\nCommand was: SET transaction_timeout = 0;')
+    tools = FakeTools(client=18, failures={"pg_restore --single-transaction": refused})
+    environ = {"DATABASE_ADMIN_URL": "postgresql://postgres@/hiresense?host=/run/postgresql"}
+
+    assert backup.restore_database(dump, environ, runner=tools) == 1
+    out = capsys.readouterr().out
+    assert "transaction_timeout" in out
+    assert "Nothing was loaded: this pg_restore is from PostgreSQL 18 and the database runs PostgreSQL 16" in out
+    assert "/usr/lib/postgresql/16/bin" in out
+
+    # The same failure with matching tools is reported as it is.
+    tools = FakeTools(failures={"pg_restore --single-transaction": "pg_restore: error: out of disk"})
+    assert backup.restore_database(dump, environ, runner=tools) == 1
+    assert "client tools" not in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------ the drill

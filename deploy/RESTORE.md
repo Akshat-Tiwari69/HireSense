@@ -14,8 +14,8 @@ once before you need it.
   read the backups.
 - A server set up as in [README.md](README.md), with the HireSense release you
   want to run deployed at `/opt/hiresense/current`, restic 0.16 or newer, and
-  the PostgreSQL client tools (`psql`, `pg_restore`) of at least the database's
-  major version.
+  the PostgreSQL client tools (`psql`, `pg_restore`) of the new database's
+  major version. The restore checks the versions and says what to change.
 - A new, empty database, for example a new Supabase project: its administrator
   URL (`DATABASE_ADMIN_URL`, the `postgres` login through the session pooler,
   with `sslmode=verify-full`) and a new password for the `hiresense_app` login.
