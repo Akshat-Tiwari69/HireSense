@@ -23,6 +23,10 @@ pings stop: the host is down, or this timer is.
   hiresense_monitor.py               run the checks once (what the timer does)
   hiresense_monitor.py --status      print every check; send nothing, change nothing
   hiresense_monitor.py --test-alert  send a test message through every channel
+
+The unit's dynamic user cannot reach systemd's bus, so before each run a root
+step (hiresense_monitor.py --save-unit-states) records the watched units'
+states in MONITOR_UNIT_STATES_FILE. Run --status as root to ask systemd directly.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -56,6 +61,8 @@ DEFAULT_UNITS = (
     "hiresense-runner.service hiresense-runner.socket"
 )
 DEFAULT_BACKUP_STATUS = "/var/lib/hiresense-backup/status.json"
+# Unit states recorded by the unit's root step are trusted for this long.
+UNIT_STATES_MAX_AGE = 120
 RUNBOOK = "deploy/RUNBOOK.md"
 # A deploy or restart takes the backend down for a few seconds, so these alert
 # only after MONITOR_READY_FAILURES runs in a row.
@@ -129,6 +136,7 @@ class Settings:
     smtp_password: str
     smtp_ssl: bool
     heartbeat_url: str
+    unit_states_file: str
 
     @classmethod
     def from_environ(cls, environ=os.environ):
@@ -172,6 +180,7 @@ class Settings:
             smtp_password=str(environ.get("MONITOR_SMTP_PASSWORD", "")),
             smtp_ssl=smtp_ssl,
             heartbeat_url=heartbeat_url,
+            unit_states_file=str(environ.get("MONITOR_UNIT_STATES_FILE", "")).strip(),
         )
 
     def channels(self):
@@ -208,6 +217,11 @@ def get_json(url, timeout=10.0):
         return status, None, None
 
 
+def watched_units(units):
+    """Every unit a run looks at: the backend and the demo reset, plus MONITOR_UNITS."""
+    return tuple(dict.fromkeys(("hiresense.service", "hiresense-demo-reset.service") + tuple(units)))
+
+
 def unit_state(unit, run=subprocess.run):
     """systemd's view of one unit: {'LoadState': ..., 'ActiveState': ..., 'Result': ...}."""
     systemctl = shutil.which("systemctl")
@@ -226,6 +240,57 @@ def unit_state(unit, run=subprocess.run):
     return dict(
         line.split("=", 1) for line in completed.stdout.splitlines() if "=" in line
     )
+
+
+def save_unit_states(path, units, *, state=None, clock=time.time):
+    """Record systemd's view of the units for the unprivileged checks.
+
+    hiresense-monitor.service runs this as root (ExecStartPre=-+) before every
+    check, because its dynamic user cannot reach systemd's bus: there,
+    `systemctl show` fails with "Transport endpoint is not connected".
+    """
+    state = state or unit_state
+    target = Path(path)
+    payload = {"saved_at": clock(), "units": {unit: state(unit) for unit in units}}
+    descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=".unit-states.")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def saved_unit_states(path, *, clock=time.time, max_age=UNIT_STATES_MAX_AGE):
+    """A unit lookup backed by save_unit_states' file, or None when it is missing or stale."""
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    saved_at, units = payload.get("saved_at"), payload.get("units")
+    if isinstance(saved_at, bool) or not isinstance(saved_at, (int, float)) or not isinstance(units, dict):
+        return None
+    if not 0 <= clock() - saved_at <= max_age:
+        return None
+
+    def lookup(unit):
+        state = units.get(unit)
+        return state if isinstance(state, dict) else None
+
+    return lookup
+
+
+def unit_lookup(settings):
+    """Where this run learns unit states: the root step's file when fresh, else systemctl."""
+    if settings.unit_states_file:
+        saved = saved_unit_states(settings.unit_states_file)
+        if saved is not None:
+            return saved
+    return unit_state
 
 
 def disk_usage(path):
@@ -431,8 +496,7 @@ def _guarded(check, title, function, *args):
 
 def run_checks(settings, *, fetch=get_json, units=unit_state, usage=disk_usage, clock=time.time,
                backup_status=read_backup_status):
-    unit_names = tuple(dict.fromkeys(("hiresense.service", "hiresense-demo-reset.service") + settings.units))
-    states = {unit: units(unit) for unit in unit_names}
+    states = {unit: units(unit) for unit in watched_units(settings.units)}
     demo_reset = states.get("hiresense-demo-reset.service") or {}
     demo_reset_running = demo_reset.get("ActiveState") in ("activating", "deactivating")
 
@@ -595,8 +659,23 @@ def send_email(settings, subject, text):
         if not settings.smtp_ssl:
             server.starttls(context=context)
         if settings.smtp_user:
-            server.login(settings.smtp_user, settings.smtp_password)
+            smtp_login(server, settings.smtp_user, settings.smtp_password)
         server.send_message(message)
+
+
+def smtp_login(server, user, password):
+    """Sign in with one method, so a refused password reads as one.
+
+    After refusing a login, Gmail closes the connection. smtplib's login() then
+    retries with the next method on the closed socket and raises
+    SMTPServerDisconnected, which hides the real SMTPAuthenticationError.
+    """
+    server.ehlo_or_helo_if_needed()
+    if "PLAIN" in server.esmtp_features.get("auth", "").upper().split():
+        server.user, server.password = user, password
+        server.auth("PLAIN", server.auth_plain)
+    else:
+        server.login(user, password)
 
 
 SENDERS = {"telegram": send_telegram, "email": send_email}
@@ -667,7 +746,18 @@ def main(argv=None, environ=os.environ):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--status", action="store_true", help="print every check without alerting")
     group.add_argument("--test-alert", action="store_true", help="send a test message through every channel")
+    group.add_argument("--save-unit-states", action="store_true",
+                       help="as root: record the watched units' states in MONITOR_UNIT_STATES_FILE")
     args = parser.parse_args(argv)
+    if args.save_unit_states:
+        # Needs only these two settings, so a mistake elsewhere in monitor.env
+        # cannot stop it; the checks themselves report that.
+        path = str(environ.get("MONITOR_UNIT_STATES_FILE", "")).strip()
+        if not path:
+            print("Set MONITOR_UNIT_STATES_FILE first.", file=sys.stderr)
+            return 2
+        save_unit_states(path, watched_units(str(environ.get("MONITOR_UNITS", DEFAULT_UNITS)).split()))
+        return 0
     try:
         settings = Settings.from_environ(environ)
     except ConfigError as error:
@@ -692,12 +782,13 @@ def main(argv=None, environ=os.environ):
                 print(f"{channel}: FAILED ({type(error).__name__}: {getattr(error, 'reason', None) or error})")
         return 1 if failed else 0
 
+    results = run_checks(settings, units=unit_lookup(settings))
     if args.status:
-        for result in run_checks(settings):
+        for result in results:
             print(f"{result.status.upper():8} {result.title}: {result.detail}")
         return 0
 
-    return run_once(settings)
+    return run_once(settings, checks=results)
 
 
 if __name__ == "__main__":

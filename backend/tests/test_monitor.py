@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import json
+import smtplib
 import sys
 import threading
 from datetime import datetime, timezone
@@ -317,6 +318,64 @@ def test_systemctl_output_is_read_as_properties():
     assert calls[0][1:3] == ["show", "hiresense-backup.service"]
 
 
+def test_the_root_step_records_unit_states_for_the_unprivileged_run(tmp_path):
+    path = tmp_path / "unit-states.json"
+    states = {
+        "hiresense.service": {"LoadState": "loaded", "ActiveState": "active", "SubState": "running"},
+        "hiresense-backup.service": {"LoadState": "loaded", "ActiveState": "failed", "Result": "exit-code"},
+    }
+    monitor.save_unit_states(path, monitor.watched_units(["hiresense-backup.service"]),
+                             state=states.get, clock=lambda: 1_000.0)
+
+    assert path.stat().st_mode & 0o777 == 0o644  # the dynamic user only reads it
+    assert list(tmp_path.iterdir()) == [path]
+    lookup = monitor.saved_unit_states(path, clock=lambda: 1_030.0)
+    assert lookup("hiresense-backup.service")["ActiveState"] == "failed"
+    assert lookup("hiresense-demo-reset.service") is None  # systemd could not be asked
+    assert lookup("never-recorded.service") is None
+    # A stale, missing or damaged file is ignored.
+    assert monitor.saved_unit_states(path, clock=lambda: 1_000.0 + monitor.UNIT_STATES_MAX_AGE + 1) is None
+    assert monitor.saved_unit_states(tmp_path / "missing.json") is None
+    (tmp_path / "damaged.json").write_text("{not json")
+    assert monitor.saved_unit_states(tmp_path / "damaged.json") is None
+
+
+def test_a_failed_unit_alerts_although_the_run_itself_cannot_ask_systemd(tmp_path, monkeypatch):
+    path = tmp_path / "unit-states.json"
+    environ = {"MONITOR_STATE_DIR": str(tmp_path / "state"), "MONITOR_UNIT_STATES_FILE": str(path),
+               "MONITOR_UNITS": "hiresense-backup.service"}
+
+    def as_root(unit, run=None):
+        if unit == "hiresense-backup.service":
+            return {"LoadState": "loaded", "ActiveState": "failed", "SubState": "failed", "Result": "exit-code"}
+        return {"LoadState": "loaded", "ActiveState": "active", "SubState": "running"}
+
+    monkeypatch.setattr(monitor, "unit_state", as_root)
+    assert monitor.main(["--save-unit-states"], environ=environ) == 0
+
+    # The unprivileged run: systemctl fails there ("Transport endpoint is not connected").
+    monkeypatch.setattr(monitor, "unit_state", lambda unit, run=None: None)
+    settings = _settings(tmp_path, **environ)
+    host = _host()
+    host["units"] = monitor.unit_lookup(settings)
+    results = _by_check(monitor.run_checks(settings, **host))
+    assert results["unit:hiresense-backup.service"].status == PROBLEM
+
+    # Without the file (say, --status run by hand), it asks systemd directly.
+    path.unlink()
+    assert monitor.unit_lookup(settings) is monitor.unit_state
+
+
+def test_saving_unit_states_needs_only_its_own_setting(tmp_path):
+    # A mistake elsewhere in monitor.env must not stop the root step.
+    broken = {"MONITOR_BACKEND_URL": "http://example.com", "MONITOR_UNITS": "hiresense-runner.socket"}
+    assert monitor.main(["--save-unit-states"], environ=broken) == 2
+    broken["MONITOR_UNIT_STATES_FILE"] = str(tmp_path / "unit-states.json")
+    assert monitor.main(["--save-unit-states"], environ=broken) == 0
+    saved = json.loads((tmp_path / "unit-states.json").read_text())
+    assert set(saved["units"]) == {"hiresense.service", "hiresense-demo-reset.service", "hiresense-runner.socket"}
+
+
 # ---------------------------------------------------------------- state and settings
 
 
@@ -442,8 +501,13 @@ def test_email_through_smtp_uses_starttls_and_logs_in(tmp_path, monkeypatch):
     sent = {}
 
     class FakeSMTP:
+        esmtp_features = {"auth": "LOGIN"}
+
         def __init__(self, host, port, timeout):
             sent["server"] = (host, port, timeout)
+
+        def ehlo_or_helo_if_needed(self):
+            pass
 
         def __enter__(self):
             return self
@@ -469,6 +533,26 @@ def test_email_through_smtp_uses_starttls_and_logs_in(tmp_path, monkeypatch):
     assert sent["server"] == ("smtp.example.com", 587, 20)
     assert sent["tls"] and sent["login"] == ("alerts", "pw")
     assert sent["message"]["To"] == "ops@example.com"
+
+
+def test_a_refused_mail_login_reads_as_one_not_as_a_dropped_connection(gmail_like_smtp):
+    # Gmail hangs up after refusing a login; smtplib's own login() would then
+    # retry on the closed socket and report SMTPServerDisconnected instead.
+    server = smtplib.SMTP(gmail_like_smtp.host, gmail_like_smtp.port, timeout=5)
+    with pytest.raises(smtplib.SMTPAuthenticationError) as refused:
+        monitor.smtp_login(server, "alerts@example.com", "wrong-password")
+    assert refused.value.smtp_code == 535
+    assert b"BadCredentials" in refused.value.smtp_error
+    server.close()
+
+    with smtplib.SMTP(gmail_like_smtp.host, gmail_like_smtp.port, timeout=5) as server:
+        monitor.smtp_login(server, "alerts@example.com", "right-password")
+
+
+def test_mail_login_without_plain_uses_the_server_s_other_method(gmail_like_smtp):
+    gmail_like_smtp.handler.mechanisms = "LOGIN"
+    with smtplib.SMTP(gmail_like_smtp.host, gmail_like_smtp.port, timeout=5) as server:
+        monitor.smtp_login(server, "alerts@example.com", "right-password")
 
 
 def test_every_run_pings_the_heartbeat(tmp_path, capture_server):

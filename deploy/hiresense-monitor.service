@@ -13,6 +13,11 @@ StateDirectory=hiresense-monitor
 StateDirectoryMode=0700
 EnvironmentFile=-/etc/hiresense/monitor.env
 Environment=PYTHONDONTWRITEBYTECODE=1
+# The dynamic user cannot reach systemd's bus, so this root step (+) records
+# the watched units' states first. Its failure (-) leaves them unknown.
+RuntimeDirectory=hiresense-monitor
+Environment=MONITOR_UNIT_STATES_FILE=/run/hiresense-monitor/unit-states.json
+ExecStartPre=-+/usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py --save-unit-states
 ExecStart=/usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py
 TimeoutStartSec=50s
 UMask=0077

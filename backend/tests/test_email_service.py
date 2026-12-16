@@ -105,6 +105,27 @@ def test_smtp_authentication_failure_does_not_retry_over_ssl_or_leak_details():
     assert "super-secret" not in logged_error
 
 
+def test_a_refused_smtp_password_is_logged_as_an_authentication_failure(gmail_like_smtp):
+    # Gmail hangs up right after refusing a login; smtplib's own login() would
+    # then report SMTPServerDisconnected, logged as a connection problem.
+    service = _smtp_service(
+        smtp_host=gmail_like_smtp.host, smtp_port=gmail_like_smtp.port,
+        smtp_pass="wrong-password", use_tls=False, timeout_seconds=5,
+    )
+    with (
+        patch("email_service.demo_mode_enabled", return_value=False),
+        patch("email_service.log_email") as log_email,
+    ):
+        refused = service._send_email("candidate@example.test", "Candidate", "Subject", "<p>Body</p>")
+        service.smtp_pass = "right-password"
+        accepted = service._send_email("candidate@example.test", "Candidate", "Subject", "<p>Body</p>")
+
+    assert refused is False
+    assert log_email.call_args_list[0].kwargs["error_message"] == "SMTP authentication failed"
+    assert accepted is True
+    assert log_email.call_args_list[1].kwargs["status"] == "sent"
+
+
 def test_auto_provider_falls_back_without_writing_contradictory_log_rows():
     with patch.dict(
         "os.environ",

@@ -167,6 +167,13 @@ def test_monitor_runs_every_minute_with_no_privileges_or_app_secrets():
     assert unit["ExecStart"] == [
         "/usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py"
     ]
+    # The only privileged step is this fixed command: the dynamic user cannot
+    # reach systemd's bus, so root records the units' states for it first.
+    assert unit["ExecStartPre"] == [
+        "-+/usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py --save-unit-states"
+    ]
+    assert unit["RuntimeDirectory"] == ["hiresense-monitor"]
+    assert "MONITOR_UNIT_STATES_FILE=/run/hiresense-monitor/unit-states.json" in unit["Environment"]
     # Finishes well inside the minute, so runs never queue up.
     assert unit["TimeoutStartSec"] == ["50s"]
     assert timer["OnUnitActiveSec"] == ["1min"]
