@@ -20,6 +20,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { PRIVACY_NOTICE_VERSION } from '../lib/privacy';
 import { api } from '../services/api';
 
 const MAX_FILE_SIZE_MB = 10;
@@ -35,6 +36,7 @@ const ApplyPage = () => {
   const [selectedJobId, setSelectedJobId] = useState(jobId || String(location.state?.job?.id || ''));
   const [contact, setContact] = useState({ name: '', email: '', phone: '' });
   const [file, setFile] = useState(null);
+  const [consented, setConsented] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [errors, setErrors] = useState({});
   const [uploadError, setUploadError] = useState('');
@@ -86,6 +88,7 @@ const ApplyPage = () => {
     if (!contact.email.trim()) nextErrors.email = 'Enter your email address.';
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email.trim())) nextErrors.email = 'Enter a valid email address.';
     if (!file) nextErrors.file = 'Attach your resume.';
+    if (!consented) nextErrors.consent = 'Agree to the candidate privacy notice to apply.';
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   };
@@ -102,6 +105,8 @@ const ApplyPage = () => {
     form.append('name', contact.name.trim());
     form.append('email', contact.email.trim());
     if (contact.phone.trim()) form.append('phone', contact.phone.trim());
+    // The server records consent to this version of the notice with the application.
+    form.append('privacy_notice_version', PRIVACY_NOTICE_VERSION);
 
     try {
       const response = await api.post('/api/resume/upload', form);
@@ -241,7 +246,25 @@ const ApplyPage = () => {
             {uploadError && <div role="alert" className="mt-5 rounded-lg border border-destructive/25 bg-destructive/5 p-4 text-sm text-destructive">{uploadError}</div>}
 
             <div className="mt-6 rounded-lg border bg-muted/30 p-4 text-sm leading-6 text-muted-foreground">
-              By submitting, you confirm the information is yours to share and acknowledge the <Link to="/privacy" className="font-medium text-primary hover:underline">candidate privacy notice</Link>.
+              <label className="flex cursor-pointer items-start gap-3 text-foreground">
+                <input
+                  type="checkbox"
+                  checked={consented}
+                  onChange={(event) => {
+                    setConsented(event.target.checked);
+                    if (event.target.checked) setErrors((current) => ({ ...current, consent: '' }));
+                  }}
+                  aria-invalid={Boolean(errors.consent)}
+                  aria-describedby={errors.consent ? 'consent-error' : undefined}
+                  className="mt-1 h-4 w-4 shrink-0 rounded border-input accent-primary"
+                />
+                <span>
+                  I have read the <Link to="/privacy" className="font-medium text-primary hover:underline">candidate privacy notice</Link> and
+                  agree that my resume and answers are processed to review my application, including with AI assistance,
+                  and that any assessment I take may be proctored by camera. The information I give is mine to share.
+                </span>
+              </label>
+              {errors.consent && <p id="consent-error" className="mt-2 text-sm text-destructive">{errors.consent}</p>}
             </div>
 
             <Button type="submit" size="lg" className="mt-6 w-full sm:w-auto" disabled={submitting || jobsState !== 'ready' || jobs.length === 0}>

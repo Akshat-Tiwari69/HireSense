@@ -890,3 +890,21 @@ def test_resume_download_serves_assigned_file_inside_upload_root(
 
     assert response.status_code == 200
     assert response.data == b"resume bytes"
+
+
+def test_a_resume_deleted_under_the_retention_policy_says_so(monkeypatch, interviewer_app):
+    monkeypatch.setattr(
+        interviewer_routes,
+        "_candidate_access_scope",
+        lambda _candidate_id, _interviewer_id, _sector_id=None: "assigned",
+        raising=False,
+    )
+    monkeypatch.setattr(interviewer_routes, "get_candidate_by_id", lambda _candidate_id: {"resume_path": ""})
+
+    response = interviewer_app.test_client().get(
+        "/api/interviewer/candidates/3/resume",
+        headers=_headers(interviewer_app),
+    )
+
+    assert response.status_code == 410
+    assert response.get_json()["message"] == "This resume was deleted under the data retention policy."

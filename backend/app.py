@@ -194,6 +194,8 @@ start_sweeper(sio)
 # worker; scripts drain the queue with background_tasks.run_pending_tasks()).
 from background_tasks import start_runner, task_concurrency
 task_concurrency()  # fail fast on a bad BACKGROUND_TASK_CONCURRENCY
+from privacy_settings import retention_settings
+retention_settings()  # and on a bad RETENTION_EVIDENCE_DAYS or RETENTION_RESUME_DAYS
 start_runner(sio)
 
 # Initialize request logging middleware
@@ -231,6 +233,10 @@ app.register_blueprint(admin_tasks_bp, url_prefix='/api/admin')
 # The on-host monitor's facts and browser error reports
 from ops_routes import ops_bp
 app.register_blueprint(ops_bp, url_prefix='/api')
+
+# The privacy notice's version and retention periods (public)
+from privacy_routes import privacy_bp
+app.register_blueprint(privacy_bp, url_prefix='/api')
 
 # Initialize rate limiting after blueprint registration
 from rate_limiter import init_rate_limiting

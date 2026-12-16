@@ -29,6 +29,7 @@ import TasksTab from '../components/admin/tabs/TasksTab';
 // Modal components
 import UserModal from '../components/admin/modals/UserModal';
 import CandidateModal from '../components/admin/modals/CandidateModal';
+import CandidatePrivacyDialog from '../components/admin/modals/CandidatePrivacyDialog';
 import JobModal from '../components/admin/modals/JobModal';
 import SectorModal from '../components/admin/modals/SectorModal';
 
@@ -75,6 +76,7 @@ const AdminDashboardPage = () => {
   const [deletingUser, setDeletingUser] = useState(null);
   const [savingCandidate, setSavingCandidate] = useState(false);
   const [deletingCandidate, setDeletingCandidate] = useState(null);
+  const [privacyCandidate, setPrivacyCandidate] = useState(null);
   const [resettingStatus, setResettingStatus] = useState(null);
   const [enhancingSector, setEnhancingSector] = useState(false);
 
@@ -574,6 +576,7 @@ const AdminDashboardPage = () => {
             handleResetCandidateStatus={handleResetCandidateStatus}
             handleMatchCandidate={handleMatchCandidate}
             handleDeleteCandidate={handleDeleteCandidate}
+            openCandidatePrivacy={setPrivacyCandidate}
           />
 
           <AbsenceTab
@@ -662,6 +665,12 @@ const AdminDashboardPage = () => {
         handleSaveUser={handleSaveUser}
         sectors={sectors}
         currentUserRole={user?.role}
+      />
+
+      <CandidatePrivacyDialog
+        candidate={privacyCandidate}
+        onClose={() => setPrivacyCandidate(null)}
+        onErased={fetchAllData}
       />
 
       <CandidateModal

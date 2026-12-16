@@ -303,22 +303,36 @@ def test_a_runner_step_heartbeats_and_maintains_on_schedule(monkeypatch, boot_se
     calls = []
     monkeypatch.setattr(background_tasks, "heartbeat", lambda worker, ids: calls.append(("beat", ids)))
     monkeypatch.setattr(background_tasks, "run_maintenance", lambda: calls.append("maintenance"))
+    monkeypatch.setattr(TaskRunner, "purge_expired_data", staticmethod(lambda: calls.append("retention")))
     monkeypatch.setattr(background_tasks, "claim_next", lambda *_args: None)
     runner = TaskRunner(concurrency=1, spawn=lambda *_args: None)
     runner._running[9] = 3
 
-    for elapsed in (0, 1, 20, 39, 60):
+    for elapsed in (0, 1, 20, 39, 60, 3_600):
         clock[0] = boot_seconds + elapsed
         runner.step()
         calls.append(elapsed)
 
     assert calls == [
-        ("beat", [9]), "maintenance", 0,
+        ("beat", [9]), "maintenance", "retention", 0,
         1,
         ("beat", [9]), 20,
         39,
         ("beat", [9]), "maintenance", 60,
+        ("beat", [9]), "maintenance", "retention", 3_600,
     ]
+
+
+def test_a_failed_retention_purge_does_not_stop_the_runner(monkeypatch, caplog):
+    import data_retention
+
+    def database_down(**_kwargs):
+        raise ConnectionError("database unreachable")
+
+    monkeypatch.setattr(data_retention, "run_retention", database_down)
+    TaskRunner.purge_expired_data()
+
+    assert "Could not purge expired candidate data" in caplog.text
 
 
 def test_a_stopping_runner_claims_nothing_more_and_hands_back_its_tasks(monkeypatch):

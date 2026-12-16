@@ -463,6 +463,12 @@ def download_resume(candidate_id):
             }), 404
         
         resume_path = candidate.get('resume_path')
+        if not resume_path:
+            # data_retention.py empties resume_path when it deletes the file (#81).
+            return jsonify({
+                'status': 'error',
+                'message': 'This resume was deleted under the data retention policy.'
+            }), 410
         try:
             path = Path(resume_path)
             if not path.is_absolute():

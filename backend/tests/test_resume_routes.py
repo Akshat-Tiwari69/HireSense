@@ -11,6 +11,7 @@ from flask import Flask
 
 import resume_routes
 from candidate_db import DuplicateApplicationError
+from privacy_settings import PRIVACY_NOTICE_VERSION
 
 DUPLICATE_MESSAGE = (
     "You have already applied for this role. You can still apply for other open roles."
@@ -131,6 +132,7 @@ def test_upload_rejects_invalid_pdf_before_parsing_or_persisting(tmp_path, monke
             "job_id": "7",
             "name": "Candidate",
             "email": "candidate@example.test",
+            "privacy_notice_version": PRIVACY_NOTICE_VERSION,
             "file": (io.BytesIO(b"not really a pdf"), "resume.pdf"),
         },
         content_type="multipart/form-data",
@@ -158,9 +160,20 @@ def _resume_client(tmp_path):
 def _valid_pdf_upload(**fields):
     return {
         "job_id": "7",
+        "privacy_notice_version": PRIVACY_NOTICE_VERSION,
         "file": (io.BytesIO(b"%PDF-1.7\nminimal fixture\n%%EOF\n"), "resume.pdf"),
         **fields,
     }
+
+
+def _record_audits(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(
+        resume_routes.audit_trail,
+        "record",
+        lambda cursor, action, **fields: recorded.append((cursor, action, fields)),
+    )
+    return recorded
 
 
 def test_manual_email_duplicate_is_normalized_and_rejected_before_storing(
@@ -289,6 +302,7 @@ def test_successful_public_upload_stores_the_application_and_queues_its_analysis
         lambda kind, **kwargs: queued.append((kind, kwargs)) or 9,
     )
     monkeypatch.setattr(resume_routes, "wake_task_runner", lambda: woken.append(True))
+    audits = _record_audits(monkeypatch)
 
     response = _resume_client(tmp_path).post(
         "/resume/upload",
@@ -327,6 +341,55 @@ def test_successful_public_upload_stores_the_application_and_queues_its_analysis
         },
     )]
     assert woken == [True]
+    # Consent to the notice the applicant read is saved in the same transaction.
+    assert audits == [(
+        "transaction cursor",
+        "give_consent",
+        {
+            "entity_type": "candidate",
+            "entity_id": 123,
+            "details": {
+                "actor": "candidate",
+                "notice_version": PRIVACY_NOTICE_VERSION,
+                "purposes": [
+                    "application_review", "ai_assisted_screening",
+                    "proctored_assessment", "hiring_emails",
+                ],
+            },
+        },
+    )]
+
+
+@pytest.mark.parametrize(
+    ("version", "status", "message"),
+    [
+        (None, 400, "Please read and agree to the candidate privacy notice before applying."),
+        ("  ", 400, "Please read and agree to the candidate privacy notice before applying."),
+        ("2026-07-15", 409, "The candidate privacy notice has changed. Reload the page, "
+                            "read it, and agree again."),
+    ],
+)
+def test_an_application_needs_consent_to_the_current_privacy_notice(
+    tmp_path, monkeypatch, version, status, message
+):
+    def unexpected_call(*_args, **_kwargs):
+        raise AssertionError("an application without consent must not be looked up or stored")
+
+    monkeypatch.setattr(resume_routes, "_get_job_description_for_id", unexpected_call)
+    monkeypatch.setattr(resume_routes, "insert_pending_application", unexpected_call)
+    fields = _valid_pdf_upload(email="candidate@example.test")
+    if version is None:
+        del fields["privacy_notice_version"]
+    else:
+        fields["privacy_notice_version"] = version
+
+    response = _resume_client(tmp_path).post(
+        "/resume/upload", data=fields, content_type="multipart/form-data",
+    )
+
+    assert response.status_code == status
+    assert response.get_json()["message"] == message
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_upload_without_a_name_lets_the_analysis_fill_it_in(tmp_path, monkeypatch):
@@ -344,6 +407,7 @@ def test_upload_without_a_name_lets_the_analysis_fill_it_in(tmp_path, monkeypatc
         resume_routes, "enqueue_task", lambda kind, **kwargs: queued.append(kwargs) or 1
     )
     monkeypatch.setattr(resume_routes, "wake_task_runner", lambda: None)
+    _record_audits(monkeypatch)
 
     response = _resume_client(tmp_path).post(
         "/resume/upload",

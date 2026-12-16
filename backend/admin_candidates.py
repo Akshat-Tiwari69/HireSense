@@ -3,7 +3,6 @@ Admin candidate management routes — view, update, delete, and reset candidates
 """
 
 import logging
-from pathlib import Path
 
 import psycopg2
 from flask import Blueprint, request, jsonify
@@ -18,7 +17,7 @@ from assessment_db import (
 )
 from auth import validate_email
 from candidate_db import ANALYSIS_JOIN, analysis_state
-from storage_config import get_upload_root, is_within_upload_root
+from storage_config import remove_stored_upload
 
 logger = logging.getLogger(__name__)
 
@@ -37,25 +36,7 @@ _CONTACT_FIELDS = ('name', 'email', 'phone')
 
 
 def _remove_upload_file(stored_path):
-    if not stored_path:
-        return
-    try:
-        root = get_upload_root()
-        raw_path = str(stored_path)
-        if raw_path.startswith('/uploads/'):
-            candidate_path = root / raw_path.removeprefix('/uploads/')
-        else:
-            candidate_path = Path(raw_path)
-            if not candidate_path.is_absolute():
-                candidate_path = root / candidate_path
-        candidate_path = candidate_path.resolve()
-    except (OSError, TypeError, ValueError):
-        return
-    if is_within_upload_root(candidate_path) and candidate_path.is_file():
-        try:
-            candidate_path.unlink()
-        except OSError:
-            logger.warning("Failed to remove candidate upload", exc_info=True)
+    remove_stored_upload(stored_path)
 
 
 def _remove_resume_file(resume_path):

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
 from flask import current_app, has_app_context
+
+logger = logging.getLogger(__name__)
 
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -66,3 +69,40 @@ def is_within_upload_root(path) -> bool:
         return candidate == root or root in candidate.parents
     except (OSError, TypeError, ValueError):
         return False
+
+
+def stored_upload_file(stored_path) -> Path | None:
+    """The existing file a database row names, when it lies inside the upload root.
+
+    Rows name files as ``/uploads/<relative path>`` (screenshots), as absolute
+    paths (resumes), or relative to the upload root.
+    """
+    if not stored_path or not isinstance(stored_path, str):
+        return None
+    try:
+        root = get_upload_root()
+        if stored_path.startswith("/uploads/"):
+            path = root / stored_path.removeprefix("/uploads/")
+        else:
+            path = Path(stored_path)
+            if not path.is_absolute():
+                path = root / path
+        path = path.resolve()
+    except (OSError, TypeError, ValueError):
+        return None
+    if not is_within_upload_root(path) or not path.is_file():
+        return None
+    return path
+
+
+def remove_stored_upload(stored_path) -> bool:
+    """Delete the file a database row names; False when there was nothing to delete."""
+    path = stored_upload_file(stored_path)
+    if path is None:
+        return False
+    try:
+        path.unlink()
+    except OSError:
+        logger.warning("Could not remove an uploaded file", exc_info=True)
+        return False
+    return True
