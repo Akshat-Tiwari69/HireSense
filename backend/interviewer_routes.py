@@ -1101,6 +1101,7 @@ def make_final_decision(assessment_id):
             assessment_id,
             normalized_decision,
             rationale.strip() if rationale else None,
+            actor_id=int(get_jwt_identity()),
         )
         if not result:
             return jsonify({

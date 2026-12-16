@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 
+import audit_trail
 from db_config import db_connection
 from mcq_answers import with_canonical_mcq_keys
 from user_db import DatabaseError
@@ -142,12 +143,14 @@ def _fetch_all(query, params=()):
 #                            ASSESSMENT CORE
 # ============================================================================
 
-def record_final_decision(assessment_id, decision, rationale=None):
+def record_final_decision(assessment_id, decision, rationale=None, actor_id=None):
     """Atomically persist a human decision and the matching candidate status.
 
     The assessment and candidate rows are locked together so a retry or a failure
     cannot leave a completed assessment saying "Hire" while the candidate still
-    has a non-final status (or the inverse).
+    has a non-final status (or the inverse). A change is written to the audit
+    trail as ``final_decision`` by ``actor_id``; a retry that changes nothing
+    writes nothing.
     """
     decision_label = "Hire" if decision == "hire" else "No-Hire"
     candidate_status = "hired" if decision == "hire" else "rejected"
@@ -224,6 +227,27 @@ def record_final_decision(assessment_id, decision, rationale=None):
                     f"Candidate {row[0]} could not be updated"
                 )
 
+            decision_changes = audit_trail.changes(
+                {
+                    "final_decision": row[5],
+                    "final_rationale": row[3],
+                    "candidate_status": row[8],
+                },
+                {
+                    "final_decision": decision_label,
+                    "final_rationale": final_rationale,
+                    "candidate_status": candidate_status,
+                },
+                hidden=("final_rationale",),
+            )
+            if decision_changes:
+                audit_trail.record(
+                    cursor, "final_decision",
+                    entity_type="assessment", entity_id=assessment_id,
+                    actor_id=actor_id,
+                    details={"candidate_id": row[0], "decision": decision_label},
+                    changes=decision_changes,
+                )
             conn.commit()
             return {
                 "assessment_id": assessment_id,
@@ -1177,6 +1201,21 @@ def create_scheduled_assessment(
                 raise AssessmentStateError(
                     f"Candidate {candidate_id} does not exist"
                 )
+            audit_trail.record(
+                cursor, 'schedule_assessment',
+                entity_type='scheduled_assessment', entity_id=result[0],
+                actor_id=interviewer_id,
+                details={
+                    'candidate_id': candidate_id,
+                    'job_id': job_id,
+                    'scheduled_time': scheduled_time,
+                    'is_technical_role': bool(is_technical_role),
+                },
+                changes=audit_trail.changes(
+                    {'candidate_status': candidate_status},
+                    {'candidate_status': 'under_review'},
+                ),
+            )
             if on_created is not None:
                 on_created(cursor, result[0])
             conn.commit()
@@ -1193,27 +1232,6 @@ def create_scheduled_assessment(
         if isinstance(e, DatabaseError):
             raise
         raise DatabaseError(f"Error creating scheduled assessment: {str(e)}") from e
-
-
-def _record_audit(cursor, user_id, action, entity_type, entity_id, details=None, ip_address=None):
-    """Write an audit_log row inside the caller's transaction."""
-    cursor.execute(
-        """
-        INSERT INTO audit_log (
-            user_id, user_email, action, entity_type, entity_id, details, ip_address
-        )
-        SELECT %s, (SELECT email FROM users WHERE id = %s), %s, %s, %s, %s, %s
-        """,
-        (
-            user_id,
-            user_id,
-            action,
-            entity_type,
-            entity_id,
-            json.dumps(details) if details is not None else None,
-            ip_address,
-        ),
-    )
 
 
 def _cancel_pre_start_schedule(cursor, schedule_id, candidate_id):
@@ -1265,6 +1283,14 @@ def cancel_schedule_after_invitation_failure(schedule_id, interviewer_id):
                 return False
 
             _cancel_pre_start_schedule(cursor, schedule_id, row[0])
+            # The trail already holds the schedule, so it records why it was undone.
+            audit_trail.record(
+                cursor, 'cancel_assessment',
+                entity_type='scheduled_assessment', entity_id=schedule_id,
+                actor_id=interviewer_id,
+                details={'candidate_id': row[0], 'reason': 'invitation_not_delivered'},
+                changes={'candidate_status': {'from': 'under_review', 'to': 'applied'}},
+            )
             conn.commit()
             return True
     except DatabaseError:
@@ -1323,11 +1349,12 @@ def cancel_scheduled_assessment(candidate_id, interviewer_id, ip_address=None):
             cursor = conn.cursor()
             schedule = _lock_pre_start_schedule(cursor, candidate_id, interviewer_id)
             _cancel_pre_start_schedule(cursor, schedule['schedule_id'], candidate_id)
-            _record_audit(
-                cursor, interviewer_id, 'cancel_assessment', 'scheduled_assessment',
-                schedule['schedule_id'],
-                {'candidate_id': candidate_id, 'no_show': schedule['window_passed']},
-                ip_address,
+            audit_trail.record(
+                cursor, 'cancel_assessment',
+                entity_type='scheduled_assessment', entity_id=schedule['schedule_id'],
+                actor_id=interviewer_id,
+                details={'candidate_id': candidate_id, 'no_show': schedule['window_passed']},
+                ip_address=ip_address,
             )
             conn.commit()
             return schedule
@@ -1375,16 +1402,17 @@ def reissue_assessment_invitation(
             updated = cursor.fetchone()
             if not updated:
                 raise AssessmentStateError("The assessment could not be updated")
-            _record_audit(
-                cursor, interviewer_id,
+            audit_trail.record(
+                cursor,
                 'reschedule_assessment' if scheduled_time is not None else 'resend_invitation',
-                'scheduled_assessment', schedule['schedule_id'],
-                {
-                    'candidate_id': candidate_id,
-                    'previous_time': schedule['scheduled_time'].isoformat()
-                    if hasattr(schedule['scheduled_time'], 'isoformat') else None,
-                },
-                ip_address,
+                entity_type='scheduled_assessment', entity_id=schedule['schedule_id'],
+                actor_id=interviewer_id,
+                details={'candidate_id': candidate_id},
+                changes=audit_trail.changes(
+                    {'scheduled_time': schedule['scheduled_time']},
+                    {'scheduled_time': updated[0]},
+                ),
+                ip_address=ip_address,
             )
             conn.commit()
             return {**schedule, 'scheduled_time': updated[0]}
@@ -1443,9 +1471,9 @@ def void_unanswered_assessment(assessment_id):
                     """,
                     (schedule_id,),
                 )
-            _record_audit(
-                cursor, None, 'void_assessment', 'assessment', assessment_id,
-                {
+            audit_trail.record(
+                cursor, 'void_assessment', entity_type='assessment', entity_id=assessment_id,
+                details={
                     'candidate_id': candidate_id,
                     'scheduled_assessment_id': schedule_id,
                     'reason': 'no questions were assigned before it was abandoned',
@@ -1482,6 +1510,15 @@ def find_overdue_assessment_ids(grace_seconds=60, limit=100):
         raise DatabaseError(f"Error finding overdue assessments: {str(error)}") from error
 
 
+def _audit_rejection(cursor, candidate_id, interviewer_id, previous_status, schedule_id=None):
+    audit_trail.record(
+        cursor, 'reject_candidate', entity_type='candidate', entity_id=candidate_id,
+        actor_id=interviewer_id,
+        details={'cancelled_scheduled_assessment_id': schedule_id} if schedule_id else None,
+        changes=audit_trail.changes({'status': previous_status}, {'status': 'rejected'}),
+    )
+
+
 def reject_scheduled_candidate(candidate_id, interviewer_id):
     """Cancel an assigned pre-start schedule and reject its candidate atomically."""
 
@@ -1507,21 +1544,26 @@ def reject_scheduled_candidate(candidate_id, interviewer_id):
                 # Resume screening: reject an applicant nobody has scheduled yet.
                 cursor.execute(
                     """
+                    WITH previous AS (
+                        SELECT id, status FROM candidates WHERE id = %s FOR UPDATE
+                    )
                     UPDATE candidates c
                     SET status = 'rejected', updated_at = CURRENT_TIMESTAMP
-                    WHERE c.id = %s
+                    FROM previous
+                    WHERE c.id = previous.id
                       AND c.status IN ('applied', 'pending', 'absence_of_details')
                       AND NOT EXISTS (
                           SELECT 1 FROM scheduled_assessments sa
                           WHERE sa.candidate_id = c.id
                       )
-                    RETURNING c.name, c.email
+                    RETURNING c.name, c.email, previous.status
                     """,
                     (candidate_id,),
                 )
                 unclaimed = cursor.fetchone()
                 if unclaimed is None:
                     return None
+                _audit_rejection(cursor, candidate_id, interviewer_id, unclaimed[2])
                 conn.commit()
                 return {
                     'candidate_id': candidate_id,
@@ -1562,6 +1604,7 @@ def reject_scheduled_candidate(candidate_id, interviewer_id):
                     raise AssessmentStateError(
                         'A candidate can only be rejected before their assessment starts'
                     )
+                _audit_rejection(cursor, candidate_id, interviewer_id, candidate_status)
                 conn.commit()
                 return {
                     'candidate_id': candidate_id,
@@ -1600,6 +1643,9 @@ def reject_scheduled_candidate(candidate_id, interviewer_id):
             )
             if cursor.rowcount != 1:
                 raise AssessmentStateError('Candidate no longer exists')
+            _audit_rejection(
+                cursor, candidate_id, interviewer_id, candidate_status, schedule_id
+            )
             conn.commit()
             return {
                 'candidate_id': candidate_id,
@@ -1805,9 +1851,10 @@ def start_assessment_by_token(token, rules_version=None):
                 assessment_id = cursor.fetchone()[0]
                 # The candidate is not a staff user, so the row has no user_id;
                 # 'actor' tells the audit trail who accepted.
-                _record_audit(
-                    cursor, None, RULES_ACCEPTANCE_ACTION, 'assessment', assessment_id,
-                    {
+                audit_trail.record(
+                    cursor, RULES_ACCEPTANCE_ACTION,
+                    entity_type='assessment', entity_id=assessment_id,
+                    details={
                         'actor': 'candidate',
                         'candidate_id': candidate_id,
                         'scheduled_assessment_id': schedule_id,

@@ -234,14 +234,13 @@ def test_the_assigned_proctor_records_a_verdict_and_every_change_is_audited(worl
     assert again.get_json()["changed"] is False
 
     entries = _audit(assessment_id)
+    notes = "The candidate read from a sheet of paper."
     assert [row["user_id"] for row in entries] == [world["users"]["proctor"]] * 2
-    assert [row["details"] for row in entries] == [
-        {"verdict": "review_needed", "notes": "The candidate read from a sheet of paper.",
-         "previous_verdict": None, "previous_notes": None},
-        {"verdict": "clear", "notes": None, "previous_verdict": "review_needed",
-         "previous_notes": "The candidate read from a sheet of paper."},
+    assert [row["details"]["changes"] for row in entries] == [
+        {"verdict": {"from": None, "to": "review_needed"}, "notes": {"from": None, "to": notes}},
+        {"verdict": {"from": "review_needed", "to": "clear"}, "notes": {"from": notes, "to": None}},
     ]
-    assert all(row["ip_address"] for row in entries)
+    assert all(row["ip_address"] and row["details"]["user_agent"] for row in entries)
 
     log = world["client"].get(
         f"/api/proctor/assessments/{assessment_id}/violations", headers=world["headers"]("proctor")
@@ -448,4 +447,4 @@ def test_the_audit_details_are_json(world):
         "AND entity_id = %s",
         (assessment_id,),
     )[0][0]
-    assert json.loads(raw)["verdict"] == "clear"
+    assert json.loads(raw)["changes"]["verdict"] == {"from": None, "to": "clear"}

@@ -150,7 +150,6 @@ def test_create_job_accepts_skill_arrays_and_audits_in_same_commit(monkeypatch):
         [
             {"contains": "SELECT 1 FROM sectors", "fetchone": (1,)},
             {"contains": "INSERT INTO job_descriptions", "fetchone": (11,)},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -179,7 +178,6 @@ def test_create_job_defaults_work_mode_to_on_site(monkeypatch):
         [
             {"contains": "SELECT 1 FROM sectors", "fetchone": (1,)},
             {"contains": "INSERT INTO job_descriptions", "fetchone": (11,)},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -283,7 +281,6 @@ def test_delete_archives_referenced_job_instead_of_destroying_history(monkeypatc
             },
             {"contains": "SELECT EXISTS", "fetchone": {"is_referenced": True}},
             {"contains": "UPDATE job_descriptions SET status = 'closed'"},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -317,7 +314,6 @@ def test_delete_archives_unreferenced_non_draft_job(monkeypatch):
             },
             {"contains": "SELECT EXISTS", "fetchone": {"is_referenced": False}},
             {"contains": "UPDATE job_descriptions SET status = 'closed'"},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -348,7 +344,6 @@ def test_delete_physically_removes_only_unreferenced_draft(monkeypatch):
             },
             {"contains": "SELECT EXISTS", "fetchone": {"is_referenced": False}},
             {"contains": "DELETE FROM job_descriptions"},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -479,7 +474,6 @@ def test_matching_task_is_sector_scoped_and_refreshes_stale_automatic_rows(monke
                 "fetchone": {"job_id": 10, "match_score": 88},
             },
             {"contains": "UPDATE candidates"},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -509,8 +503,9 @@ def test_matching_task_is_sector_scoped_and_refreshes_stale_automatic_rows(monke
     assert "match_score" not in update_sql
     assert update_params == (10, 7)
     # The audit entry names the recruiter who asked, from the task.
-    audit_params = second.cursor_instance.executions[7][1]
+    audit_params = second.cursor_instance.executions[6][1]
     assert audit_params[0] == 5 and audit_params[-1] == "203.0.113.9"
+    assert audit_params[2:5] == ("match_candidate", "candidate", 7)
     assert second.commits == 1
 
 
@@ -571,7 +566,6 @@ def test_confirming_a_suggestion_adds_the_person_to_that_job_as_a_new_applicatio
             {"contains": "FROM candidate_job_matches m", "fetchone": _match_row()},
             {"contains": "UPDATE candidate_job_matches"},
             {"contains": "INSERT INTO candidates", "fetchone": {"id": 42}},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -610,7 +604,6 @@ def test_confirming_a_job_the_person_already_applied_for_keeps_that_application(
             {"contains": "UPDATE candidate_job_matches"},
             {"contains": "INSERT INTO candidates", "fetchone": None},
             {"contains": "JOIN candidates existing", "fetchone": {"id": 31}},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -642,7 +635,6 @@ def test_confirming_for_a_legacy_unscoped_candidate_creates_a_scoped_application
             },
             {"contains": "UPDATE candidate_job_matches"},
             {"contains": "INSERT INTO candidates", "fetchone": {"id": 42}},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -671,7 +663,6 @@ def test_rejecting_the_top_suggestion_moves_it_on_without_touching_the_applicati
             {"contains": "UPDATE candidate_job_matches"},
             {"contains": "SELECT m.job_id FROM candidate_job_matches m", "fetchone": {"job_id": 11}},
             {"contains": "UPDATE candidates"},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -776,7 +767,6 @@ def test_sector_staff_create_jobs_in_their_sector_without_naming_it(monkeypatch,
         [
             {"contains": "SELECT 1 FROM sectors", "fetchone": (1,)},
             {"contains": "INSERT INTO job_descriptions", "fetchone": (11,)},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -816,7 +806,6 @@ def test_sector_staff_pause_their_own_job(monkeypatch, role):
                 },
             },
             {"contains": "UPDATE job_descriptions SET", "fetchone": {"id": 4}},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )
@@ -845,7 +834,6 @@ def test_sector_staff_close_their_own_job_and_keep_its_history(monkeypatch, role
             },
             {"contains": "SELECT EXISTS", "fetchone": {"is_referenced": True}},
             {"contains": "SET status = 'closed'"},
-            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
     )

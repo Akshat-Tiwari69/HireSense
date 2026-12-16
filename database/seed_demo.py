@@ -36,6 +36,7 @@ os.environ["BACKGROUND_TASKS_ENABLED"] = "false"
 from docx import Document  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 
+import audit_trail  # noqa: E402
 from app import app  # noqa: E402
 from assessment_db import ASSESSMENT_RULES_VERSION, get_assessment_questions  # noqa: E402
 from background_tasks import run_pending_tasks  # noqa: E402
@@ -204,9 +205,14 @@ def reset():
             "UNION SELECT file_path FROM custom_question_bank"
         )
         stored_paths = [row[0] for row in cursor.fetchall()]
+        deleted = {}
         for table in DEMO_TABLES:
             cursor.execute(f"DELETE FROM {table}")  # noqa: S608 - fixed table names
+            deleted[table] = cursor.rowcount
         cursor.execute("DELETE FROM users WHERE email LIKE %s", (f"%{DEMO_EMAIL_SUFFIX}",))
+        deleted["demo_accounts"] = cursor.rowcount
+        # The reset empties the audit trail with everything else; this entry says so.
+        audit_trail.record(cursor, "demo_reset", details={"deleted_rows": deleted})
         conn.commit()
     # The rows are gone, so file cleanup is best effort: a bad path must never stop the reseed.
     removed = 0

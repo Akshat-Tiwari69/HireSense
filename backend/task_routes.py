@@ -207,7 +207,7 @@ def list_tasks():
 def retry(task_id):
     """Queue a failed task again with a fresh set of attempts."""
     try:
-        if not retry_task(task_id):
+        if not retry_task(task_id, actor_id=int(get_jwt_identity())):
             return jsonify({
                 "status": "error",
                 "message": "This task cannot be retried: it has not failed, or retrying cannot help.",

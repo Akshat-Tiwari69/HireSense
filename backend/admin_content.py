@@ -22,7 +22,8 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 from werkzeug.utils import secure_filename
 from db_config import get_connection, return_connection, db_connection
 from admin_middleware import require_admin_role
-from background_tasks import enqueue as enqueue_task
+import audit_trail
+from background_tasks import enqueue as enqueue_task, wake as wake_tasks
 from document_text import parse_limits, read_document
 from resume_parser import job_skill_list
 from storage_config import get_upload_subdirectory
@@ -312,6 +313,21 @@ Return ONLY valid JSON, no markdown."""},
 #                        ROUTES
 # ============================================================================
 
+def _queue_audited_upload(kind, payload, action, details):
+    """Queue an upload's task and audit the upload in one transaction."""
+    actor_id = int(get_jwt_identity())
+    with db_connection() as conn:
+        cursor = conn.cursor()
+        task_id = enqueue_task(kind, payload=payload, created_by=actor_id, cursor=cursor)
+        audit_trail.record(
+            cursor, action, entity_type='background_task', entity_id=task_id,
+            actor_id=actor_id, details=details,
+        )
+        conn.commit()
+    wake_tasks()
+    return task_id
+
+
 def _task_response(task_id, kind, message, extra=None):
     data = {'task': {'id': task_id, 'kind': kind, 'state': 'queued'}}
     data.update(extra or {})
@@ -351,14 +367,17 @@ def bulk_upload_resumes():
         if not resume_names:
             return jsonify({'status': 'error', 'message': 'No PDF or DOCX files found in the archive'}), 400
 
-        task_id = enqueue_task(
+        upload_name = secure_filename(archive_file.filename or '') or 'upload.zip'
+        task_id = _queue_audited_upload(
             'bulk_upload',
-            payload={
-                'archive': archive_path,
+            {'archive': archive_path, 'job_id': job_info['id'], 'upload_name': upload_name},
+            'bulk_upload',
+            {
                 'job_id': job_info['id'],
-                'upload_name': secure_filename(archive_file.filename or '') or 'upload.zip',
+                'job_title': job_info['title'],
+                'resume_files': len(resume_names),
+                'upload_name': upload_name,
             },
-            created_by=int(get_jwt_identity()),
         )
         queued = True
         logger.info("[BULK] Queued task %s with %s resume file(s)", task_id, len(resume_names))
@@ -564,15 +583,16 @@ def upload_question_bank():
         filepath = os.path.join(upload_dir, unique_filename)
         file.save(filepath)
 
-        task_id = enqueue_task(
+        task_id = _queue_audited_upload(
             'question_bank',
-            payload={
+            {
                 'file_path': filepath,
                 'original_filename': original_filename,
                 'description': description,
                 'tags': tags,
             },
-            created_by=int(get_jwt_identity()),
+            'upload_question_bank',
+            {'filename': original_filename},
         )
         queued = True
         return _task_response(
@@ -659,13 +679,27 @@ def delete_question_bank(qb_id):
     try:
         with db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT file_path FROM custom_question_bank WHERE id = %s", (qb_id,))
+            cur.execute(
+                """
+                SELECT file_path, original_filename,
+                       jsonb_array_length(COALESCE(parsed_questions, '[]'::jsonb))
+                FROM custom_question_bank
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                (qb_id,),
+            )
             row = cur.fetchone()
             if not row:
                 return jsonify({'status': 'error', 'message': 'Not found'}), 404
 
             filepath = row[0]
             cur.execute("DELETE FROM custom_question_bank WHERE id = %s", (qb_id,))
+            audit_trail.record(
+                cur, 'delete_question_bank', entity_type='question_bank', entity_id=qb_id,
+                actor_id=get_jwt_identity(),
+                details={'filename': row[1], 'questions': row[2] or 0},
+            )
             conn.commit()
 
         if filepath and os.path.exists(filepath):
@@ -695,6 +729,11 @@ def toggle_question_bank(qb_id):
             row = cur.fetchone()
             if not row:
                 return jsonify({'status': 'error', 'message': 'Not found'}), 404
+            audit_trail.record(
+                cur, 'toggle_question_bank', entity_type='question_bank', entity_id=qb_id,
+                actor_id=get_jwt_identity(),
+                changes=audit_trail.changes({'is_active': not row[0]}, {'is_active': row[0]}),
+            )
             conn.commit()
 
         return jsonify({'status': 'success', 'is_active': row[0]})

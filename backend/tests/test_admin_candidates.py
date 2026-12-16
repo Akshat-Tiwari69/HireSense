@@ -1,5 +1,6 @@
 """Candidate-management contract tests."""
 
+import json
 from contextlib import contextmanager
 
 import admin_candidates
@@ -12,20 +13,29 @@ from app import app
 class FakeCursor:
     rowcount = 1
 
-    def __init__(self, rows=None):
+    def __init__(self, rows=None, row=None):
         self.params = None
+        self.executions = []
         self.rows = rows or []
+        self.row = row
 
-    def execute(self, _query, params=None):
+    def execute(self, query, params=None):
+        self.executions.append((" ".join(str(query).split()), params))
         self.params = params
+
+    def fetchone(self):
+        return self.row
 
     def fetchall(self):
         return self.rows
 
+    def executed(self, fragment):
+        return [params for sql, params in self.executions if fragment in sql]
+
 
 class FakeConnection:
-    def __init__(self, rows=None):
-        self.cursor_instance = FakeCursor(rows)
+    def __init__(self, rows=None, row=None):
+        self.cursor_instance = FakeCursor(rows, row)
         self.committed = False
         self.rolled_back = False
         self.closed = False
@@ -53,17 +63,29 @@ def _admin_headers():
 
 
 def test_status_update_does_not_overwrite_shortlist_status(monkeypatch):
-    connection = FakeConnection()
+    # name, email, phone, status, shortlist_status, match_score before the change
+    connection = FakeConnection(
+        row=("Private Candidate", "private@example.test", "", "applied", "Potential", 72)
+    )
     monkeypatch.setattr("admin_candidates.get_connection", lambda: connection)
 
     response = app.test_client().put(
         "/api/admin/candidates/5",
         headers=_admin_headers(),
-        json={"status": "Under Review"},
+        json={"status": "Under Review", "email": "new@example.test"},
     )
 
     assert response.status_code == 200
-    assert connection.cursor_instance.params == ["under_review", 5]
+    cursor = connection.cursor_instance
+    assert cursor.executed("UPDATE candidates SET") == [["new@example.test", "under_review", 5]]
+    # One audit entry in the same commit; contact details show only that they changed.
+    ((audit,),) = [cursor.executed("INSERT INTO audit_log")]
+    assert audit[:5] == (1, 1, "update_candidate", "candidate", 5)
+    assert json.loads(audit[5])["changes"] == {
+        "status": {"from": "applied", "to": "under_review"},
+        "email": "changed",
+    }
+    assert "private@example.test" not in audit[5] and "new@example.test" not in audit[5]
     assert connection.committed is True
     assert connection.closed is True
 
@@ -142,7 +164,8 @@ def _delete_connection(resume_path, shared):
         def fetchone(self):
             if "SELECT EXISTS" in self.queries[-1]:
                 return (shared,)
-            return (resume_path,)
+            # resume_path, status, applied_job_id
+            return (resume_path, "applied", 4)
 
         def fetchall(self):
             return [("/uploads/violations/evidence.jpg",)]
@@ -211,13 +234,17 @@ def test_reset_uses_canonical_status_without_destroying_candidate_history(monkey
 
     class ResetCursor:
         def __init__(self):
-            self.rows = iter([("Candidate",), (False,)])
+            self.rows = iter([("Candidate", "rejected"), (False,)])
 
         def execute(self, query, params=None):
             executed.append((str(query), params))
 
         def fetchone(self):
             return next(self.rows)
+
+        @staticmethod
+        def fetchall():
+            return [(9,)]  # the no-show schedule it cancelled
 
     class ResetConnection:
         def cursor(self):
@@ -250,6 +277,10 @@ def test_reset_uses_canonical_status_without_destroying_candidate_history(monkey
     )
     assert "WHERE candidate_id = %s AND status = 'scheduled'" in " ".join(cancel_query.split())
     assert len(cancel_params[0]) == 64 and cancel_params[1] == 5
+    (audit,) = [params for query, params in executed if "INSERT INTO audit_log" in query]
+    assert audit[2:5] == ("reset_candidate", "candidate", 5)
+    assert json.loads(audit[5])["changes"] == {"status": {"from": "rejected", "to": "applied"}}
+    assert json.loads(audit[5])["cancelled_scheduled_assessment_ids"] == [9]
 
 
 def test_reset_rejects_candidate_with_active_schedule_or_assessment(monkeypatch):
@@ -257,7 +288,7 @@ def test_reset_rejects_candidate_with_active_schedule_or_assessment(monkeypatch)
 
     class ResetCursor:
         def __init__(self):
-            self.rows = iter([("Candidate",), (True,)])
+            self.rows = iter([("Candidate", "applied"), (True,)])
 
         def execute(self, query, params=None):
             executed.append((str(query), params))

@@ -12,6 +12,7 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
 import psycopg2
+import audit_trail
 
 from background_tasks import enqueue as enqueue_task
 from candidate_db import shortlist_for_score
@@ -109,29 +110,6 @@ def get_user_sector_id(claims):
     except (TypeError, ValueError):
         return None
     return sector_id if sector_id > 0 else None
-
-
-def audit_log(conn, user_identity, action, entity_type=None, entity_id=None, details=None, ip_address=None):
-    """Write an entry to the audit_log table. user_identity is the JWT identity (user_id as string)."""
-    cursor = conn.cursor()
-    try:
-        user_id = int(user_identity) if user_identity else None
-    except (TypeError, ValueError) as exc:
-        raise ValueError("JWT identity must be a numeric user id") from exc
-    user_email = None
-    if user_id:
-        cursor.execute("SELECT email FROM users WHERE id = %s", (user_id,))
-        row = cursor.fetchone()
-        user_email = row[0] if row else None
-
-    cursor.execute("""
-        INSERT INTO audit_log (user_id, user_email, action, entity_type, entity_id, details, ip_address)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-    """, (
-        user_id, user_email, action, entity_type, entity_id,
-        json.dumps(details) if details is not None else None,
-        ip_address
-    ))
 
 
 def _json_body():
@@ -428,9 +406,9 @@ def create_sector():
                 VALUES (%s, %s, %s) RETURNING id
             """, (name, description, email_alias))
             sector_id = cursor.fetchone()[0]
-            audit_log(
-                conn, get_jwt_identity(), 'create_sector', 'sector', sector_id,
-                {'name': name}, request.remote_addr,
+            audit_trail.record(
+                cursor, 'create_sector', entity_type='sector', entity_id=sector_id,
+                actor_id=get_jwt_identity(), details={'name': name},
             )
             conn.commit()
 
@@ -467,17 +445,30 @@ def update_sector(sector_id):
             return jsonify({'status': 'error', 'message': 'Nothing to update'}), 400
         update_parts.append(psql.SQL("updated_at = NOW()"))
         values.append(sector_id)
-        query = psql.SQL("UPDATE sectors SET {} WHERE id = %s RETURNING id").format(
-            psql.SQL(', ').join(update_parts)
-        )
+        query = psql.SQL(
+            "UPDATE sectors SET {} WHERE id = %s RETURNING name, description, email_alias"
+        ).format(psql.SQL(', ').join(update_parts))
         with db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(query, values)
-            if not cursor.fetchone():
+            cursor.execute(
+                "SELECT name, description, email_alias FROM sectors WHERE id = %s FOR UPDATE",
+                (sector_id,),
+            )
+            before = cursor.fetchone()
+            if not before:
                 return jsonify({'status': 'error', 'message': 'Sector not found'}), 404
-            audit_log(
-                conn, get_jwt_identity(), 'update_sector', 'sector', sector_id,
-                {'updated_fields': sorted(data)}, request.remote_addr,
+            cursor.execute(query, values)
+            after = cursor.fetchone()
+            if not after:
+                return jsonify({'status': 'error', 'message': 'Sector not found'}), 404
+            fields = ('name', 'description', 'email_alias')
+            audit_trail.record(
+                cursor, 'update_sector', entity_type='sector', entity_id=sector_id,
+                actor_id=get_jwt_identity(),
+                changes=audit_trail.changes(
+                    dict(zip(fields, before)), dict(zip(fields, after)),
+                    hidden=('description',),
+                ),
             )
             conn.commit()
         return jsonify({'status': 'success', 'message': 'Sector updated'})
@@ -502,9 +493,9 @@ def delete_sector(sector_id):
             deleted = cursor.fetchone()
             if not deleted:
                 return jsonify({'status': 'error', 'message': 'Sector not found'}), 404
-            audit_log(
-                conn, get_jwt_identity(), 'delete_sector', 'sector', sector_id,
-                {'name': deleted[0]}, request.remote_addr,
+            audit_trail.record(
+                cursor, 'delete_sector', entity_type='sector', entity_id=sector_id,
+                actor_id=get_jwt_identity(), details={'name': deleted[0]},
             )
             conn.commit()
         return jsonify({'status': 'success', 'message': 'Sector deleted'})
@@ -638,10 +629,14 @@ def create_job_posting():
                 data.get('role_complexity_level', 'intermediate'),
             ))
             job_id = cursor.fetchone()[0]
-            audit_log(
-                conn, user_identity, 'create_job_posting', 'job_posting', job_id,
-                {'title': data['title'], 'sector_id': data.get('sector_id')},
-                request.remote_addr,
+            audit_trail.record(
+                cursor, 'create_job_posting', entity_type='job_posting', entity_id=job_id,
+                actor_id=creator_id,
+                details={
+                    'title': data['title'],
+                    'sector_id': data.get('sector_id'),
+                    'status': data.get('status', 'active'),
+                },
             )
             conn.commit()
 
@@ -708,9 +703,10 @@ def update_job_posting(job_id):
             cursor.execute(query, values)
             if not cursor.fetchone():
                 return jsonify({'status': 'error', 'message': 'Job not found'}), 404
-            audit_log(
-                conn, get_jwt_identity(), 'update_job_posting', 'job_posting', job_id,
-                {'updated_fields': sorted(data)}, request.remote_addr,
+            audit_trail.record(
+                cursor, 'update_job_posting', entity_type='job_posting', entity_id=job_id,
+                actor_id=get_jwt_identity(),
+                changes=audit_trail.changes(current, data, hidden=('description',)),
             )
             conn.commit()
 
@@ -776,15 +772,14 @@ def delete_job_posting(job_id):
                 )
                 action = 'archived'
                 audit_action = 'archive_job_posting'
-            audit_log(
-                conn, get_jwt_identity(), audit_action,
-                'job_posting', job_id,
-                {
+            audit_trail.record(
+                cursor, audit_action, entity_type='job_posting', entity_id=job_id,
+                actor_id=get_jwt_identity(),
+                details={
                     'title': job.get('title'),
                     'previous_status': job.get('status'),
                     'referenced': is_referenced,
                 },
-                request.remote_addr,
             )
             conn.commit()
 
@@ -986,13 +981,14 @@ def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
             best.get('job_id') if best else None,
             candidate_id,
         ))
-        audit_log(
-            conn, actor_id, 'match_candidate', 'candidate', candidate_id,
-            {
+        audit_trail.record(
+            cursor, 'match_candidate', entity_type='candidate', entity_id=candidate_id,
+            actor_id=actor_id,
+            details={
                 'matches_count': len(matches),
                 'best_job_id': best.get('job_id') if best else None,
             },
-            ip_address,
+            ip_address=ip_address,
         )
         conn.commit()
 
@@ -1259,17 +1255,15 @@ def review_candidate_match(candidate_id, job_id):
                     (replacement.get('job_id') if replacement else None, candidate_id),
                 )
 
-            audit_log(
-                conn, get_jwt_identity(), 'review_candidate_match',
-                'candidate_job_match', None,
-                {
-                    'candidate_id': candidate_id,
+            audit_trail.record(
+                cursor, 'review_candidate_match', entity_type='candidate', entity_id=candidate_id,
+                actor_id=get_jwt_identity(),
+                details={
                     'job_id': job_id,
                     'status': status,
                     'application_id': application_id,
                     'application_created': application_created,
                 },
-                request.remote_addr,
             )
             conn.commit()
 
@@ -1362,24 +1356,15 @@ def get_job_candidates(job_id):
 @jwt_required()
 @require_role('super_admin')
 def get_audit_log():
-    """Get recent audit log entries."""
+    """Recent audit entries as a plain list; GET /api/admin/audit-log filters and pages."""
+    from admin_audit import AuditQueryError, fetch_entries, parse_query
+
     try:
-        requested_limit = request.args.get('limit', 100, type=int)
-        if requested_limit is None or not 1 <= requested_limit <= 500:
-            raise ValueError('limit must be between 1 and 500')
+        query = parse_query(request.args)
         with db_connection() as conn:
-            cursor = conn.cursor(cursor_factory=RealDictCursor)
-            cursor.execute("""
-                SELECT * FROM audit_log
-                ORDER BY created_at DESC
-                LIMIT %s
-            """, (requested_limit,))
-            logs = cursor.fetchall()
-        for log in logs:
-            if log.get('created_at'):
-                log['created_at'] = log['created_at'].isoformat()
-        return jsonify({'status': 'success', 'data': logs})
-    except ValueError as exc:
+            entries, _next = fetch_entries(conn.cursor(cursor_factory=RealDictCursor), query)
+        return jsonify({'status': 'success', 'data': entries})
+    except AuditQueryError as exc:
         return jsonify({'status': 'error', 'message': str(exc)}), 400
     except Exception:
         logger.exception("[AUDIT] Failed to fetch audit log")

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { resumePdf } from '../support/documents.js';
-import { postJob, signIn, uniqueWord, watchForErrors } from '../support/staff.js';
+import { STAFF, postJob, signIn, uniqueWord, watchForErrors } from '../support/staff.js';
 
 // Staff schedule in their own time zone; the form takes a local date and time.
 const TIME_ZONE = 'Asia/Kolkata';
@@ -145,15 +145,40 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
     await expect(details.getByRole('heading', { name: 'Final hiring decision' })).toHaveCount(0);
   });
 
-  await test.step('the admin finds the invitation and the decision email recorded', async () => {
-    const admin = await open('admin');
-    await signIn(admin, 'admin');
-    await admin.getByRole('tab', { name: /Email/ }).click();
-    const rows = admin.getByRole('table', { name: 'Email delivery activity' })
+  const admin = await test.step('the admin finds the invitation and the decision email recorded', async () => {
+    const page = await open('admin');
+    await signIn(page, 'admin');
+    await page.getByRole('tab', { name: /Email/ }).click();
+    const rows = page.getByRole('table', { name: 'Email delivery activity' })
       .getByRole('row').filter({ hasText: candidate.email });
     // DEMO_MODE records email instead of sending it, and logs it as sent.
     await expect(rows.filter({ hasText: 'Assessment Invitation' }).filter({ hasText: /sent/i })).toHaveCount(1);
     await expect(rows.filter({ hasText: 'Final Decision' }).filter({ hasText: /sent/i })).toHaveCount(1);
+    return page;
+  });
+
+  await test.step('the admin finds each hiring step in the audit trail', async () => {
+    await admin.getByRole('tab', { name: 'Audit trail' }).click();
+    const trail = admin.getByRole('table', { name: 'Administrative audit trail' });
+    const latest = (action) => trail.getByRole('row').filter({ hasText: action }).first();
+    await expect(trail.getByRole('row').filter({ hasText: 'create job posting' }).filter({ hasText: job.title }))
+      .toContainText(STAFF.admin.email);
+    // The trail is newest first, so this run's steps lead their kind.
+    await expect(latest('schedule assessment')).toContainText(STAFF.interviewer.email);
+    await expect(latest('schedule assessment')).toContainText('candidate status from applied → to under_review');
+    await expect(latest('claim assessment')).toContainText(STAFF.proctor.email);
+    await expect(latest('accept assessment rules')).toContainText('Candidate');
+    const decision = latest('final decision');
+    await expect(decision).toContainText(STAFF.interviewer.email);
+    await expect(decision).toContainText('final decision from none → to Hire');
+    await expect(decision).toContainText('final rationale changed');
+    await expect(decision).toContainText('Mozilla/5.0');
+
+    await admin.getByRole('combobox', { name: 'Action' }).click();
+    await admin.getByRole('option', { name: 'final decision' }).click();
+    await admin.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(trail.getByRole('row').filter({ hasText: 'claim assessment' })).toHaveCount(0);
+    await expect(latest('final decision')).toContainText(STAFF.interviewer.email);
   });
 
   for (const check of errorChecks) check();

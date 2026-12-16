@@ -13,6 +13,7 @@ from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 from psycopg2.extras import RealDictCursor
 
+import audit_trail
 from assessment_db import (
     RULES_ACCEPTANCE_COLUMNS,
     RULES_ACCEPTANCE_JOIN,
@@ -596,6 +597,16 @@ def assign_assessment():
             RETURNING id, proctor_id
         """, (user_id, scheduled_assessment_id))
         assigned = dict(cursor.fetchone())
+        # Claiming an assessment that is already yours changes nothing.
+        if scheduled["proctor_id"] != user_id:
+            audit_trail.record(
+                cursor, "claim_assessment",
+                entity_type="scheduled_assessment", entity_id=scheduled_assessment_id,
+                actor_id=user_id,
+                changes=audit_trail.changes(
+                    {"proctor_id": scheduled["proctor_id"]}, {"proctor_id": user_id}
+                ),
+            )
     return jsonify({"status": "success", "message": "Assessment assigned", "data": assigned})
 
 
