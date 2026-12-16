@@ -5,16 +5,15 @@ Protected routes requiring JWT authentication with 'interviewer' role
 """
 
 import json
-import os
 from contextlib import suppress
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
-from urllib.parse import urlsplit
 from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
+from frontend_url import frontend_base_url
 from db_config import db_connection, get_connection, return_connection
 from candidate_db import (
     attach_other_applications,
@@ -53,23 +52,13 @@ logger = logging.getLogger(__name__)
 # Create blueprint for interviewer routes
 interviewer_bp = Blueprint('interviewer', __name__)
 
-_DEVELOPMENT_ENVIRONMENTS = {'dev', 'development', 'local', 'test'}
 _HIRING_REVIEW_ROLES = {'interviewer', 'recruiter', 'sector_admin'}
 _SECTOR_SCOPED_REVIEW_ROLES = {'recruiter', 'sector_admin'}
 
 
 def _assessment_frontend_url():
     """Return a trusted base URL for bearer-style candidate links."""
-    frontend_url = os.environ.get('FRONTEND_URL', '').strip().rstrip('/')
-    if frontend_url:
-        parsed = urlsplit(frontend_url)
-        if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
-            raise RuntimeError('FRONTEND_URL must be a valid HTTP or HTTPS URL')
-        return frontend_url
-    app_env = os.environ.get('APP_ENV', 'production').strip().lower()
-    if app_env in _DEVELOPMENT_ENVIRONMENTS:
-        return 'http://localhost:5173'
-    raise RuntimeError('FRONTEND_URL must be configured outside development')
+    return frontend_base_url()
 
 
 def _normalise_skill_values(raw_skills):

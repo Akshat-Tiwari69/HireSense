@@ -70,3 +70,26 @@ describe('LoginPage workspaces', () => {
     expect(await screen.findByText(workspace)).toBeInTheDocument();
   });
 });
+
+describe('LoginPage password help', () => {
+  beforeEach(() => {
+    api.get.mockReset();
+    api.post.mockReset();
+  });
+
+  it('links to a password reset', async () => {
+    api.get.mockResolvedValue({ data: { demo_mode: false } });
+    renderLogin();
+
+    expect(screen.getByRole('link', { name: 'Forgot password?' })).toHaveAttribute('href', '/forgot-password');
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/health'));
+  });
+
+  it('leaves the link out of the demo, which sends no email', async () => {
+    api.get.mockResolvedValue({ data: { demo_mode: true } });
+    renderLogin();
+
+    expect(await screen.findByRole('button', { name: /Continue as Admin/ })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Forgot password?' })).not.toBeInTheDocument();
+  });
+});

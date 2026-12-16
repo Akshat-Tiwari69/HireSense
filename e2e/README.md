@@ -11,6 +11,7 @@ and nothing deploys unless they pass.
 | `tests/hiring-flow.spec.js` | The whole path from application to hire: a job is posted, an applicant applies with a resume, the interviewer schedules the assessment, a proctor claims it, the candidate opens the emailed link, passes the camera check, answers and submits, the interviewer hires, and the invitation and decision emails are recorded. |
 | `tests/staff-dashboards.spec.js` | The admin, interviewer and proctor workspaces open, and every admin and proctor tab loads without a server error. |
 | `tests/bulk-upload.spec.js` | The admin's resume import takes a ZIP of PDFs and adds each candidate. |
+| `tests/staff-password.spec.js` | A staff member changes their password from the workspace: this tab stays signed in, their other session ends, and only the new password signs in. It uses the super admin account, which no other test uses, and puts the old password back. |
 
 ## What is real and what is not
 
@@ -62,8 +63,8 @@ Optional settings:
 
 Every run adds candidates with new names, so the tests can run again without
 step 3; run it when you want an empty database. Staff sign in through the API
-once per run (`global-setup.js`) and the hiring flow signs in through the form,
-which stays under the limit of 10 sign-ins a minute. Repeating the hiring flow
+once per run (`global-setup.js`), and the hiring flow and the password test sign
+in through the form: 8 sign-ins a run, under the limit of 10 a minute. Repeating the hiring flow
 (`--repeat-each`) or starting runs back to back can pass that limit; a refused
 sign-in fails within 20 seconds and says which role it was.
 
