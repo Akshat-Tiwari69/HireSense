@@ -100,9 +100,72 @@ service receives only the restricted Supabase application connection; automatic
 deployments never receive the administrator database URL. The systemd unit also
 removes `DATABASE_ADMIN_URL` even if it is accidentally left in the environment
 file. Likewise, pushes to
-`main` automatically deploy application releases only. Changes to Caddy,
-systemd, the root-owned deployment command, or database migrations require a
-separate audited administrator install.
+`main` deploy the application and its Caddy site file, within the limits in
+[Caddy](#caddy). Changes to Caddy's root file, systemd, the root-owned
+deployment command, or database migrations require a separate audited
+administrator install.
+
+### Caddy
+
+Every deploy installs the release's `deploy/Caddyfile.hiresense` as
+`/etc/caddy/sites.d/hiresense.caddy` when it differs from the installed file
+and the site policy allows it. Caddy on this host serves other projects' sites
+too and holds their certificates, so the policy (`deploy/caddy_site_policy.py`,
+installed by hand as `/usr/local/lib/hiresense-deploy/caddy_site_policy.py` and
+never taken from the release it judges) lets the file change only how
+HireSense's own host is served:
+
+- site blocks for the hosts of the installed file only, on ports 443 and 80;
+- no `import`, `{$VAR}`, `{env.*}` or `{file.*}`, global options, snippets,
+  `tls`, `log`, `bind` or error routes;
+- `reverse_proxy` only to `127.0.0.1:5000`, files only from
+  `/opt/hiresense/current/frontend/dist`, and only plain handlers and matchers
+  (headers, encoding, rewrites, redirects, static answers; no templates,
+  metrics or expressions).
+
+The policy adapts the file with `caddy adapt` and checks it with
+`caddy validate`, both as `nobody`. A refused file stops the deploy before
+anything changes, with the reasons in the deploy log. Otherwise the deploy:
+
+1. switches the release and waits for the backend to be ready, as before;
+2. keeps the installed site file as
+   `/var/lib/hiresense-deploy/hiresense.caddy.previous`, installs the new one
+   and runs `systemctl reload caddy` (Caddy keeps its running configuration
+   when it refuses a reload);
+3. smoke-tests the site through Caddy on this host, as the `hiresense` user:
+   `deploy/check_public_site.py --after-deploy --connect-to 127.0.0.1
+   --expect-headers-from deploy/Caddyfile.hiresense https://HOST/` checks
+   readiness, the home page and its hashed script, a client-side route, a
+   Socket.IO handshake, and every header the site file sets or removes.
+
+If a step fails, the deploy puts the previous site file back, reloads Caddy and
+returns to the previous release. The release's frontend build may hold only
+plain files and directories, because Caddy reads it with its own rights.
+
+A change the policy refuses, such as a new host name, is installed by hand:
+
+```bash
+sudo install -m 0644 -o root -g root /opt/hiresense/current/deploy/Caddyfile.hiresense \
+  /etc/caddy/sites.d/hiresense.caddy
+sudo caddy validate --config /etc/caddy/Caddyfile.root --adapter caddyfile
+sudo systemctl reload caddy
+```
+
+The deploy command, the policy and the migration command never update
+themselves. Install all three from the release being deployed, and again when a
+release changes them:
+
+```bash
+release=/opt/hiresense/current
+sudo install -m 0755 -o root -g root "$release/deploy/deploy-hiresense" /usr/local/sbin/deploy-hiresense
+sudo install -D -m 0644 -o root -g root "$release/deploy/caddy_site_policy.py" \
+  /usr/local/lib/hiresense-deploy/caddy_site_policy.py
+sudo install -m 0700 -o root -g root "$release/deploy/hiresense-db-upgrade" /usr/local/sbin/hiresense-db-upgrade
+```
+
+Before the first deploy with the policy, compare the installed site file with
+the release's (`sudo sha256sum` both): the next deploy replaces a hand-edited
+file with the one in git.
 
 ### Schema migrations
 
@@ -114,9 +177,27 @@ migration therefore fails its readiness check and the deploy rolls it back
 instead of serving errors. A database ahead of the release reports `"ahead"` and
 stays ready, so rolling back remains possible.
 
-Migrations keep the running release working, so apply them before merging. From
-an administrator shell with a checkout of the commit you are about to merge and
-the backend requirements installed:
+Migrations keep the running release working, so apply them before merging. In
+your own SSH session, give the commit you are about to merge (the pull
+request's head):
+
+```bash
+sudo hiresense-db-upgrade <40-character-git-sha>
+```
+
+It prepares that commit's release without activating it, asks for the
+Supabase `postgres` password at a hidden prompt, derives the administrator URL
+from the runtime `DATABASE_URL` in the environment file, and runs the release's
+own `run_migration.py --status`, then `--upgrade` when the database needs it,
+then `--status` again. Each runs as a throwaway system user (systemd-run
+`DynamicUser`) that can read the release and gets both URLs on its standard
+input, never in its command line. Every step and its output, never a password,
+goes to `/var/log/hiresense-db-upgrade.log` and to the journal
+(`journalctl -t hiresense-db-upgrade`). `sudo hiresense-db-upgrade --check <sha>`
+tests the install without the password or the database.
+
+Without that command, for example from another machine, run the migration
+command from a checkout of the commit with the backend requirements installed:
 
 ```bash
 read -rs -p 'DATABASE_ADMIN_URL: ' DATABASE_ADMIN_URL && echo && export DATABASE_ADMIN_URL
@@ -128,8 +209,10 @@ unset DATABASE_ADMIN_URL DATABASE_URL
 ```
 
 Both URLs need `sslmode=verify-full`, with `sslrootcert` pointing at a local copy
-of Supabase's CA certificate. If a merge deployed first and rolled back, run
-`--upgrade`, then run the **Quality and deploy** workflow on `main` again.
+of Supabase's CA certificate. If a merge deployed first, its readiness check
+fails with `"schema": "behind"`, the deploy rolls back and prints the
+`hiresense-db-upgrade` command for that release; run it, then run the
+**Quality and deploy** workflow on `main` again.
 
 A database installed before migrations were tracked has no history yet, and
 counts as the baseline (version 1). Its first `--upgrade` reconciles it with the
@@ -327,9 +410,10 @@ Three layers, each catching what the others cannot:
 - **A heartbeat**: every run pings a Healthchecks.io check, which alerts when the
   pings stop, that is, when the server or the monitor is down.
 - **The `Production health` workflow** checks the public site from GitHub every
-  30 minutes (`deploy/check_public_site.py`): the API is ready and the web app,
-  its script and a client-side route load. It catches DNS, TLS and Caddy
-  failures, and GitHub emails a failed run to whoever last changed its
+  30 minutes (`deploy/check_public_site.py`): the API is ready, the web app,
+  its script and a client-side route load, Socket.IO answers, and the headers
+  match `deploy/Caddyfile.hiresense`. It catches DNS, TLS and Caddy failures,
+  and a server whose Caddy file drifted from git, and GitHub emails a failed run to whoever last changed its
   schedule. Set the repository variable `HIRESENSE_SITE_URL` if the domain
   changes.
 

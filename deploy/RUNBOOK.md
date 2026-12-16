@@ -46,10 +46,40 @@ apart).
 2. `curl -s http://127.0.0.1:5000/api/health/ready` names the cause:
    - `"database": "unavailable"`: Supabase is down (status.supabase.com), the
      pooler host changed, or the CA file at `sslrootcert` is missing.
-   - `"schema": "behind"`: the release needs a migration. Run `--upgrade`
+   - `"schema": "behind"`: the release needs a migration. Run
+     `sudo hiresense-db-upgrade <sha of the release>`
      ([Schema migrations](README.md#schema-migrations)).
 3. A deploy that fails its readiness check rolls itself back; the **Quality
-   and deploy** run on GitHub shows the failed release.
+   and deploy** run on GitHub shows the failed release (see
+   [Failed deploy](#failed-deploy)).
+
+## Failed deploy
+
+The **Quality and deploy** run on GitHub failed at its deploy step (GitHub
+emails whoever pushed). The log's last lines say which step stopped it, and
+every failure after activation leaves the previous release and Caddy file in
+place:
+
+- "The release's Caddy site file was refused": the change reaches beyond
+  HireSense's own site (the reasons are listed). Nothing changed. If it is
+  intended, install it by hand ([Caddy](README.md#caddy)) and run the workflow
+  again.
+- "Caddy refused the release's site file": `caddy validate` accepted the file
+  on its own, but not together with the other sites on the server. Look at
+  `journalctl -u caddy -n 30` for the reason, often a host another site file
+  already defines.
+- "New release failed its readiness check": the answer follows it. For
+  `"schema": "behind"` it prints the `hiresense-db-upgrade` command to run;
+  otherwise see [Backend](#backend).
+- "The public smoke test of HOST failed": the `::error::` lines above it name
+  the check. A Headers line means Caddy sends something other than
+  `deploy/Caddyfile.hiresense` says; Socket.IO means `/socket.io/` no longer
+  reaches the backend.
+- "The deploy failed during activation": an unexpected error; the line before
+  it names the command.
+
+To retry, run the workflow again on `main`, or on the server
+`sudo deploy-hiresense <sha>`.
 
 ## Code runner
 

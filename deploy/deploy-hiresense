@@ -8,8 +8,16 @@ readonly CURRENT="$APP_ROOT/current"
 readonly BUILD_USER=hiresense-build
 readonly BUILD_GROUP=hiresense-build
 readonly DEPLOY_GROUP=hiresense
+readonly SERVICE_USER=hiresense
 readonly REPOSITORY_URL=https://github.com/Akshat-Tiwari69/HireSense.git
 readonly HEALTH_URL=http://127.0.0.1:5000/api/health/ready
+readonly SCHEMA_BEHIND='"schema": *"behind"'
+# A release's Caddy site file replaces the installed one when the site policy
+# allows it (deploy/README.md, "Caddy"). The policy is installed by hand with
+# this command, never taken from the release it judges.
+readonly CADDY_SITE=/etc/caddy/sites.d/hiresense.caddy
+readonly CADDY_POLICY=/usr/local/lib/hiresense-deploy/caddy_site_policy.py
+readonly DEPLOY_STATE=/var/lib/hiresense-deploy
 
 if [[ "$EUID" -ne 0 ]]; then
   echo "deploy-hiresense must run as root." >&2
@@ -108,27 +116,79 @@ else
   trap - EXIT
 fi
 
+# Caddy serves the frontend build with its own rights, which include reading its
+# TLS keys, so the build may hold nothing but plain files and directories.
+dist="$release_dir/frontend/dist"
+if [[ "$(realpath -e -- "$dist" 2>/dev/null)" != "$dist" ]] \
+    || [[ -n "$(find "$dist" ! -type f ! -type d -print -quit)" ]]; then
+  echo "The release's frontend build is missing or holds links or special files; refusing it." >&2
+  exit 77
+fi
+
 if [[ "$prepare_only" == "1" ]]; then
   echo "HireSense release prepared at $release_sha"
   exit 0
 fi
 
-previous_release="$(readlink -f "$CURRENT" 2>/dev/null || true)"
-ln -sfn "$release_dir" "$APP_ROOT/current.next"
-mv -Tf "$APP_ROOT/current.next" "$CURRENT"
+# Check the release's Caddy site file before anything changes: one the policy
+# refuses, or Caddy cannot load, stops the deploy with the live site untouched.
+if [[ ! -f "$CADDY_POLICY" ]]; then
+  echo "The Caddy site policy $CADDY_POLICY is not installed (deploy/README.md, \"Caddy\")." >&2
+  exit 78
+fi
+candidate_site="$release_dir/deploy/Caddyfile.hiresense"
+install_site=0
+if [[ -e "$candidate_site" || -L "$candidate_site" ]]; then
+  if [[ "$(realpath -e -- "$candidate_site" 2>/dev/null)" != "$candidate_site" || ! -f "$candidate_site" ]]; then
+    echo "The release's Caddy site file is not a plain file; refusing the release." >&2
+    exit 77
+  fi
+  if ! cmp -s -- "$candidate_site" "$CADDY_SITE"; then
+    echo "The release changes the Caddy site file; checking it against the site policy."
+    if ! python3 -I "$CADDY_POLICY" check --installed "$CADDY_SITE" --candidate "$candidate_site"; then
+      echo "Deploy stopped before activation; the live release and Caddy are unchanged." >&2
+      exit 1
+    fi
+    install_site=1
+  fi
+fi
 
-if ! systemctl restart hiresense.service; then
+previous_release="$(readlink -f "$CURRENT" 2>/dev/null || true)"
+site_backup=""
+
+rollback() {
+  trap - ERR
+  echo "Rolling back to the previous release." >&2
+  if [[ -n "$site_backup" ]]; then
+    if install -m 0644 -o root -g root -- "$site_backup" "$CADDY_SITE.next" \
+        && mv -Tf -- "$CADDY_SITE.next" "$CADDY_SITE" \
+        && systemctl reload caddy; then
+      echo "Caddy is back on the previous site file." >&2
+    else
+      echo "Caddy could not go back to the previous site file ($site_backup); check it now." >&2
+    fi
+  fi
   if [[ -n "$previous_release" && -d "$previous_release" ]]; then
     ln -sfn "$previous_release" "$APP_ROOT/current.next"
     mv -Tf "$APP_ROOT/current.next" "$CURRENT"
     systemctl restart hiresense.service || true
   fi
+}
+
+trap 'echo "The deploy failed during activation." >&2; rollback' ERR
+ln -sfn "$release_dir" "$APP_ROOT/current.next"
+mv -Tf "$APP_ROOT/current.next" "$CURRENT"
+
+if ! systemctl restart hiresense.service; then
+  echo "The new release did not start." >&2
+  rollback
   exit 1
 fi
 
 ready=0
+readiness=""
 for _attempt in {1..45}; do
-  if curl --fail --silent --show-error --max-time 3 "$HEALTH_URL" >/dev/null; then
+  if readiness="$(curl --fail-with-body --silent --show-error --max-time 3 "$HEALTH_URL" 2>&1)"; then
     ready=1
     break
   fi
@@ -136,14 +196,51 @@ for _attempt in {1..45}; do
 done
 
 if [[ "$ready" != "1" ]]; then
-  echo "New release failed its readiness check; rolling back." >&2
-  if [[ -n "$previous_release" && -d "$previous_release" ]]; then
-    ln -sfn "$previous_release" "$APP_ROOT/current.next"
-    mv -Tf "$APP_ROOT/current.next" "$CURRENT"
-    systemctl restart hiresense.service || true
+  echo "New release failed its readiness check: ${readiness:0:300}" >&2
+  if [[ "$readiness" =~ $SCHEMA_BEHIND ]]; then
+    echo "The database lacks a migration this release needs. Apply it, then deploy again:" >&2
+    echo "  sudo hiresense-db-upgrade $release_sha" >&2
   fi
+  rollback
   exit 1
 fi
+
+if [[ "$install_site" == "1" ]]; then
+  install -d -m 0700 -o root -g root "$DEPLOY_STATE"
+  install -m 0600 -o root -g root -- "$CADDY_SITE" "$DEPLOY_STATE/hiresense.caddy.previous"
+  site_backup="$DEPLOY_STATE/hiresense.caddy.previous"
+  install -m 0644 -o root -g root -- "$candidate_site" "$CADDY_SITE.next"
+  mv -Tf -- "$CADDY_SITE.next" "$CADDY_SITE"
+  if ! systemctl reload caddy; then
+    echo "Caddy refused the release's site file." >&2
+    rollback
+    exit 1
+  fi
+  echo "Installed the release's Caddy site file and reloaded Caddy."
+fi
+
+# The public smoke test: the release's own checker, as the service user, through
+# Caddy and the site's certificate on this host (deploy/check_public_site.py).
+checker="$release_dir/deploy/check_public_site.py"
+if grep -q -e '--after-deploy' -- "$checker" 2>/dev/null; then
+  header_args=()
+  if [[ -f "$candidate_site" ]]; then
+    header_args=(--expect-headers-from "$candidate_site")
+  fi
+  site_hosts="$(python3 -I "$CADDY_POLICY" hosts "$CADDY_SITE")"
+  for host in $site_hosts; do
+    if [[ ! "$host" =~ ^[A-Za-z0-9.-]+$ ]] \
+        || ! runuser -u "$SERVICE_USER" -- python3 -I "$checker" --after-deploy \
+          --connect-to 127.0.0.1 "${header_args[@]}" "https://$host/"; then
+      echo "The public smoke test of $host failed." >&2
+      rollback
+      exit 1
+    fi
+  done
+else
+  echo "This release has no public smoke test; skipped it."
+fi
+trap - ERR
 
 find "$RELEASES" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
   -regex '.*/[0-9a-f]{40}' -printf '%T@ %p\n' \
