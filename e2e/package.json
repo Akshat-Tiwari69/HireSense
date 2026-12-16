@@ -1,0 +1,15 @@
+{
+  "name": "hiresense-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Browser tests of the whole hiring flow against the real backend and a production build.",
+  "engines": {
+    "node": ">=20 <25"
+  },
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

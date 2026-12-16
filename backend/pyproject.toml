@@ -2,6 +2,15 @@
 testpaths = ["tests"]
 addopts = "-q"
 
+# Coverage is measured in CI (pytest --cov) and checked by
+# scripts/check_coverage.py.
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+skip_empty = true
+
 [tool.ruff]
 exclude = ["migrations", "scripts"]
 line-length = 100

@@ -1,7 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent, render, screen, waitFor, within,
+} from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { EditorView } from '@codemirror/view';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AssessmentPage from './AssessmentPage';
 import { loadCodeDraft, saveCodeDraft } from '../lib/codeDrafts';
@@ -304,6 +306,154 @@ describe('AssessmentPage', () => {
       code: `${savedCode}# final`,
     }));
     await waitFor(() => expect(window.localStorage.getItem('hiresense:code-draft:99')).toBeNull());
+  });
+
+  describe('answering', () => {
+    // Moving between sections scrolls to the top, which jsdom does not implement.
+    beforeEach(() => {
+      vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const ANSWER_URL = '/api/interviewee/assessment/99/submit-answer';
+    const COMPLETE_URL = '/api/interviewee/assessment/99/complete';
+    const twoOfEach = () => session({
+      is_resume: true,
+      mcq_questions: [
+        { id: 1, question: 'Which structure is first in, first out?', options: ['Stack', 'Queue', 'Tree', 'Graph'], category: 'data structures' },
+        { id: 2, question: 'Which HTTP status means Not Found?', options: ['200', '301', '404', '500'] },
+      ],
+      psychometric_scenarios: [
+        { id: 11, trait: 'teamwork', scenario: 'A teammate breaks the build.', options: ['Revert quietly', 'Pair on a fix', 'Report them'] },
+        { id: 12, trait: 'resilience', scenario: 'Your design is rejected late.', options: ['Ask what to change', 'Argue', 'Give up'] },
+      ],
+    });
+    // The server's answers: the session on start, then a plain success for every save.
+    const serverAnswers = (data, { failAnswers = false } = {}) => {
+      verifyWith(verification({ already_started: true, assessment_status: 'in_progress', sections: undefined }));
+      api.post.mockImplementation((url) => {
+        if (url === START_URL) return Promise.resolve({ data: { status: 'success', data } });
+        if (url === ANSWER_URL && failAnswers) {
+          return Promise.reject({ response: { data: { message: 'The assessment is no longer active.' } } });
+        }
+        return Promise.resolve({ data: { status: 'success', data: {} } });
+      });
+    };
+    const choose = async (group, option) => {
+      const radio = within(await screen.findByRole('radiogroup', { name: group })).getByRole('radio', { name: new RegExp(option) });
+      fireEvent.click(radio);
+      return radio;
+    };
+
+    it('saves each answer as the server expects and submits once the candidate confirms', async () => {
+      serverAnswers(twoOfEach());
+      renderPage();
+
+      await choose('Answers for question 1', 'Queue');
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith(ANSWER_URL, {
+        type: 'mcq', questionId: 1, answer: 'B', timeSpent: expect.any(Number),
+      }));
+      fireEvent.click(screen.getByRole('button', { name: /Next question/ }));
+      await choose('Answers for question 2', '404');
+      fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
+
+      await choose('Responses for scenario 1', 'Pair on a fix');
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith(ANSWER_URL, {
+        type: 'psychometric', questionId: 11, selectedOption: 1,
+      }));
+      fireEvent.click(screen.getByRole('button', { name: /Next scenario/ }));
+      await choose('Responses for scenario 2', 'Ask what to change');
+      fireEvent.click(screen.getByRole('button', { name: /Submit assessment/ }));
+
+      const confirm = await screen.findByRole('dialog', { name: 'Submit assessment?' });
+      expect(within(confirm).getByText('Every multiple-choice and work-style item has an answer.')).toBeInTheDocument();
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Submit assessment' }));
+
+      expect(await screen.findByRole('heading', { name: 'Assessment submitted' })).toBeInTheDocument();
+      expect(api.post).toHaveBeenCalledWith(COMPLETE_URL);
+      expect(api.post.mock.calls.filter(([url]) => url === ANSWER_URL)).toHaveLength(4);
+      expect(window.sessionStorage.getItem('assessmentToken')).toBeNull();
+    });
+
+    it('warns about unanswered items before submitting', async () => {
+      serverAnswers(twoOfEach());
+      renderPage();
+
+      await choose('Answers for question 1', 'Queue');
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+
+      const confirm = await screen.findByRole('dialog', { name: 'Submit assessment?' });
+      expect(within(confirm).getByText('You still have 3 unanswered items.')).toBeInTheDocument();
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Continue working' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(api.post).not.toHaveBeenCalledWith(COMPLETE_URL);
+    });
+
+    it('takes back an answer the server did not save', async () => {
+      serverAnswers(twoOfEach(), { failAnswers: true });
+      renderPage();
+
+      const queue = await choose('Answers for question 1', 'Queue');
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith(ANSWER_URL, expect.objectContaining({ questionId: 1 })));
+      await waitFor(() => expect(queue).not.toBeChecked());
+      expect(screen.getByText('0 of 2 answered')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Work style/ }));
+      const pair = await choose('Responses for scenario 1', 'Pair on a fix');
+      await waitFor(() => expect(pair).not.toBeChecked());
+    });
+
+    it('records a hidden tab as a proctoring event', async () => {
+      serverAnswers(twoOfEach());
+      renderPage();
+      await screen.findByRole('radiogroup', { name: 'Answers for question 1' });
+
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      try {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await waitFor(() => expect(violationPosts()).toHaveLength(1));
+      } finally {
+        visibility.mockRestore();
+      }
+      expect(violationPosts()[0][1]).toEqual(expect.objectContaining({ violation_type: 'tab_hidden', severity: 'medium' }));
+    });
+
+    it('submits on its own when the server says the time is up', async () => {
+      serverAnswers(twoOfEach());
+      renderPage();
+      await screen.findByRole('radiogroup', { name: 'Answers for question 1' });
+
+      api.get.mockResolvedValue({ data: { status: 'success', data: { remaining_seconds: 0 } } });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(await screen.findByRole('heading', { name: 'Assessment submitted' })).toBeInTheDocument();
+      expect(api.get).toHaveBeenCalledWith('/api/interviewee/assessment/99/remaining-time');
+      expect(api.post).toHaveBeenCalledWith(COMPLETE_URL);
+    });
+  });
+
+  it('runs the code and the examples on the server and shows what came back', async () => {
+    resumeWith(codingSession());
+    api.post.mockImplementation((url) => Promise.resolve({
+      data: {
+        status: 'success',
+        data: url === '/api/interviewee/run-code'
+          ? { output: '3', expected: '3', passed: true }
+          : codingSession(),
+      },
+    }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Run code/ }));
+    expect(await screen.findByText(/Returned: 3/)).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith('/api/interviewee/run-code', {
+      language: 'python', code: savedCode, problem_id: 5, test_case_index: 0,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Run examples/ }));
+    expect(await screen.findByText(/Example 1/)).toBeInTheDocument();
   });
 
   it('explains a missed start window instead of showing the lobby', async () => {
