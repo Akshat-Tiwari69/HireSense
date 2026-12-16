@@ -128,10 +128,49 @@ journalctl --disk-usage
 - Never delete under `/var/lib/hiresense/uploads` by hand: it holds resumes and
   proctoring evidence.
 
+## Backups
+
+"The last good backup finished N hours ago", or "No backup has succeeded yet".
+A night that fails also alerts as a failed `hiresense-backup.service`.
+
+```bash
+journalctl -u hiresense-backup.service -n 60 -o cat
+cat /var/lib/hiresense-backup/status.json
+```
+
+The last lines say which step failed:
+
+- "Could not open the backup repository": the bucket's keys were changed or
+  revoked, the bucket is gone, or the provider is down. For a new, empty
+  bucket, create the repository once with `init` ([Backups](README.md#backups)).
+- "Could not connect to the database" or "Could not dump the database":
+  `BACKUP_DATABASE_URL` in `/etc/hiresense/backup.env` no longer matches the
+  `hiresense_app` password, or Supabase is down. "server version mismatch"
+  means `pg_dump` is older than the database: install the matching
+  `postgresql-client` ([Install the backup](README.md#install-the-backup)).
+- "Row security would hide rows of ...": the access rules of `hiresense_app`
+  are missing. Run `run_migration.py --upgrade`
+  ([Schema migrations](README.md#schema-migrations)).
+- "Some files could not be read": a file changed or vanished during the
+  backup, which the next night fixes. If it repeats, the unit lost
+  `CAP_DAC_READ_SEARCH`: reinstall `deploy/hiresense-backup.service`.
+- "is too old": install restic 0.16 or newer.
+
+Run it again with `sudo systemctl start hiresense-backup.service`; a good run
+clears both alerts. If you turn backups off on purpose, also delete
+`/var/lib/hiresense-backup/status.json`, or the monitor keeps expecting them.
+
+A failed `hiresense-backup-drill.service` means the latest backup could not be
+restored or is incomplete; `journalctl -u hiresense-backup-drill.service -n 40
+-o cat` says why. "files the database points at are not in the backup" lists
+them: if they are missing from `/var/lib/hiresense/uploads` too, they were lost
+before the backup ran, so find out how. Otherwise run a backup, then the drill
+again ([RESTORE.md](RESTORE.md#drills)).
+
 ## Failed timer job
 
-A unit such as `hiresense-demo-reset.service` or `hiresense-backup.service`
-failed.
+A unit such as `hiresense-demo-reset.service` failed (backups and the restore
+drill are under [Backups](#backups)).
 
 ```bash
 systemctl status UNIT

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check every quarter that the HireSense backup restores
+
+[Timer]
+# The 8th of January, April, July and October, 04:15 India time, after the
+# night's backup and the demo reset.
+OnCalendar=*-01,04,07,10-08 04:15:00 Asia/Kolkata
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

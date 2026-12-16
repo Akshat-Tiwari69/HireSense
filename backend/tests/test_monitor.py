@@ -5,6 +5,7 @@ import importlib.util
 import json
 import sys
 import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -38,8 +39,8 @@ def _metrics(server_errors=0, email_failures=0, tasks=None, database="ok"):
     }
 
 
-def _host(ready=READY, metrics=None, units=None, disk=(40.0, 20 * 1024**3, 1)):
-    """Fakes for run_checks: the backend's answers, systemd and the disk."""
+def _host(ready=READY, metrics=None, units=None, disk=(40.0, 20 * 1024**3, 1), backup=None, now=0.0):
+    """Fakes for run_checks: the backend's answers, systemd, the disk and the backup's status."""
     metrics = _metrics() if metrics is None else metrics
     units = units or {}
 
@@ -56,7 +57,8 @@ def _host(ready=READY, metrics=None, units=None, disk=(40.0, 20 * 1024**3, 1)):
             raise disk
         return disk
 
-    return {"fetch": fetch, "units": unit_state, "usage": usage}
+    return {"fetch": fetch, "units": unit_state, "usage": usage, "clock": lambda: now,
+            "backup_status": lambda _path: backup}
 
 
 class _Recorder:
@@ -73,7 +75,7 @@ class _Recorder:
 
 
 def _run(settings, now, recorder, **host):
-    checks = monitor.run_checks(settings, **_host(**host))
+    checks = monitor.run_checks(settings, **_host(now=now, **host))
     log = []
     code = monitor.run_once(
         settings, checks=checks, now=now, senders={"telegram": recorder, "email": recorder},
@@ -182,8 +184,10 @@ def test_a_healthy_host_passes_every_check(tmp_path):
         "email": OK,
         "tasks": OK,
         "disk:/": OK,
+        "backup": OK,
         "unit:hiresense-demo-reset.service": OK,
         "unit:hiresense-backup.service": OK,
+        "unit:hiresense-backup-drill.service": OK,
         "unit:hiresense-runner.service": OK,
         "unit:hiresense-runner.socket": OK,
     }
@@ -345,6 +349,7 @@ def test_checks_no_longer_configured_are_forgotten(tmp_path):
         {"MONITOR_DISK_PERCENT": "120"},
         {"MONITOR_READY_FAILURES": "two"},
         {"MONITOR_REMIND_HOURS": "0"},
+        {"MONITOR_BACKUP_MAX_AGE_HOURS": "1"},
     ],
 )
 def test_bad_settings_stop_the_monitor(environ, capsys):
@@ -492,3 +497,67 @@ def test_the_monitor_needs_only_the_system_python():
         if isinstance(node, ast.ImportFrom) and node.module and node.level == 0
     }
     assert modules <= sys.stdlib_module_names | {"__future__"}, modules
+
+
+# ---------------------------------------------------------------- backups
+
+BACKUP_AT = datetime(2026, 12, 15, 20, 47, tzinfo=timezone.utc).timestamp()  # 02:17 in India
+
+
+def _backup_status(finished_at, *, failed=None):
+    status = {"last_success": {"finished_at": finished_at, "snapshot": "1a2b3c4d", "files": 120,
+                               "bytes": 50 * 1024**2}}
+    status["last_run"] = ({"ok": False, "error": failed} if failed
+                          else {"ok": True, "finished_at": finished_at})
+    return status
+
+
+def test_backups_that_stop_succeeding_alert_with_the_reason_and_recover(tmp_path):
+    settings = _settings(tmp_path, **TELEGRAM)
+    alerts = _Recorder()
+    good = _backup_status("2026-12-15T20:47:00+00:00")
+    failed = _backup_status("2026-12-15T20:47:00+00:00",
+                            failed="Could not store the backup: connection refused")
+
+    _run(settings, BACKUP_AT + 3600, alerts, backup=good)
+    _run(settings, BACKUP_AT + 29 * 3600, alerts, backup=failed)  # the failed unit alerts for that night
+    assert alerts.messages == []
+
+    _run(settings, BACKUP_AT + 31 * 3600, alerts, backup=failed)
+    subject, text = alerts.messages[0]
+    assert subject == "[HireSense] PROBLEM: Backups"
+    assert ("The last good backup finished 31 hours ago (16 Dec 2026, 02:17 IST). "
+            "The last run failed: Could not store the backup: connection refused.") in text
+
+    _run(settings, BACKUP_AT + 32 * 3600, alerts, backup=_backup_status("2026-12-17T03:47:00+00:00"))
+    assert alerts.messages[-1][0] == "[HireSense] RECOVERED: Backups"
+
+
+def test_a_server_without_backups_is_not_nagged_but_a_first_failed_backup_is(tmp_path):
+    settings = _settings(tmp_path)
+    result = monitor.check_backup(settings, 0.0, read=lambda _path: None)
+    assert (result.status, result.detail) == (OK, "Not set up on this server.")
+
+    first = {"last_run": {"ok": False, "error": "Could not dump the database: password authentication failed"}}
+    result = monitor.check_backup(settings, 0.0, read=lambda _path: first)
+    assert (result.status, result.detail) == (PROBLEM, (
+        "No backup has succeeded yet. The last run failed: Could not dump the database: "
+        "password authentication failed."))
+
+
+def test_the_backup_status_file_is_read_from_disk(tmp_path):
+    status_path = tmp_path / "status.json"
+    settings = _settings(tmp_path, MONITOR_BACKUP_STATUS=str(status_path))
+    assert monitor.check_backup(settings, 0.0).detail == "Not set up on this server."
+
+    status_path.write_text("{not json")
+    assert monitor.check_backup(settings, 0.0).status == UNKNOWN
+
+    status_path.write_text(json.dumps(_backup_status("2026-12-15T20:47:00+00:00")))
+    result = monitor.check_backup(settings, BACKUP_AT + 2 * 3600)
+    assert (result.status, result.detail) == (
+        OK, "Last good backup 1a2b3c4d finished 16 Dec 2026, 02:17 IST: 120 files, 50.0 MB.")
+
+
+def test_the_quarterly_restore_drill_is_watched_by_default(tmp_path):
+    assert "hiresense-backup-drill.service" in _settings(tmp_path).units

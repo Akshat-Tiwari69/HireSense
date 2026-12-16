@@ -1,0 +1,55 @@
+[Unit]
+Description=Back up the HireSense database and uploads off this server
+Documentation=https://github.com/Akshat-Tiwari69/HireSense/blob/main/deploy/RESTORE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Its own account: the application cannot read the backup keys, and this job
+# cannot write the uploads. Settings come from /etc/hiresense/backup.env, which
+# systemd reads as root.
+User=hiresense-backup
+Group=hiresense-backup
+EnvironmentFile=/etc/hiresense/backup.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=RESTIC_CACHE_DIR=/var/cache/hiresense-backup
+ExecStart=/usr/bin/python3 -I /usr/local/lib/hiresense-backup/hiresense_backup.py run
+# status.json there is read by the monitor; the dump's own folder is private.
+StateDirectory=hiresense-backup
+StateDirectoryMode=0755
+CacheDirectory=hiresense-backup
+CacheDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=6h
+# The API keeps priority on the one-vCPU host.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=1G
+
+# Reads every upload whatever its owner (the API writes them 0600), and is kept
+# away from the secrets it has no use for.
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+InaccessiblePaths=-/etc/hiresense/hiresense.env -/etc/hiresense/monitor.env -/etc/shadow -/etc/gshadow -/etc/ssh -/etc/sudoers -/etc/sudoers.d -/var/lib/caddy -/opt/hiresense/repository.git

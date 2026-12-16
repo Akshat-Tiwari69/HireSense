@@ -11,7 +11,9 @@ the system Python (3.10 or newer) and reads its settings from the environment
   email         emails that failed to send in the last 30 minutes
   tasks         due background work (resume screening, AI help) that has not started
   disk:<path>   used space
-  unit:<name>   a timer job (demo reset, backup) or the code runner that failed
+  backup        the last good backup is recent (once backups are set up)
+  unit:<name>   a timer job (demo reset, backup, restore drill) or the code runner
+                that failed
 
 It alerts by Telegram and/or email when a check starts failing, again every
 MONITOR_REMIND_HOURS while it still fails, and when it recovers. Every run also
@@ -50,9 +52,10 @@ except ImportError:  # pragma: no cover - Python 3.8
 
 OK, PROBLEM, UNKNOWN = "ok", "problem", "unknown"
 DEFAULT_UNITS = (
-    "hiresense-demo-reset.service hiresense-backup.service "
+    "hiresense-demo-reset.service hiresense-backup.service hiresense-backup-drill.service "
     "hiresense-runner.service hiresense-runner.socket"
 )
+DEFAULT_BACKUP_STATUS = "/var/lib/hiresense-backup/status.json"
 RUNBOOK = "deploy/RUNBOOK.md"
 # A deploy or restart takes the backend down for a few seconds, so these alert
 # only after MONITOR_READY_FAILURES runs in a row.
@@ -108,6 +111,8 @@ class Settings:
     disk_paths: tuple
     disk_percent: float
     units: tuple
+    backup_status: Path
+    backup_max_age_hours: float
     remind_seconds: int
     time_zone: str
     state_dir: Path
@@ -149,6 +154,8 @@ class Settings:
             disk_paths=tuple(str(environ.get("MONITOR_DISK_PATHS", "/")).split()) or ("/",),
             disk_percent=_number(environ, "MONITOR_DISK_PERCENT", 80.0, 10.0, 99.0, float),
             units=tuple(str(environ.get("MONITOR_UNITS", DEFAULT_UNITS)).split()),
+            backup_status=Path(str(environ.get("MONITOR_BACKUP_STATUS", "")).strip() or DEFAULT_BACKUP_STATUS),
+            backup_max_age_hours=_number(environ, "MONITOR_BACKUP_MAX_AGE_HOURS", 30.0, 2.0, 720.0, float),
             remind_seconds=int(_number(environ, "MONITOR_REMIND_HOURS", 3.0, 0.25, 168.0, float) * 3600),
             time_zone=str(environ.get("MONITOR_TIME_ZONE", "Asia/Kolkata")).strip() or "UTC",
             state_dir=Path(state_dir),
@@ -346,6 +353,56 @@ def check_disks(settings, usage=disk_usage):
     return results
 
 
+def read_backup_status(path):
+    """The backup job's status.json, or None where backups are not set up."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    return json.loads(text)
+
+
+def _timestamp(value):
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def check_backup(settings, now, read=read_backup_status):
+    """A failed night alerts through its unit; this alerts when good backups stop."""
+    title = "Backups"
+    try:
+        status = read(settings.backup_status)
+    except (OSError, ValueError) as error:
+        reason = getattr(error, "strerror", None) or error
+        return Result("backup", title, UNKNOWN, f"Cannot read {settings.backup_status}: {reason}.")
+    if status is None:
+        return Result("backup", title, OK, "Not set up on this server.")
+    if not isinstance(status, dict):
+        return Result("backup", title, UNKNOWN, f"{settings.backup_status} is not the backup job's status.")
+    success = status.get("last_success") if isinstance(status.get("last_success"), dict) else {}
+    last_run = status.get("last_run") if isinstance(status.get("last_run"), dict) else {}
+    failed = ""
+    if last_run.get("ok") is False:
+        failed = " The last run failed: " + str(last_run.get("error") or "no reason recorded").rstrip(".") + "."
+    finished = _timestamp(success.get("finished_at"))
+    if finished is None:
+        return Result("backup", title, PROBLEM, "No backup has succeeded yet." + failed)
+    hours = max(0.0, (now - finished) / 3600)
+    if hours >= settings.backup_max_age_hours:
+        return Result("backup", title, PROBLEM,
+                      f"The last good backup finished {hours:.0f} hours ago "
+                      f"({_clock(finished, settings.time_zone)}).{failed}")
+    return Result("backup", title, OK,
+                  f"Last good backup {success.get('snapshot') or ''} finished "
+                  f"{_clock(finished, settings.time_zone)}: "
+                  f"{success.get('files', 0)} files, {_size(int(success.get('bytes') or 0))}.")
+
+
 def check_units(states):
     results = []
     for unit, state in states.items():
@@ -372,7 +429,8 @@ def _guarded(check, title, function, *args):
     return result if isinstance(result, list) else [result]
 
 
-def run_checks(settings, *, fetch=get_json, units=unit_state, usage=disk_usage):
+def run_checks(settings, *, fetch=get_json, units=unit_state, usage=disk_usage, clock=time.time,
+               backup_status=read_backup_status):
     unit_names = tuple(dict.fromkeys(("hiresense.service", "hiresense-demo-reset.service") + settings.units))
     states = {unit: units(unit) for unit in unit_names}
     demo_reset = states.get("hiresense-demo-reset.service") or {}
@@ -390,6 +448,7 @@ def run_checks(settings, *, fetch=get_json, units=unit_state, usage=disk_usage):
         *_guarded("email", "Email delivery", check_email, metrics, settings),
         *_guarded("tasks", "Background tasks", check_tasks, metrics, settings),
         *_guarded("disk", "Disk space", check_disks, settings, usage),
+        *_guarded("backup", "Backups", check_backup, settings, clock(), backup_status),
         *_guarded("units", "systemd units", check_units, {unit: states[unit] for unit in settings.units}),
     ]
 

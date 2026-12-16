@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up HireSense every night
+
+[Timer]
+# 02:15 India time, an hour before the demo reset (03:30).
+OnCalendar=*-*-* 02:15:00 Asia/Kolkata
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

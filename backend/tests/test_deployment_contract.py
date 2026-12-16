@@ -191,3 +191,53 @@ def test_monitor_install_steps_match_the_unit():
     for heading in ("Backend", "Code runner", "Server errors", "Email delivery",
                     "Background tasks", "Disk space", "Failed timer job", "Heartbeat"):
         assert f"## {heading}" in runbook, heading
+
+
+def test_backups_run_nightly_with_their_own_account_and_only_the_access_they_need():
+    unit = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-backup.service").read_text())
+    timer = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-backup.timer").read_text())
+
+    assert unit["Type"] == ["oneshot"]
+    assert unit["User"] == ["hiresense-backup"]
+    # Missing settings fail the unit, and a failed unit alerts.
+    assert unit["EnvironmentFile"] == ["/etc/hiresense/backup.env"]
+    assert unit["ExecStart"] == [
+        "/usr/bin/python3 -I /usr/local/lib/hiresense-backup/hiresense_backup.py run"
+    ]
+    # It reads uploads the API wrote as 0600, and can do nothing else as root could.
+    assert unit["AmbientCapabilities"] == unit["CapabilityBoundingSet"] == ["CAP_DAC_READ_SEARCH"]
+    assert unit["NoNewPrivileges"] == ["true"]
+    assert unit["ProtectSystem"] == ["strict"]
+    hidden = unit["InaccessiblePaths"][0].split()
+    for secret in ("-/etc/hiresense/hiresense.env", "-/etc/hiresense/monitor.env", "-/etc/shadow"):
+        assert secret in hidden
+    # The monitor (another account) reads status.json there.
+    assert unit["StateDirectoryMode"] == ["0755"]
+    assert timer["OnCalendar"] == ["*-*-* 02:15:00 Asia/Kolkata"]
+    assert timer["Persistent"] == ["true"]
+
+
+def test_the_quarterly_restore_drill_never_touches_live_data():
+    unit = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-backup-drill.service").read_text())
+    timer = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-backup-drill.timer").read_text())
+
+    assert unit["ExecStart"] == [
+        "/usr/bin/python3 -I /usr/local/lib/hiresense-backup/hiresense_backup.py drill"
+    ]
+    assert unit["CapabilityBoundingSet"] == [""]
+    assert unit["PrivateTmp"] == ["true"]  # the restored copy is deleted with the unit's /tmp
+    assert "-/var/lib/hiresense" in unit["InaccessiblePaths"][0].split()
+    assert timer["OnCalendar"] == ["*-01,04,07,10-08 04:15:00 Asia/Kolkata"]
+
+
+def test_backup_install_and_restore_steps_match_the_units():
+    readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text()
+    restore = (REPOSITORY_ROOT / "deploy" / "RESTORE.md").read_text()
+    runbook = (REPOSITORY_ROOT / "deploy" / "RUNBOOK.md").read_text()
+
+    assert "/usr/local/lib/hiresense-backup/hiresense_backup.py" in readme
+    assert "deploy/backup/backup.env.example" in readme
+    assert "useradd --system" in readme and "hiresense-backup" in readme
+    assert "restore-database" in restore and "run_migration.py --upgrade" in restore
+    assert "password manager" in restore
+    assert "## Backups" in runbook

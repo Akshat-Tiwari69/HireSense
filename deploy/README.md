@@ -318,8 +318,9 @@ Three layers, each catching what the others cannot:
   every minute. It alerts by Telegram and/or email when the backend stops
   answering or is not ready, the code runner breaks, requests fail with HTTP 5xx
   (5 or more in 5 minutes), an email fails to send, queued background work
-  stops moving (10 minutes), the disk passes 80%, or a timer job (the demo
-  reset, backups) or the runner's units fail. A stopped backend alerts within
+  stops moving (10 minutes), the disk passes 80%, the last good backup is more
+  than 30 hours old, or a timer job (the demo reset, backups, the restore drill)
+  or the runner's units fail. A stopped backend alerts within
   three minutes. It alerts once when a check starts failing, every three hours
   while it still fails, and once when it recovers. The nightly demo reset does
   not count as an outage.
@@ -420,6 +421,106 @@ sudo install -D -m 0644 -o root -g root deploy/journald-hiresense.conf \
   /etc/systemd/journald.conf.d/hiresense.conf
 sudo systemctl restart systemd-journald
 ```
+
+## Backups
+
+Every night at 02:15 India time, `hiresense-backup.timer` backs up the database
+and the upload folder (resumes, question-bank files and proctoring screenshots)
+to a bucket off this server:
+
+- **One moment.** The database is dumped first (pg_dump, as `hiresense_app`),
+  checked and read back in full, then stored with the upload folder in one
+  restic snapshot, so every file a row points at is in the same backup.
+- **Encrypted.** restic encrypts everything with `RESTIC_PASSWORD` before it
+  leaves the server; the storage provider only ever holds encrypted data.
+- **Kept** 7 daily, 4 weekly and 6 monthly (`BACKUP_KEEP_*`); older ones are
+  removed. Each night also reads 5% of the stored data back to check it.
+- **Watched.** A failed night alerts through the monitor, and so does a last
+  good backup older than 30 hours. Every quarter
+  `hiresense-backup-drill.timer` restores the latest backup into a temporary
+  folder and checks it.
+
+How to restore, and the drill log, are in [RESTORE.md](RESTORE.md).
+
+Not in the backup: `/etc/hiresense/*.env` (keep those secrets in your password
+manager), the systemd and Caddy files (they are in this repository) and the
+releases (rebuilt from Git). Supabase's own daily backups (Pro plan and up,
+kept 7 days, restorable only into the same project) are a second line; the free
+plan has none. Backups keep data for up to 6 months after it is deleted from
+HireSense; lower `BACKUP_KEEP_MONTHLY` if your retention policy needs less.
+
+### Choose a bucket
+
+Any S3-compatible bucket works. Use a private bucket for these backups only.
+
+- **Backblaze B2** is the safer choice. Set the bucket's lifecycle to keep
+  prior versions for 30 days, and give the server a key that cannot delete,
+  limited to that bucket (B2 command-line tool 4 or newer):
+
+  ```bash
+  b2 key create --bucket BUCKET hiresense-backup listBuckets,listFiles,readFiles,writeFiles
+  ```
+
+  restic then hides old data instead of deleting it, and B2 deletes hidden data
+  after 30 days, so someone who takes over this server still cannot erase the
+  backups. `RESTIC_REPOSITORY` is `s3:https://s3.REGION.backblazeb2.com/BUCKET`.
+- **Cloudflare R2:** an API token with Object Read and Write on the bucket,
+  `RESTIC_REPOSITORY=s3:https://ACCOUNT_ID.r2.cloudflarestorage.com/BUCKET` and
+  `AWS_DEFAULT_REGION=auto`. Its tokens can always delete.
+- **Amazon S3:** an IAM user limited to the bucket.
+
+### Install the backup
+
+restic 0.16 or newer (`apt install restic` on Ubuntu 24.04 and Debian 13; on
+older releases, the binary from restic's GitHub releases page) and a PostgreSQL
+client at least as new as the database: compare `pg_dump --version` with
+`SHOW server_version;` in Supabase's SQL editor. If the client is older (Ubuntu
+24.04 ships 16, and Supabase's current platform runs 17), install the matching
+`postgresql-client-17` from the PostgreSQL apt repository
+(`sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh`).
+
+Then, as an administrator change from the release being deployed:
+
+```bash
+sudo apt install restic postgresql-client
+sudo useradd --system --no-create-home --home-dir /nonexistent \
+  --shell /usr/sbin/nologin hiresense-backup
+cd /opt/hiresense/current
+sudo install -D -m 0644 -o root -g root deploy/backup/hiresense_backup.py \
+  /usr/local/lib/hiresense-backup/hiresense_backup.py
+sudo install -m 0600 -o root -g root deploy/backup/backup.env.example /etc/hiresense/backup.env
+sudoedit /etc/hiresense/backup.env    # bucket, password, keys, BACKUP_DATABASE_URL
+sudo install -m 0644 -o root -g root deploy/hiresense-backup.service \
+  deploy/hiresense-backup.timer deploy/hiresense-backup-drill.service \
+  deploy/hiresense-backup-drill.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+`deploy/backup/backup.env.example` explains every setting. Generate the
+password with `openssl rand -base64 32`, and store it, the repository address
+and the bucket's keys in your password manager now: they are all you need to
+restore on a new server. Create the repository, make the first backup, prove it
+restores, then start both timers:
+
+```bash
+sudo systemd-run --pipe --wait --quiet -p User=hiresense-backup \
+  -p EnvironmentFile=/etc/hiresense/backup.env -p CacheDirectory=hiresense-backup \
+  -E RESTIC_CACHE_DIR=/var/cache/hiresense-backup \
+  /usr/bin/python3 -I /usr/local/lib/hiresense-backup/hiresense_backup.py init
+sudo systemctl start hiresense-backup.service
+journalctl -u hiresense-backup.service -n 20 -o cat
+sudo systemctl start hiresense-backup-drill.service
+journalctl -u hiresense-backup-drill.service -n 20 -o cat
+sudo systemctl enable --now hiresense-backup.timer hiresense-backup-drill.timer
+```
+
+The same `systemd-run` command with `snapshots` instead of `init` lists the
+backups that are kept. The job runs as its own account, which the application
+cannot read; it can read the uploads (the `CAP_DAC_READ_SEARCH` capability) but
+not change them, and it never sees `hiresense.env`. Like the monitor, releases do
+not update it: when one changes `deploy/backup/` or the units, repeat the
+`install` commands and `sudo systemctl daemon-reload`. When you rotate the
+`hiresense_app` password, change `BACKUP_DATABASE_URL` too.
 
 ## Public demo deployment
 
