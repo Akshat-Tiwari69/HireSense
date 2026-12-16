@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import secrets
+import time
 
 import socketio
 from eventlet.semaphore import Semaphore
 
 from assessment_db import hash_assessment_token
 from db_config import get_connection, return_connection
+from proctoring_ice import ice_configuration
 from security_headers import configured_cors_origins
 from user_db import get_user_by_id, user_auth_version
 
@@ -28,6 +31,8 @@ sio = socketio.Server(
 # {assessment_id: {'candidate': sid | None, 'interviewers': [sid, ...]}}
 active_rooms = {}
 # {sid: {'type': 'candidate'|'interviewer', 'assessment_id': int, ...}}
+# Each interviewer also has a random 'viewer' id. The candidate's browser keeps
+# one video connection per viewer and names it by that id, never by socket id.
 connections = {}
 # Every accepted socket is authenticated during the Engine.IO handshake. Keeping
 # this separate from room membership bounds idle authenticated sockets too.
@@ -36,6 +41,13 @@ _state_lock = Semaphore(1)
 
 # Injected by app.py so handlers can decode staff JWTs in Flask context.
 _flask_app = None
+
+ICE_REQUESTS_PER_MINUTE = 10
+VIDEO_STATES = frozenset({"connecting", "connected", "failed", "closed"})
+VIDEO_ROUTES = frozenset({"direct", "relay"})
+# State changes one socket may log, so a misbehaving page cannot flood the logs.
+MAX_VIDEO_REPORTS = 60
+MAX_VIEWER_ID_LENGTH = 32
 
 
 def init_websocket_server(app):
@@ -77,6 +89,34 @@ def _verify_candidate_token(access_token, assessment_id):
         return cursor.fetchone() is not None
     except Exception:
         logger.exception("Candidate token verification failed for assessment %s", assessment_id)
+        return False
+    finally:
+        if cursor is not None:
+            with contextlib.suppress(Exception):
+                cursor.close()
+        if conn is not None:
+            return_connection(conn)
+
+
+def _assessment_is_live(assessment_id):
+    """Whether the assessment is still running (its token was checked at connect)."""
+
+    conn = None
+    cursor = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT 1
+            FROM assessments a
+                    JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
+            WHERE a.id = %s
+              AND sa.status = 'in_progress'
+              AND a.status IN ('started', 'in_progress')
+        """, (assessment_id,))
+        return cursor.fetchone() is not None
+    except Exception:
+        logger.exception("Assessment status check failed for assessment %s", assessment_id)
         return False
     finally:
         if cursor is not None:
@@ -247,7 +287,10 @@ def disconnect(sid):
     for interviewer_sid in interviewer_notifications:
         sio.emit("candidate_disconnected", {"assessment_id": assessment_id}, room=interviewer_sid)
     if candidate_notification:
-        sio.emit("interviewer_disconnected", {"assessment_id": assessment_id}, room=candidate_notification)
+        sio.emit("interviewer_disconnected", {
+            "assessment_id": assessment_id,
+            "viewer": connection.get("viewer"),
+        }, room=candidate_notification)
 
 
 @sio.event
@@ -268,6 +311,7 @@ def join_as_candidate(sid, data):
 
     join_error = None
     interviewer_sids = []
+    viewers = []
     with _state_lock:
         if sid in connections:
             join_error = "Socket has already joined a proctoring room"
@@ -282,6 +326,11 @@ def join_as_candidate(sid, data):
                 room["candidate"] = sid
                 connections[sid] = {"type": "candidate", "assessment_id": assessment_id}
                 interviewer_sids = list(room.get("interviewers", []))
+                viewers = [
+                    connections[interviewer_sid]["viewer"]
+                    for interviewer_sid in interviewer_sids
+                    if interviewer_sid in connections
+                ]
     if join_error:
         _emit_error(sid, join_error)
         return
@@ -294,8 +343,8 @@ def join_as_candidate(sid, data):
         "role": "candidate",
         "interviewers_present": bool(interviewer_sids),
     }, room=sid)
-    if interviewer_sids:
-        sio.emit("interviewer_joined", {}, room=sid)
+    for viewer in viewers:
+        sio.emit("interviewer_joined", {"viewer": viewer}, room=sid)
 
 
 @sio.event
@@ -320,6 +369,7 @@ def join_as_interviewer(sid, data):
 
     join_error = None
     candidate_sid = None
+    viewer = secrets.token_urlsafe(12)
     with _state_lock:
         if sid in connections:
             join_error = "Socket has already joined a proctoring room"
@@ -333,6 +383,7 @@ def join_as_interviewer(sid, data):
                 "assessment_id": assessment_id,
                 "user_id": user_id,
                 "role": role,
+                "viewer": viewer,
             }
             candidate_sid = room.get("candidate")
     if join_error:
@@ -346,12 +397,45 @@ def join_as_interviewer(sid, data):
         "candidate_present": candidate_sid is not None,
     }, room=sid)
     if candidate_sid:
-        sio.emit("interviewer_joined", {}, room=candidate_sid)
+        sio.emit("interviewer_joined", {"viewer": viewer}, room=candidate_sid)
+
+
+def _viewer_sids(room, viewer):
+    """Interviewer sockets an offer or ICE candidate from the candidate goes to.
+
+    A page from before per-viewer connections sends no viewer, so it reaches
+    every interviewer as it used to.
+    """
+
+    interviewer_sids = list(room.get("interviewers", []))
+    if viewer is None:
+        return interviewer_sids
+    return [
+        interviewer_sid
+        for interviewer_sid in interviewer_sids
+        if connections.get(interviewer_sid, {}).get("viewer") == viewer
+    ]
+
+
+def _viewer_id(data):
+    """The viewer a candidate message names: None, or a string id (else invalid)."""
+
+    viewer = data.get("viewer")
+    if viewer is None:
+        return None
+    if isinstance(viewer, str) and 0 < len(viewer) <= MAX_VIEWER_ID_LENGTH:
+        return viewer
+    raise ValueError("invalid viewer")
 
 
 @sio.event
 def webrtc_offer(sid, data):
     if not isinstance(data, dict) or data.get("offer") is None:
+        _emit_error(sid, "Invalid WebRTC offer")
+        return
+    try:
+        viewer = _viewer_id(data)
+    except ValueError:
         _emit_error(sid, "Invalid WebRTC offer")
         return
     assessment_id = _positive_int(data.get("assessment_id"))
@@ -367,7 +451,7 @@ def webrtc_offer(sid, data):
             and room.get("candidate") == sid
         )
         if authorized:
-            interviewer_sids = list(room.get("interviewers", []))
+            interviewer_sids = _viewer_sids(room, viewer)
     if not authorized:
         _emit_error(sid, "Not authorized for this assessment")
         return
@@ -386,6 +470,7 @@ def webrtc_answer(sid, data):
     assessment_id = _positive_int(data.get("assessment_id"))
     authorized = False
     candidate_sid = None
+    viewer = None
     with _state_lock:
         connection = connections.get(sid, {})
         room = active_rooms.get(assessment_id)
@@ -397,12 +482,14 @@ def webrtc_answer(sid, data):
         )
         if authorized:
             candidate_sid = room.get("candidate")
+            viewer = connection.get("viewer")
     if not authorized:
         _emit_error(sid, "Not authorized for this assessment")
         return
     if candidate_sid:
         sio.emit("webrtc_answer", {
             "assessment_id": assessment_id,
+            "viewer": viewer,
             "answer": data["answer"],
         }, room=candidate_sid)
 
@@ -412,10 +499,16 @@ def ice_candidate(sid, data):
     if not isinstance(data, dict) or data.get("candidate") is None:
         _emit_error(sid, "Invalid ICE candidate")
         return
+    try:
+        viewer = _viewer_id(data)
+    except ValueError:
+        _emit_error(sid, "Invalid ICE candidate")
+        return
     assessment_id = _positive_int(data.get("assessment_id"))
     target = data.get("target", "interviewer")
     routing_error = None
     recipients = []
+    payload = {"assessment_id": assessment_id, "candidate": data["candidate"]}
     with _state_lock:
         connection = connections.get(sid, {})
         room = active_rooms.get(assessment_id)
@@ -428,23 +521,108 @@ def ice_candidate(sid, data):
                 and sender_type == "candidate"
                 and room.get("candidate") == sid
             ):
-                recipients = list(room.get("interviewers", []))
+                recipients = _viewer_sids(room, viewer)
             elif (
                 target == "candidate"
                 and sender_type == "interviewer"
                 and sid in room.get("interviewers", [])
             ):
                 recipients = [room.get("candidate")] if room.get("candidate") else []
+                payload["viewer"] = connection.get("viewer")
             else:
                 routing_error = "Invalid ICE routing target"
     if routing_error:
         _emit_error(sid, routing_error)
         return
     for recipient in recipients:
-        sio.emit("ice_candidate", {
+        sio.emit("ice_candidate", payload, room=recipient)
+
+
+@sio.event
+def get_ice_servers(sid, data):
+    """Acknowledge with this socket's RTCPeerConnection settings.
+
+    TURN credentials are made per request and expire, and only a socket that
+    is still authorized for a running assessment gets them.
+    """
+
+    assessment_id = _positive_int(data.get("assessment_id")) if isinstance(data, dict) else None
+    now = time.monotonic()
+    with _state_lock:
+        identity = authenticated_sockets.get(sid)
+        if (
+            identity is None
+            or assessment_id is None
+            or identity.get("assessment_id") != assessment_id
+        ):
+            return {"error": "Not authorized for this assessment"}
+        window_started, count = identity.get("ice_requests", (now, 0))
+        if now - window_started >= 60:
+            window_started, count = now, 0
+        if count >= ICE_REQUESTS_PER_MINUTE:
+            return {"error": "Too many requests"}
+        identity["ice_requests"] = (window_started, count + 1)
+        identity = dict(identity)
+
+    if identity.get("type") == "candidate":
+        side = "candidate"
+        allowed = _assessment_is_live(assessment_id)
+    else:
+        side = "staff"
+        allowed = _verify_staff_assessment_access(
+            identity.get("user_id"), identity.get("role"), assessment_id
+        )
+    if not allowed:
+        return {"error": "This assessment is not in progress"}
+    return ice_configuration(assessment_id, side)
+
+
+@sio.event
+def video_state(sid, data):
+    """Log a change in one video connection, so failures leave a trace.
+
+    A failure is a network problem, not something the candidate did, so it is
+    kept in the logs and never recorded as a proctoring violation.
+    """
+
+    if not isinstance(data, dict):
+        return
+    assessment_id = _positive_int(data.get("assessment_id"))
+    state = data.get("state")
+    route = data.get("route")
+    try:
+        viewer = _viewer_id(data)
+    except ValueError:
+        return
+    if state not in VIDEO_STATES or (route is not None and route not in VIDEO_ROUTES):
+        return
+    with _state_lock:
+        connection = connections.get(sid)
+        if connection is None or connection.get("assessment_id") != assessment_id:
+            return
+        reports = connection.setdefault("video_reports", {"count": 0, "last": {}})
+        key = viewer if connection.get("type") == "candidate" else None
+        if reports["count"] >= MAX_VIDEO_REPORTS or reports["last"].get(key) == (state, route):
+            return
+        reports["count"] += 1
+        reports["last"][key] = (state, route)
+        side = "candidate" if connection.get("type") == "candidate" else "staff"
+
+    logger.log(
+        logging.WARNING if state == "failed" else logging.INFO,
+        "Proctoring video %s for assessment %s (%s side%s)",
+        state,
+        assessment_id,
+        side,
+        f", {route}" if route else "",
+        extra={
+            "event": "proctoring_video",
             "assessment_id": assessment_id,
-            "candidate": data["candidate"],
-        }, room=recipient)
+            "side": side,
+            "state": state,
+            "route": route,
+        },
+    )
 
 
 @sio.event

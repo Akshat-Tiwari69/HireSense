@@ -11,8 +11,19 @@ vi.mock('../services/api', () => ({
   api: { get: vi.fn(), post: vi.fn() },
 }));
 
+const proctorStream = vi.hoisted(() => ({
+  current: {},
+}));
+
 vi.mock('../hooks/useProctorStream', () => ({
-  useProctorStream: () => ({ mediaStream: null, isStreaming: false, streamError: null }),
+  useProctorStream: () => ({
+    mediaStream: null,
+    isStreaming: false,
+    cameraError: null,
+    connectionError: null,
+    liveVideo: { state: 'idle', route: null, viewers: 0 },
+    ...proctorStream.current,
+  }),
 }));
 
 const START_URL = '/api/interviewee/assessment/start';
@@ -85,8 +96,49 @@ const verifyWith = (data) => api.get.mockResolvedValue({ data: { status: 'succes
 describe('AssessmentPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    proctorStream.current = {};
     window.sessionStorage.setItem('assessmentToken', 'candidate-token');
     window.localStorage.clear();
+  });
+
+  const violationPosts = () => api.post.mock.calls.filter(([url]) => url.endsWith('/violation'));
+
+  it('records a camera problem as a proctoring event', async () => {
+    proctorStream.current = { cameraError: 'Camera access ended during the assessment.' };
+    resumeWith(session({ is_resume: true, proctoring_enabled: true }));
+    renderPage();
+
+    expect(await screen.findByText('Camera access ended during the assessment.')).toBeInTheDocument();
+    await waitFor(() => expect(violationPosts()).toHaveLength(1));
+    expect(violationPosts()[0]).toEqual([
+      '/api/interviewee/assessment/99/violation',
+      expect.objectContaining({ violation_type: 'camera_interrupted', severity: 'high' }),
+    ]);
+  });
+
+  it('shows a failed video connection without recording it against the candidate', async () => {
+    proctorStream.current = {
+      isStreaming: true,
+      connectionError: 'Unable to connect to live proctoring. Retrying automatically.',
+      liveVideo: { state: 'failed', route: null, viewers: 1 },
+    };
+    resumeWith(session({ is_resume: true, proctoring_enabled: true }));
+    renderPage();
+
+    expect(await screen.findByText(/Live video to staff could not connect/)).toBeInTheDocument();
+    expect(screen.getByText('Unable to connect to live proctoring. Retrying automatically.')).toBeInTheDocument();
+    expect(violationPosts()).toEqual([]);
+  });
+
+  it('tells the candidate when staff watch through a relay', async () => {
+    proctorStream.current = {
+      isStreaming: true,
+      liveVideo: { state: 'connected', route: 'relay', viewers: 1 },
+    };
+    resumeWith(session({ is_resume: true, proctoring_enabled: true }));
+    renderPage();
+
+    expect(await screen.findByText('Staff are viewing your camera live, through a relay server.')).toBeInTheDocument();
   });
 
   it('opens the lobby without starting the assessment', async () => {

@@ -9,6 +9,7 @@ from pathlib import Path
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from storage_config import get_upload_root
 from code_runner_config import code_runner_status
+from proctoring_ice import relay_status, report_settings_problems
 from demo_mode import demo_mode_enabled
 from document_text import parse_limits
 
@@ -183,6 +184,7 @@ init_websocket_server(app)  # give websocket server access to app context for JW
 # Wrap Flask app with Socket.IO
 app_with_socketio = socketio.WSGIApp(sio, app)
 logger.info("[PROCTORING] Socket.IO initialized for live video streaming")
+report_settings_problems()  # a wrong TURN setting turns the relay off; say so now
 
 # Close assessments abandoned mid-way (runs only inside the gunicorn worker).
 from assessment_sweeper import start_sweeper
@@ -330,6 +332,7 @@ def readiness_check():
             'database': 'unavailable',
             'schema': 'unknown',
             'code_runner': code_runner_status(),
+            'video_relay': relay_status(),
         }), 503
     finally:
         if conn:
@@ -339,4 +342,5 @@ def readiness_check():
         'database': 'ok',
         'schema': schema,
         'code_runner': code_runner_status(),
+        'video_relay': relay_status(),
     }), 200 if schema_ready else 503

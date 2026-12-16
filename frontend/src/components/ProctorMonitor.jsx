@@ -1,10 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
+import '../lib/nodeProcessShim';
 import SimplePeer from 'simple-peer';
 import { AlertCircle, Loader2, Video, Wifi, WifiOff } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
 import { API_BASE_URL } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  CONNECT_TIMEOUT_MS,
+  iceSettingsAreFresh,
+  peerRoute,
+  requestIceSettings,
+  rtcConfiguration,
+} from '../lib/proctoringVideo';
+
+// ICE candidates that arrive while the connection is still being made.
+const MAX_PENDING_SIGNALS = 64;
 
 const ProctorMonitor = ({ assessmentId, onClose }) => {
   const { token, user } = useAuth();
@@ -12,71 +23,19 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
   const [candidatePresent, setCandidatePresent] = useState(false);
   const [error, setError] = useState(null);
   const [hasActiveStream, setHasActiveStream] = useState(false);
+  // idle, connecting, connected or failed; route is direct or relay once connected.
+  const [video, setVideo] = useState({ state: 'idle', route: null });
 
-  const socketRef = useRef(null);
-  const peerRef = useRef(null);
   const videoRef = useRef(null);
-  const handleOfferRef = useRef(null);
-
-  const destroyPeer = useCallback(() => {
-    if (peerRef.current) {
-      peerRef.current.destroy();
-      peerRef.current = null;
-    }
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setHasActiveStream(false);
-  }, []);
-
-  const handleOffer = useCallback((offer) => {
-    destroyPeer();
-
-    const peer = new SimplePeer({
-      initiator: false,
-      trickle: true,
-      config: {
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' },
-        ],
-      },
-    });
-
-    peerRef.current = peer;
-
-    peer.on('signal', (data) => {
-      if (data.type === 'answer') {
-        socketRef.current?.emit('webrtc_answer', {
-          assessment_id: assessmentId,
-          answer: data,
-        });
-        return;
-      }
-
-      socketRef.current?.emit('ice_candidate', {
-        assessment_id: assessmentId,
-        candidate: data,
-        target: 'candidate',
-      });
-    });
-
-    peer.on('stream', (stream) => {
-      if (!videoRef.current) return;
-      videoRef.current.srcObject = stream;
-      setHasActiveStream(true);
-      setError(null);
-    });
-
-    peer.on('error', () => {
-      setError('The secure video connection could not be established. Ask the candidate to reconnect their camera.');
-      setHasActiveStream(false);
-    });
-
-    peer.signal(offer);
-  }, [assessmentId, destroyPeer]);
-
-  handleOfferRef.current = handleOffer;
 
   useEffect(() => {
+    let cancelled = false;
+    let iceSettings = null;
+    let peer = null;
+    let pendingSignals = [];
+    let offerSerial = 0;
+    let connectTimer = null;
+
     const socket = io(API_BASE_URL, {
       transports: ['websocket', 'polling'],
       auth: {
@@ -86,11 +45,98 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
       },
     });
 
-    socketRef.current = socket;
+    const report = (state, route = null) => {
+      socket.emit('video_state', { assessment_id: assessmentId, state, route });
+    };
 
-    socket.on('connect', () => {
+    // Forget the peer first: simple-peer reports 'close' a moment after
+    // destroy(), and only the current peer's events count.
+    const destroyPeer = () => {
+      const old = peer;
+      peer = null;
+      pendingSignals = [];
+      clearTimeout(connectTimer);
+      old?.destroy();
+      if (videoRef.current) videoRef.current.srcObject = null;
+      setHasActiveStream(false);
+    };
+
+    const handleOffer = async (offer) => {
+      const serial = ++offerSerial;
+      destroyPeer();
+      setError(null);
+      setVideo({ state: 'connecting', route: null });
+      report('connecting');
+      if (!iceSettingsAreFresh(iceSettings)) {
+        iceSettings = await requestIceSettings(socket, assessmentId);
+      }
+      if (cancelled || serial !== offerSerial) return;
+
+      const current = new SimplePeer({
+        initiator: false,
+        trickle: true,
+        config: rtcConfiguration(iceSettings),
+      });
+      peer = current;
+
+      current.on('signal', (data) => {
+        if (data.type === 'answer') {
+          socket.emit('webrtc_answer', { assessment_id: assessmentId, answer: data });
+          return;
+        }
+        socket.emit('ice_candidate', {
+          assessment_id: assessmentId,
+          candidate: data,
+          target: 'candidate',
+        });
+      });
+
+      current.on('stream', (stream) => {
+        if (peer !== current || !videoRef.current) return;
+        videoRef.current.srcObject = stream;
+        setHasActiveStream(true);
+        setError(null);
+      });
+
+      current.on('connect', async () => {
+        if (peer !== current) return;
+        clearTimeout(connectTimer);
+        const route = await peerRoute(current);
+        if (peer !== current) return;
+        setVideo({ state: 'connected', route });
+        report('connected', route);
+      });
+
+      const lose = (state) => {
+        if (peer !== current) return;
+        peer = null;
+        clearTimeout(connectTimer);
+        setHasActiveStream(false);
+        setVideo({ state: 'failed', route: null });
+        report(state);
+        setError(state === 'failed'
+          ? 'The video connection failed. The candidate\'s browser retries on its own; integrity events are still recorded.'
+          : 'The video connection closed. Waiting for the candidate\'s browser to reconnect.');
+      };
+      current.on('error', () => lose('failed'));
+      current.on('close', () => lose('closed'));
+      connectTimer = setTimeout(() => {
+        if (peer !== current) return;
+        lose('failed');
+        current.destroy();
+      }, CONNECT_TIMEOUT_MS);
+
+      current.signal(offer);
+      pendingSignals.forEach((signal) => current.signal(signal));
+      pendingSignals = [];
+    };
+
+    socket.on('connect', async () => {
       setConnected(true);
       setError(null);
+      // Settings come first, so the candidate's offer never waits for them.
+      iceSettings = await requestIceSettings(socket, assessmentId);
+      if (cancelled || !socket.connected) return;
       socket.emit('join_as_interviewer', {
         assessment_id: assessmentId,
         user_id: user?.id,
@@ -108,16 +154,20 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
     });
 
     socket.on('webrtc_offer', (data) => {
-      if (data?.offer) handleOfferRef.current?.(data.offer);
+      if (data?.offer) handleOffer(data.offer);
     });
 
     socket.on('ice_candidate', (data) => {
-      if (peerRef.current && data?.candidate) peerRef.current.signal(data.candidate);
+      if (!data?.candidate) return;
+      if (peer) peer.signal(data.candidate);
+      else if (pendingSignals.length < MAX_PENDING_SIGNALS) pendingSignals.push(data.candidate);
     });
 
     socket.on('candidate_disconnected', () => {
+      offerSerial += 1;
       setCandidatePresent(false);
       destroyPeer();
+      setVideo({ state: 'idle', route: null });
     });
 
     socket.on('error', (data) => {
@@ -130,21 +180,33 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
     });
 
     socket.on('disconnect', () => {
+      offerSerial += 1;
       setConnected(false);
+      destroyPeer();
+      setVideo({ state: 'idle', route: null });
     });
 
     return () => {
+      cancelled = true;
       destroyPeer();
       socket.disconnect();
-      socketRef.current = null;
     };
-  }, [assessmentId, destroyPeer, token, user?.id]);
+  }, [assessmentId, token, user?.id]);
 
-  const streamLabel = hasActiveStream
-    ? 'Camera stream active'
-    : candidatePresent
-      ? 'Candidate connected; preparing stream'
-      : 'Waiting for candidate';
+  let streamLabel = candidatePresent ? 'Candidate connected; waiting for video' : 'Waiting for candidate';
+  if (video.state === 'connecting') streamLabel = 'Connecting video';
+  if (video.state === 'failed') streamLabel = 'Video connection failed';
+  if (video.state === 'connected') {
+    streamLabel = {
+      direct: 'Video connected directly',
+      relay: 'Video connected through relay',
+    }[video.route] || 'Video connected';
+  }
+  const waitingForVideo = video.state === 'connecting' || (candidatePresent && video.state === 'idle');
+  const chipStyle = {
+    connected: 'border-blue-800 bg-blue-950/60 text-blue-300',
+    failed: 'border-red-800 bg-red-950/60 text-red-300',
+  }[video.state] || 'border-slate-700 bg-slate-900 text-slate-300';
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -169,12 +231,8 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
               {connected ? <Wifi className="h-3.5 w-3.5" aria-hidden="true" /> : <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />}
               {connected ? 'Service connected' : 'Service reconnecting'}
             </div>
-            <div className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium ${
-              hasActiveStream
-                ? 'border-blue-800 bg-blue-950/60 text-blue-300'
-                : 'border-slate-700 bg-slate-900 text-slate-300'
-            }`}>
-              {candidatePresent && !hasActiveStream
+            <div className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium ${chipStyle}`}>
+              {waitingForVideo
                 ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 : <Video className="h-3.5 w-3.5" aria-hidden="true" />}
               {streamLabel}
@@ -190,11 +248,17 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
               </div>
             ) : null}
 
-            {!candidatePresent && !error ? (
+            {!error && !hasActiveStream ? (
               <div className="px-6 text-center" aria-live="polite">
                 <Loader2 className="mx-auto h-7 w-7 animate-spin text-blue-300 motion-reduce:animate-none" aria-hidden="true" />
-                <p className="mt-4 text-sm font-medium text-slate-200">Waiting for the candidate</p>
-                <p className="mt-1 text-sm text-slate-500">The camera feed will appear when the assessment session connects.</p>
+                <p className="mt-4 text-sm font-medium text-slate-200">
+                  {candidatePresent ? "Connecting to the candidate's camera" : 'Waiting for the candidate'}
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  {candidatePresent
+                    ? 'When a direct connection is blocked, the video goes through a relay server.'
+                    : 'The camera feed will appear when the assessment session connects.'}
+                </p>
               </div>
             ) : null}
 
