@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in HireSense does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thank you for reporting this. Leave out passwords, tokens, assessment
+        links and anything about real candidates. A security problem goes
+        through the security policy instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Sign in as an interviewer
+        2. Open a candidate and choose Schedule
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options:
+        - Job listings or applying
+        - Candidate assessment
+        - Interviewer or recruiter workspace
+        - Admin workspace
+        - Proctor workspace
+        - Emails
+        - Deployment or server
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: A release such as v1.0.0, a commit, or "the public demo" with the date.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs or screenshots
+      description: >-
+        Backend log lines (they carry a request id), browser console errors or
+        screenshots. Paste logs inside ``` fences.

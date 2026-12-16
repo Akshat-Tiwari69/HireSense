@@ -133,13 +133,27 @@ def test_violation_screenshot_uses_configured_upload_root(monkeypatch, tmp_path)
 
 
 def test_deployment_commands_use_socketio_entry_point():
-    procfile = (BACKEND_DIR / "Procfile").read_text(encoding="utf-8")
-    nixpacks = (BACKEND_DIR / "nixpacks.toml").read_text(encoding="utf-8")
+    repository = BACKEND_DIR.parent
+    service = (repository / "deploy" / "hiresense.service").read_text(encoding="utf-8")
+    browser_tests = (repository / "e2e" / "playwright.config.js").read_text(encoding="utf-8")
+    exec_start = next(line for line in service.splitlines() if line.startswith("ExecStart="))
 
-    for command in (procfile, nixpacks):
-        assert "app:app_with_socketio" in command
-        assert "--worker-class eventlet" in command
-        assert "--workers 1" in command
+    assert "app:app_with_socketio" in exec_start
+    assert "--worker-class eventlet" in exec_start
+    assert "--workers 1" in exec_start
+    # The browser tests start the backend the way production does.
+    for part in ("'app:app_with_socketio'", "'--worker-class', 'eventlet'", "'--workers', '1'"):
+        assert part in browser_tests
+
+
+def test_no_unused_platform_files_or_delete_everything_scripts_return():
+    repository = BACKEND_DIR.parent
+    # Production is the systemd + Caddy setup in deploy/; these configured a
+    # Railway deployment nobody ran or tested (#80).
+    for leftover in ("backend/Procfile", "backend/nixpacks.toml", "backend/runtime.txt",
+                     "frontend/nixpacks.toml", "frontend/server.mjs",
+                     "database/delete_users.py", "database/delete_users.sql"):
+        assert not (repository / leftover).exists(), leftover
 
 
 def test_development_server_disables_raw_eventlet_access_log():

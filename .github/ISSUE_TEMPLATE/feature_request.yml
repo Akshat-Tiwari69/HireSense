@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest a change or something new.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What is hard or impossible today, and for whom?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How it could work. Mockups and examples help.
+    validations:
+      required: true
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who it is for
+      multiple: true
+      options:
+        - Candidates
+        - Interviewers and recruiters
+        - Proctors
+        - Admins
+        - Whoever runs the server
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
