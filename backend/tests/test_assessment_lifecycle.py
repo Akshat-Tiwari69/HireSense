@@ -1,7 +1,9 @@
 """Transaction-level tests for assessment scheduling, responses, and completion."""
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,9 @@ from flask import Flask
 import assessment_db
 import interviewee_answers
 import questions_bank
+
+
+ACCEPTED_AT = datetime(2026, 12, 14, 4, 32, tzinfo=timezone.utc)
 
 
 class ScriptedCursor:
@@ -114,7 +119,10 @@ def test_coding_answer_is_rejected_before_loading_questions_when_runner_is_disab
 def test_fallback_psychometric_scenario_can_be_scored_and_saved(
     monkeypatch, answers_client
 ):
-    scenarios = questions_bank.get_psychometric_scenarios(count=3)
+    # Stored scenarios are shuffled per assessment; grading follows the moved key.
+    scenarios = questions_bank.shuffle_scenario_options(
+        questions_bank.sample_psychometric_scenarios(3)
+    )
     assert all(
         isinstance(scenario.get("optimal_choice"), int)
         and 0 <= scenario["optimal_choice"] < len(scenario["options"])
@@ -172,11 +180,14 @@ def test_start_is_atomic_and_copies_scheduled_job(monkeypatch):
                 "contains": "INSERT INTO assessments",
                 "fetchone": (99,),
             },
+            {"contains": "INSERT INTO audit_log", "rowcount": 1},
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
         ],
     )
 
-    result = assessment_db.start_assessment_by_token("secure-token")
+    result = assessment_db.start_assessment_by_token(
+        "secure-token", rules_version="2026-12-14"
+    )
 
     assert result == {
         "assessment_id": 99,
@@ -190,13 +201,73 @@ def test_start_is_atomic_and_copies_scheduled_job(monkeypatch):
     )
     insert_params = connection.cursor_instance.executions[2][1]
     assert insert_params == (3, 42, 7)
+    # The rules acceptance is recorded in the same transaction as the start.
+    audit_params = connection.cursor_instance.executions[3][1]
+    assert audit_params[2:5] == (
+        assessment_db.RULES_ACCEPTANCE_ACTION, "assessment", 99,
+    )
+    assert json.loads(audit_params[5]) == {
+        "actor": "candidate",
+        "candidate_id": 3,
+        "scheduled_assessment_id": 7,
+        "rules_version": "2026-12-14",
+    }
     schedule_update_sql, schedule_update_params = (
-        connection.cursor_instance.executions[3]
+        connection.cursor_instance.executions[4]
     )
     assert "assessment_id" not in schedule_update_sql
     assert schedule_update_params == (7,)
     assert connection.commits == 1
     assert not connection.cursor_instance.steps
+
+
+def test_a_new_assessment_never_starts_without_accepted_rules(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM scheduled_assessments WHERE access_token_hash = %s FOR UPDATE",
+                "fetchone": (7, 3, 42, "scheduled"),
+            },
+            {
+                "contains": "FROM assessments WHERE scheduled_assessment_id = %s",
+                "fetchone": None,
+            },
+        ],
+    )
+
+    with pytest.raises(assessment_db.AssessmentRulesNotAccepted):
+        assessment_db.start_assessment_by_token("secure-token")
+
+    assert connection.commits == 0
+    assert not connection.cursor_instance.steps
+
+
+def test_resume_needs_no_new_rules_acceptance(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM scheduled_assessments WHERE access_token_hash = %s FOR UPDATE",
+                "fetchone": (7, 3, 42, "in_progress"),
+            },
+            {
+                "contains": "FROM assessments WHERE scheduled_assessment_id = %s",
+                "fetchone": (99, "in_progress", False),
+            },
+            {"contains": "UPDATE assessments SET job_id", "rowcount": 1},
+            {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
+        ],
+    )
+
+    result = assessment_db.start_assessment_by_token("secure-token")
+
+    assert result["assessment_id"] == 99
+    assert result["is_resume"] is True
+    assert not any(
+        "audit_log" in sql for sql, _ in connection.cursor_instance.executions
+    )
+    assert connection.commits == 1
 
 
 def test_resume_rejects_assessment_after_deadline(monkeypatch):
@@ -226,8 +297,8 @@ def test_schedule_creation_persists_job_token_and_candidate_state(monkeypatch):
         monkeypatch,
         [
             {
-                "contains": "SELECT status, sector_id, best_match_job_id FROM candidates",
-                "fetchone": ("applied", 2, 42),
+                "contains": "SELECT status, sector_id, best_match_job_id, applied_job_id FROM candidates",
+                "fetchone": ("applied", 2, 42, 42),
             },
             {"contains": "FROM job_descriptions jd", "fetchone": (42,)},
             {
@@ -249,6 +320,11 @@ def test_schedule_creation_persists_job_token_and_candidate_state(monkeypatch):
     )
 
     assert scheduled_id == 7
+    # The application is assessed for its own job (42): job, sector twice,
+    # applied job twice, best match, candidate.
+    job_sql, job_params = connection.cursor_instance.executions[1]
+    assert job_params == (42, None, None, 42, 42, 42, 3)
+    assert "jd.id = %s OR ( %s IS NULL" in " ".join(job_sql.split())
     insert_params = connection.cursor_instance.executions[3][1]
     assert insert_params[0:4] == (3, 5, 42, "2026-07-14T10:00:00")
     assert insert_params[-1] == hashlib.sha256(b"secure-token").hexdigest()
@@ -319,8 +395,8 @@ def test_schedule_transaction_rejects_an_unavailable_or_unauthorized_job(monkeyp
         monkeypatch,
         [
             {
-                "contains": "SELECT status, sector_id, best_match_job_id FROM candidates",
-                "fetchone": ("applied", 2, 42),
+                "contains": "SELECT status, sector_id, best_match_job_id, applied_job_id FROM candidates",
+                "fetchone": ("applied", 2, 42, 42),
             },
             {
                 "contains": "FROM job_descriptions jd",
@@ -356,8 +432,8 @@ def test_schedule_rejects_candidate_with_active_or_terminal_state(
         monkeypatch,
         [
             {
-                "contains": "SELECT status, sector_id, best_match_job_id FROM candidates",
-                "fetchone": (candidate_status, 2, 42),
+                "contains": "SELECT status, sector_id, best_match_job_id, applied_job_id FROM candidates",
+                "fetchone": (candidate_status, 2, 42, 42),
             },
         ],
     )
@@ -378,8 +454,8 @@ def test_schedule_rejects_an_existing_active_schedule(monkeypatch):
         monkeypatch,
         [
             {
-                "contains": "SELECT status, sector_id, best_match_job_id FROM candidates",
-                "fetchone": ("applied", 2, 42),
+                "contains": "SELECT status, sector_id, best_match_job_id, applied_job_id FROM candidates",
+                "fetchone": ("applied", 2, 42, 42),
             },
             {
                 "contains": "FROM scheduled_assessments WHERE candidate_id = %s AND status IN",
@@ -461,6 +537,61 @@ def test_rejection_cannot_override_started_or_completed_assessment(
 
     assert connection.commits == 0
     assert not connection.cursor_instance.steps
+
+
+@pytest.mark.parametrize("schedule_status", ["cancelled", "completed"])
+def test_applicant_with_no_active_schedule_can_be_rejected(monkeypatch, schedule_status):
+    # A cancelled schedule (or an admin reset) leaves an ordinary applicant.
+    connection = install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM candidates c JOIN scheduled_assessments sa",
+                "fetchone": (
+                    "Ada Candidate",
+                    "ada@example.com",
+                    "applied",
+                    7,
+                    schedule_status,
+                ),
+            },
+            {
+                "contains": "UPDATE candidates c SET status = 'rejected'",
+                "rowcount": 1,
+            },
+        ],
+    )
+
+    result = assessment_db.reject_scheduled_candidate(3, 5)
+
+    assert result["should_notify"] is True
+    update_sql = " ".join(connection.cursor_instance.executions[1][0].split())
+    assert "sa.status IN ('scheduled', 'in_progress')" in update_sql
+    assert "UPDATE scheduled_assessments" not in update_sql
+    assert connection.cursor_instance.executions[1][1] == (3,)
+    assert connection.commits == 1
+    assert not connection.cursor_instance.steps
+
+
+def test_applicant_rejection_loses_a_race_with_a_new_schedule(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM candidates c JOIN scheduled_assessments sa",
+                "fetchone": ("Ada Candidate", "ada@example.com", "applied", 7, "cancelled"),
+            },
+            {
+                "contains": "UPDATE candidates c SET status = 'rejected'",
+                "rowcount": 0,
+            },
+        ],
+    )
+
+    with pytest.raises(assessment_db.AssessmentStateError):
+        assessment_db.reject_scheduled_candidate(3, 5)
+
+    assert connection.commits == 0
 
 
 def test_rejection_retry_does_not_request_duplicate_email(monkeypatch):
@@ -702,7 +833,7 @@ def test_finalize_scores_and_transitions_every_link_in_one_commit(monkeypatch):
             },
             {
                 "contains": "FROM coding_submissions",
-                "fetchone": (7, 10),
+                "fetchone": (1, 7),
             },
             {
                 "contains": "FROM psychometric_responses",
@@ -793,6 +924,70 @@ def test_finalize_counts_unanswered_assigned_questions_as_zero(monkeypatch):
     assert connection.commits == 1
 
 
+@pytest.mark.parametrize(
+    ("is_technical", "answered", "correct", "submissions", "passed"),
+    [
+        (True, 2, 2, 1, 7),
+        (True, 10, 6, 0, 0),
+        (True, 7, 5, 1, 10),
+        (False, 4, 1, 0, 0),
+    ],
+)
+def test_staff_views_show_the_section_scores_behind_the_official_result(
+    monkeypatch, is_technical, answered, correct, submissions, passed
+):
+    questions = {
+        "mcq_questions": [{"id": index} for index in range(1, 11)],
+        "coding_problem": (
+            {"test_cases": [{} for _index in range(10)]} if is_technical else None
+        ),
+        "psychometric_scenarios": [],
+    }
+    install_connection(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM assessments a LEFT JOIN scheduled_assessments",
+                "fetchone": (
+                    3, 7, "in_progress", None, None, None, None, None, None,
+                    is_technical, 42, questions, 600,
+                ),
+            },
+            {"contains": "FROM mcq_responses", "fetchone": (answered, correct)},
+            {"contains": "FROM coding_submissions", "fetchone": (submissions, passed)},
+            {"contains": "FROM psychometric_responses", "fetchall": []},
+            {"contains": "UPDATE assessments", "rowcount": 1},
+            {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
+            {"contains": "UPDATE candidates", "rowcount": 1},
+        ],
+    )
+    official = assessment_db.finalize_assessment(9)["scores"]
+
+    # What the interviewer and proctor views compute from the same rows.
+    shown = assessment_db.section_scores_for_display({
+        "is_technical_role": is_technical,
+        "mcq_assigned": len(questions["mcq_questions"]),
+        "mcq_answered": answered,
+        "mcq_correct": correct,
+        "coding_cases": 10 if is_technical else 0,
+        "coding_submissions": submissions,
+        "coding_passed": passed,
+    })
+
+    assert shown["mcq_score"] == official["mcq"]
+    assert shown["mcq_score"] == correct * 10
+    if is_technical:
+        assert shown["coding_score"] == official["coding"]
+        assert official["technical"] == round(
+            official["mcq"] * assessment_db.MCQ_SCORE_WEIGHT
+            + official["coding"] * assessment_db.CODING_SCORE_WEIGHT,
+            2,
+        )
+    else:
+        assert shown["coding_score"] is None
+        assert official["technical"] == official["mcq"]
+
+
 def test_token_queries_follow_assessments_scheduled_assessment_id(monkeypatch):
     queries = []
 
@@ -857,7 +1052,7 @@ def test_repeated_finalize_preserves_terminal_candidate_status(monkeypatch):
                 ),
             },
             {"contains": "FROM mcq_responses", "fetchone": (4, 3)},
-            {"contains": "FROM coding_submissions", "fetchone": (7, 10)},
+            {"contains": "FROM coding_submissions", "fetchone": (1, 7)},
             {"contains": "FROM psychometric_responses", "fetchall": []},
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
@@ -1080,10 +1275,20 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
             "completed",
             None,
             None,
-            80,
-            85,
             11,
             "Proceed to interview",
+            # The candidate accepted the rules when the assessment started.
+            ACCEPTED_AT,
+            "2026-12-14",
+            # Section counts: technical role, 2 of 10 MCQs answered and both
+            # correct, 7 of 10 coding tests passed.
+            True,
+            10,
+            2,
+            2,
+            10,
+            1,
+            7,
         )
 
     monkeypatch.setattr(assessment_db, "_fetch_one", fetch_one)
@@ -1091,6 +1296,76 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
     result = assessment_db.get_latest_completed_assessment_by_candidate_id(3)
 
     assert result["id"] == 17
+    assert result["scheduled_assessment_id"] == 11
+    assert result["recommended_next_step"] == "Proceed to interview"
     assert captured["params"] == (3,)
     assert "WHERE a.candidate_id = %s AND a.status = 'completed'" in captured["query"]
     assert "ORDER BY a.completed_at DESC NULLS LAST, a.created_at DESC" in captured["query"]
+    # Unanswered questions count against the MCQ score, as in the official result.
+    assert result["mcq_score"] == 20.0
+    assert result["mcq_answered"] == 2
+    assert result["mcq_total"] == 10
+    assert result["coding_score"] == 70.0
+    assert result["coding_tests_passed"] == 7
+    assert result["coding_tests_total"] == 10
+    assert result["coding_submitted"] is True
+    assert result["is_technical_role"] is True
+    assert "coding_cases" not in result
+    assert result["rules_acceptance"] == {
+        "accepted_at": ACCEPTED_AT,
+        "rules_version": "2026-12-14",
+    }
+    assert "rules_accepted_at" not in result
+    for shared_sql in (
+        assessment_db.SECTION_COUNT_COLUMNS,
+        assessment_db.SECTION_COUNT_JOINS,
+        assessment_db.RULES_ACCEPTANCE_COLUMNS,
+        assessment_db.RULES_ACCEPTANCE_JOIN,
+    ):
+        assert " ".join(shared_sql.split()) in captured["query"]
+
+
+def test_coding_save_that_arrived_in_time_counts_after_slow_scoring(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {"contains": "FROM assessments WHERE id = %s FOR UPDATE",
+             "fetchone": ("in_progress", False)},
+            {"contains": "INSERT INTO coding_submissions"},
+        ],
+    )
+
+    assessment_db.save_coding_submission(
+        assessment_id=9,
+        problem_id=4,
+        language="python",
+        code="def solve(value):\n    return value * 2",
+        test_cases_passed=3,
+        total_test_cases=3,
+        scoring_seconds=7,
+    )
+
+    # The time limit is checked as of when the solution arrived.
+    deadline_params = connection.cursor_instance.executions[0][1]
+    assert deadline_params == (assessment_db.ASSESSMENT_DURATION_SECONDS + 7, 9)
+    assert connection.commits == 1
+
+
+def test_other_answers_get_no_extra_time(monkeypatch):
+    connection = install_connection(
+        monkeypatch,
+        [
+            {"contains": "FROM assessments WHERE id = %s FOR UPDATE",
+             "fetchone": ("in_progress", True)},
+        ],
+    )
+
+    with pytest.raises(assessment_db.AssessmentStateError, match="time limit"):
+        assessment_db.save_coding_submission(
+            assessment_id=9, problem_id=4, language="python", code="pass",
+            test_cases_passed=0, total_test_cases=3,
+        )
+
+    assert connection.cursor_instance.executions[0][1] == (
+        assessment_db.ASSESSMENT_DURATION_SECONDS, 9
+    )

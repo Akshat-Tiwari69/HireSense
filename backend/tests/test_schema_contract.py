@@ -23,6 +23,7 @@ def test_contract_lists_only_runtime_tables():
     assert APP_TABLES == {
         "assessments",
         "audit_log",
+        "background_tasks",
         "candidate_job_matches",
         "candidates",
         "coding_submissions",
@@ -30,6 +31,7 @@ def test_contract_lists_only_runtime_tables():
         "email_logs",
         "job_descriptions",
         "mcq_responses",
+        "proctoring_verdicts",
         "proctoring_violations",
         "psychometric_responses",
         "scheduled_assessments",

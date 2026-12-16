@@ -14,6 +14,7 @@ DATABASE_DIR = Path(__file__).resolve().parents[2] / "database"
 def seed_demo(monkeypatch, tmp_path):
     # Importing the seeder sets DEMO_MODE; monkeypatch restores the environment afterwards.
     monkeypatch.setenv("DEMO_MODE", "false")
+    monkeypatch.setenv("BACKGROUND_TASKS_ENABLED", "")
     monkeypatch.setenv("UPLOAD_FOLDER", str(tmp_path / "uploads"))
     (tmp_path / "uploads").mkdir()
     monkeypatch.syspath_prepend(str(DATABASE_DIR))
@@ -43,3 +44,80 @@ def test_upload_entry_judges_a_symlink_by_where_it_sits(seed_demo, tmp_path):
         pytest.skip("symlinks are not available on this platform")
 
     assert seed_demo.upload_entry(str(link)) is None
+
+
+def test_settle_tasks_runs_due_tasks_until_none_is_busy(seed_demo, monkeypatch):
+    busy_counts = iter([2, 1, 0])
+    runs = []
+    monkeypatch.setattr(seed_demo, "run_pending_tasks", lambda: runs.append(1) or 0)
+    monkeypatch.setattr(seed_demo, "existing_row", lambda query, params: (next(busy_counts),))
+    monkeypatch.setattr(seed_demo.time, "sleep", lambda seconds: None)
+
+    seed_demo.settle_tasks()
+
+    assert len(runs) == 3  # it keeps draining while the app's worker finishes its tasks
+
+
+def test_settle_tasks_gives_up_when_tasks_never_finish(seed_demo, monkeypatch):
+    clock = iter(range(0, 1000, 100))
+    monkeypatch.setattr(seed_demo, "run_pending_tasks", lambda: 0)
+    monkeypatch.setattr(seed_demo, "existing_row", lambda query, params: (1,))
+    monkeypatch.setattr(seed_demo.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(seed_demo.time, "monotonic", lambda: next(clock))
+
+    with pytest.raises(SystemExit, match="did not finish"):
+        seed_demo.settle_tasks(timeout=250)
+
+
+class _StaffCursor:
+    def __init__(self, sectors):
+        self.sectors = sectors
+        self.inserted = []
+        self._row = None
+
+    def execute(self, query, params):
+        if query.startswith("SELECT id FROM sectors"):
+            self._row = (self.sectors[params[0]],) if params[0] in self.sectors else None
+        else:
+            assert query.startswith("INSERT INTO users")
+            self.inserted.append(params)
+
+    def fetchone(self):
+        return self._row
+
+
+def _staff_connection(monkeypatch, seed_demo, cursor):
+    from contextlib import contextmanager
+
+    class Connection:
+        def cursor(self):
+            return cursor
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def connection():
+        yield Connection()
+
+    monkeypatch.setattr(seed_demo, "db_connection", connection)
+
+
+def test_demo_recruiter_works_in_the_engineering_sector(seed_demo, monkeypatch):
+    cursor = _StaffCursor({"Engineering": 1})
+    _staff_connection(monkeypatch, seed_demo, cursor)
+
+    seed_demo.create_staff()
+
+    accounts = {params[2]: params for params in cursor.inserted}
+    assert set(accounts) == {"admin", "interviewer", "proctor", "recruiter"}
+    assert accounts["recruiter"][0] == "demo.recruiter@hiresense.demo"
+    assert accounts["recruiter"][4] == 1
+    assert all(accounts[role][4] is None for role in ("admin", "interviewer", "proctor"))
+
+
+def test_demo_staff_need_their_sector(seed_demo, monkeypatch):
+    _staff_connection(monkeypatch, seed_demo, _StaffCursor({}))
+
+    with pytest.raises(SystemExit, match="Engineering"):
+        seed_demo.create_staff()

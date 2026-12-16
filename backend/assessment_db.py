@@ -7,6 +7,7 @@ import json
 import secrets
 
 from db_config import db_connection
+from mcq_answers import with_canonical_mcq_keys
 from user_db import DatabaseError
 
 
@@ -21,13 +22,34 @@ SCHEDULING_BLOCKED_CANDIDATE_STATUSES = {
     'scheduled',
     'under_review',
 }
+# Applicant states an interviewer may reject when no assessment is scheduled.
+REJECTABLE_APPLICANT_STATUSES = {'applied', 'pending', 'absence_of_details'}
 ASSESSMENT_DURATION_SECONDS = 60 * 60
+# Candidates may start from 30 minutes before to 30 minutes after the scheduled
+# time. A schedule still unstarted after that is a no-show (reported as expired).
+START_WINDOW_MINUTES = 30
 TECHNICAL_SCORE_WEIGHT = 0.7
 PSYCHOMETRIC_SCORE_WEIGHT = 0.3
+# Technical roles split the technical score between MCQs and coding.
+MCQ_SCORE_WEIGHT = 0.6
+CODING_SCORE_WEIGHT = 0.4
+# Evaluation runs at most this many of a coding problem's test cases, so a
+# coding score never counts more than this many either.
+MAX_SCORED_TEST_CASES = 10
+# The candidate accepts this version of the assessment rules before starting.
+# The rules are worded in frontend/src/components/assessment/AssessmentLobby.jsx:
+# change this version whenever that wording changes, so each recorded acceptance
+# names the text the candidate saw.
+ASSESSMENT_RULES_VERSION = '2026-12-14'
+RULES_ACCEPTANCE_ACTION = 'accept_assessment_rules'
 
 
 class AssessmentStateError(DatabaseError):
     """Raised when an assessment operation is invalid for its current state."""
+
+
+class AssessmentRulesNotAccepted(AssessmentStateError):
+    """Raised when an assessment would start without the candidate accepting its rules."""
 
 
 def hash_assessment_token(token):
@@ -48,8 +70,13 @@ def _normalise_score(value, field_name):
     return score
 
 
-def _lock_active_assessment(cursor, assessment_id):
-    """Serialize response writes and reject inactive or expired assessments."""
+def _lock_active_assessment(cursor, assessment_id, grace_seconds=0):
+    """Serialize response writes and reject inactive or expired assessments.
+
+    ``grace_seconds`` extends the time limit by how long the request has been
+    running, so an answer that arrived in time is not rejected because it took
+    a while to score.
+    """
     cursor.execute(
         """
         SELECT status,
@@ -64,7 +91,7 @@ def _lock_active_assessment(cursor, assessment_id):
         WHERE id = %s
         FOR UPDATE
         """,
-        (ASSESSMENT_DURATION_SECONDS, assessment_id),
+        (ASSESSMENT_DURATION_SECONDS + max(int(grace_seconds), 0), assessment_id),
     )
     row = cursor.fetchone()
     if not row:
@@ -254,31 +281,43 @@ def get_assessment_by_id(assessment_id):
         raise DatabaseError(f"Error retrieving assessment: {str(e)}") from e
 
 
+_COMPLETED_RESULT_FIELDS = (
+    'id',
+    'candidate_id',
+    'job_id',
+    'technical_score',
+    'psychometric_score',
+    'overall_score',
+    'automated_recommendation',
+    'automated_rationale',
+    'final_decision',
+    'final_rationale',
+    'proctoring_violations',
+    'status',
+    'started_at',
+    'completed_at',
+    'scheduled_assessment_id',
+    'recommended_next_step',
+    'rules_accepted_at',
+    'rules_version',
+)
+
+
 def get_latest_completed_assessment_by_candidate_id(candidate_id):
     try:
-        row = _fetch_one("""
+        row = _fetch_one(f"""
             SELECT a.id, a.candidate_id, a.job_id, a.technical_score, a.psychometric_score,
                    a.overall_score, a.automated_recommendation,
                    a.automated_rationale, a.final_decision, a.final_rationale,
                    a.proctoring_violations, a.status,
                    a.started_at, a.completed_at,
-                   COALESCE(m.score, 0) as mcq_score,
-                   c.score as coding_score,  -- NULL: no coding section was taken
-                   a.scheduled_assessment_id, a.recommended_next_step
+                   a.scheduled_assessment_id, a.recommended_next_step,
+                   {RULES_ACCEPTANCE_COLUMNS},
+                   {SECTION_COUNT_COLUMNS}
             FROM assessments a
-            LEFT JOIN (
-                SELECT assessment_id,
-                       ROUND(
-                           COUNT(CASE WHEN is_correct = TRUE THEN 1 END) * 100.0
-                           / NULLIF(COUNT(*), 0),
-                           2
-                       ) AS score
-                FROM mcq_responses GROUP BY assessment_id
-            ) m ON a.id = m.assessment_id
-            LEFT JOIN (
-                SELECT assessment_id, ROUND(SUM(test_cases_passed) * 100.0 / NULLIF(SUM(total_test_cases), 0), 2) as score
-                FROM coding_submissions GROUP BY assessment_id
-            ) c ON a.id = c.assessment_id
+            LEFT JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
+            {SECTION_COUNT_JOINS}
+            {RULES_ACCEPTANCE_JOIN}
             WHERE a.candidate_id = %s
               AND a.status = 'completed'
             ORDER BY a.completed_at DESC NULLS LAST, a.created_at DESC
@@ -288,26 +327,18 @@ def get_latest_completed_assessment_by_candidate_id(candidate_id):
         if not row:
             return None
 
-        return {
-            'id': row[0],
-            'candidate_id': row[1],
-            'job_id': row[2],
-            'technical_score': row[3] if row[3] is not None else 0,
-            'psychometric_score': row[4] if row[4] is not None else 0,
-            'overall_score': row[5] if row[5] is not None else 0,
-            'automated_recommendation': row[6],
-            'automated_rationale': row[7],
-            'final_decision': row[8],
-            'final_rationale': row[9],
-            'proctoring_violations': row[10],
-            'status': row[11],
-            'started_at': row[12],
-            'completed_at': row[13],
-            'mcq_score': row[14],
-            'coding_score': row[15],
-            'scheduled_assessment_id': row[16],
-            'recommended_next_step': row[17],
-        }
+        split = len(_COMPLETED_RESULT_FIELDS)
+        result = dict(zip(_COMPLETED_RESULT_FIELDS, row[:split]))
+        counts = dict(zip(SECTION_COUNT_FIELDS, row[split:]))
+        for name in ('technical_score', 'psychometric_score', 'overall_score'):
+            if result[name] is None:
+                result[name] = 0
+        result['is_technical_role'] = bool(counts['is_technical_role'])
+        result.update(section_scores_for_display(counts))
+        result['rules_acceptance'] = rules_acceptance(
+            result.pop('rules_accepted_at'), result.pop('rules_version')
+        )
+        return result
 
     except Exception as e:
         raise DatabaseError(
@@ -423,23 +454,65 @@ def get_saved_psychometric_answers(assessment_id):
 #                        RESPONSE TRACKING — CODING
 # ============================================================================
 
-def save_coding_submission(assessment_id, problem_id, language, code, test_cases_passed, total_test_cases):
+def _code_digest(code):
+    return hashlib.sha256(code.encode('utf-8')).hexdigest()
+
+
+def coding_results_document(code, case_results):
+    """What coding_submissions.test_results stores: each case's result, tied to the code."""
+    return {'code_sha256': _code_digest(code), 'cases': list(case_results)}
+
+
+def trusted_test_results(document, code, tests_passed, total_tests):
+    """Return the stored per-case results, or None when they do not describe this row.
+
+    A row saved before results were kept has none. One whose code or score
+    changed without its results (an older release saving over it) would
+    describe another solution, so it is not trusted either.
+    """
+    if not isinstance(document, dict) or not isinstance(code, str):
+        return None
+    cases = document.get('cases')
+    if document.get('code_sha256') != _code_digest(code):
+        return None
+    if not isinstance(cases, list) or len(cases) != total_tests:
+        return None
+    if not all(isinstance(case, dict) for case in cases):
+        return None
+    if sum(1 for case in cases if case.get('passed') is True) != tests_passed:
+        return None
+    return cases
+
+
+def save_coding_submission(
+    assessment_id, problem_id, language, code, test_cases_passed, total_test_cases,
+    test_results=None, scoring_seconds=0,
+):
+    """Save a scored solution; ``scoring_seconds`` is how long scoring took.
+
+    ``test_results`` lists each scored case's result, in order, for reviewers.
+    """
+    results_json = (
+        None if test_results is None
+        else json.dumps(coding_results_document(code, test_results))
+    )
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
-            _lock_active_assessment(cursor, assessment_id)
+            _lock_active_assessment(cursor, assessment_id, grace_seconds=scoring_seconds)
             cursor.execute(
                 """
                 INSERT INTO coding_submissions (
                     assessment_id, problem_id, language, code,
-                    test_cases_passed, total_test_cases
+                    test_cases_passed, total_test_cases, test_results
                 )
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (assessment_id, problem_id) DO UPDATE
                 SET language = EXCLUDED.language,
                     code = EXCLUDED.code,
                     test_cases_passed = EXCLUDED.test_cases_passed,
                     total_test_cases = EXCLUDED.total_test_cases,
+                    test_results = EXCLUDED.test_results,
                     submitted_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -449,6 +522,7 @@ def save_coding_submission(assessment_id, problem_id, language, code, test_cases
                     code,
                     test_cases_passed,
                     total_test_cases,
+                    results_json,
                 ),
             )
             conn.commit()
@@ -490,50 +564,126 @@ def get_saved_coding_submission(assessment_id):
 #                          SCORE CALCULATION
 # ============================================================================
 
-def get_mcq_score(assessment_id):
-    try:
-        result = _fetch_one("""
-            SELECT COUNT(*) as total, SUM(CASE WHEN is_correct = TRUE THEN 1 ELSE 0 END) as correct
-            FROM mcq_responses WHERE assessment_id = %s
-        """, (assessment_id,))
+# Columns that section_scores() reads for one assessment. A query that selects
+# them must alias assessments as a and scheduled_assessments as sa, and put
+# SECTION_COUNT_JOINS in its FROM clause.
+SECTION_COUNT_FIELDS = (
+    'is_technical_role',
+    'mcq_assigned',
+    'mcq_answered',
+    'mcq_correct',
+    'coding_cases',
+    'coding_submissions',
+    'coding_passed',
+)
+SECTION_COUNT_COLUMNS = """
+    COALESCE(sa.is_technical_role, TRUE) AS is_technical_role,
+    CASE WHEN jsonb_typeof(a.questions_data -> 'mcq_questions') = 'array'
+         THEN jsonb_array_length(a.questions_data -> 'mcq_questions')
+         ELSE 0
+    END AS mcq_assigned,
+    mcq_counts.answered AS mcq_answered,
+    mcq_counts.correct AS mcq_correct,
+    CASE WHEN jsonb_typeof(a.questions_data #> '{coding_problem,test_cases}') = 'array'
+         THEN jsonb_array_length(a.questions_data #> '{coding_problem,test_cases}')
+         ELSE 0
+    END AS coding_cases,
+    coding_counts.submissions AS coding_submissions,
+    coding_counts.passed AS coding_passed
+"""
+SECTION_COUNT_JOINS = """
+    CROSS JOIN LATERAL (
+        SELECT COUNT(*) AS answered,
+               COUNT(*) FILTER (WHERE r.is_correct = TRUE) AS correct
+        FROM mcq_responses r
+        WHERE r.assessment_id = a.id
+    ) mcq_counts
+    CROSS JOIN LATERAL (
+        SELECT COUNT(*) AS submissions,
+               COALESCE(SUM(s.test_cases_passed), 0) AS passed
+        FROM coding_submissions s
+        WHERE s.assessment_id = a.id
+    ) coding_counts
+"""
 
-        total = result[0]
-        correct = result[1] or 0
-
-        return 0.0 if total == 0 else round((correct / total) * 100, 2)
-
-    except Exception as e:
-        raise DatabaseError(f"Error calculating MCQ score: {str(e)}") from e
-
-
-def get_coding_score(assessment_id):
-    try:
-        result = _fetch_one("""
-            SELECT SUM(test_cases_passed) as total_passed, SUM(total_test_cases) as total_tests
-            FROM coding_submissions WHERE assessment_id = %s
-        """, (assessment_id,))
-
-        total_passed = result[0] or 0
-        total_tests = result[1] or 0
-
-        return 0.0 if total_tests == 0 else round((total_passed / total_tests) * 100, 2)
-
-    except Exception as e:
-        raise DatabaseError(f"Error calculating coding score: {str(e)}") from e
+# The latest rules acceptance recorded when an assessment started; both columns
+# are NULL for an assessment started before acceptance was recorded. A query
+# that selects RULES_ACCEPTANCE_COLUMNS must alias assessments as a and put
+# RULES_ACCEPTANCE_JOIN in its FROM clause.
+RULES_ACCEPTANCE_COLUMNS = """
+    rules.accepted_at AS rules_accepted_at,
+    rules.rules_version AS rules_version
+"""
+RULES_ACCEPTANCE_JOIN = f"""
+    LEFT JOIN LATERAL (
+        SELECT al.created_at AS accepted_at,
+               al.details ->> 'rules_version' AS rules_version
+        FROM audit_log al
+        WHERE al.entity_type = 'assessment'
+          AND al.entity_id = a.id
+          AND al.action = '{RULES_ACCEPTANCE_ACTION}'
+        ORDER BY al.created_at DESC, al.id DESC
+        LIMIT 1
+    ) rules ON TRUE
+"""
 
 
-def get_psychometric_scores(assessment_id):
-    try:
-        rows = _fetch_all("""
-            SELECT trait, AVG(score) as avg_score
-            FROM psychometric_responses WHERE assessment_id = %s
-            GROUP BY trait
-        """, (assessment_id,))
+def rules_acceptance(accepted_at, rules_version):
+    """When and under which rules version the candidate accepted, or None."""
+    if accepted_at is None:
+        return None
+    return {'accepted_at': accepted_at, 'rules_version': rules_version}
 
-        return {row[0]: round(row[1], 2) for row in rows}
 
-    except Exception as e:
-        raise DatabaseError(f"Error calculating psychometric scores: {str(e)}") from e
+def _count(value, limit=None):
+    count = max(0, int(value or 0))
+    return count if limit is None else min(count, limit)
+
+
+def section_scores(
+    *,
+    is_technical_role,
+    mcq_assigned,
+    mcq_answered,
+    mcq_correct,
+    coding_cases,
+    coding_submissions,
+    coding_passed,
+):
+    """Score the MCQ and coding sections the one way the official result does.
+
+    Each section divides by what was assigned, so an unanswered question, or
+    code that was never submitted, counts as zero. finalize_assessment() and
+    every view of a result score sections here, so staff always see the
+    section scores behind the stored technical score. A section that was not
+    assigned scores None.
+    """
+    mcq_total = _count(mcq_assigned)
+    mcq_right = _count(mcq_correct, mcq_total)
+    coding_total = (
+        _count(coding_cases, MAX_SCORED_TEST_CASES) if is_technical_role else 0
+    )
+    coding_right = _count(coding_passed, coding_total)
+    has_coding = coding_total > 0
+    return {
+        'mcq_score': mcq_right / mcq_total * 100 if mcq_total else None,
+        'mcq_correct': mcq_right,
+        'mcq_answered': _count(mcq_answered, mcq_total),
+        'mcq_total': mcq_total,
+        'coding_score': coding_right / coding_total * 100 if has_coding else None,
+        'coding_tests_passed': coding_right if has_coding else None,
+        'coding_tests_total': coding_total if has_coding else None,
+        'coding_submitted': _count(coding_submissions) > 0 if has_coding else None,
+    }
+
+
+def section_scores_for_display(row):
+    """Return section_scores() for a row that selected SECTION_COUNT_COLUMNS."""
+    sections = section_scores(**{name: row[name] for name in SECTION_COUNT_FIELDS})
+    for name in ('mcq_score', 'coding_score'):
+        if sections[name] is not None:
+            sections[name] = round(sections[name], 2)
+    return sections
 
 
 def _question_snapshot(raw_questions, assessment_id):
@@ -672,14 +822,12 @@ def finalize_assessment(assessment_id):
                 raise AssessmentStateError(
                     f"Assessment {assessment_id} has invalid MCQ questions"
                 )
-            assigned_mcq_total = len(mcq_questions)
             coding_problem = questions.get('coding_problem') or {}
             assigned_test_cases = coding_problem.get('test_cases') or []
             if not isinstance(assigned_test_cases, list):
                 raise AssessmentStateError(
                     f"Assessment {assessment_id} has invalid coding test cases"
                 )
-            assigned_code_total = len(assigned_test_cases) if is_technical_role else 0
             psychometric_scenarios = questions.get('psychometric_scenarios') or []
 
             cursor.execute(
@@ -691,28 +839,28 @@ def finalize_assessment(assessment_id):
                 """,
                 (assessment_id,),
             )
-            _submitted_mcq_total, mcq_correct = cursor.fetchone()
-            mcq_score = (
-                0.0
-                if not assigned_mcq_total
-                else (min(mcq_correct, assigned_mcq_total) / assigned_mcq_total) * 100
-            )
-
+            mcq_answered, mcq_correct = cursor.fetchone()
             cursor.execute(
                 """
-                SELECT COALESCE(SUM(test_cases_passed), 0),
-                       COALESCE(SUM(total_test_cases), 0)
+                SELECT COUNT(*), COALESCE(SUM(test_cases_passed), 0)
                 FROM coding_submissions
                 WHERE assessment_id = %s
                 """,
                 (assessment_id,),
             )
-            code_passed, _submitted_code_total = cursor.fetchone()
-            coding_score = (
-                0.0
-                if not assigned_code_total
-                else (min(code_passed, assigned_code_total) / assigned_code_total) * 100
+            coding_submissions, coding_passed = cursor.fetchone()
+            sections = section_scores(
+                is_technical_role=is_technical_role,
+                mcq_assigned=len(mcq_questions),
+                mcq_answered=mcq_answered,
+                mcq_correct=mcq_correct,
+                coding_cases=len(assigned_test_cases),
+                coding_submissions=coding_submissions,
+                coding_passed=coding_passed,
             )
+            # A section that was not assigned adds nothing to the technical score.
+            mcq_score = sections['mcq_score'] or 0.0
+            coding_score = sections['coding_score'] or 0.0
 
             cursor.execute(
                 """
@@ -777,7 +925,7 @@ def finalize_assessment(assessment_id):
                     )
             else:
                 technical_score = (
-                    mcq_score * 0.6 + coding_score * 0.4
+                    mcq_score * MCQ_SCORE_WEIGHT + coding_score * CODING_SCORE_WEIGHT
                     if is_technical_role
                     else mcq_score
                 )
@@ -862,7 +1010,7 @@ def finalize_assessment(assessment_id):
                 'job_id': assessment_job_id,
                 'scores': {
                     'mcq': round(mcq_score, 2),
-                    'coding': round(coding_score if is_technical_role else 0.0, 2),
+                    'coding': round(coding_score, 2),
                     'technical': round(technical_score, 2),
                     'psychometric': round(psychometric_score, 2),
                     'overall': round(overall_score, 2),
@@ -893,13 +1041,19 @@ def create_scheduled_assessment(
     job_id=None,
     reviewer_sector_id=None,
     access_token=None,
+    on_created=None,
 ):
+    """Schedule an assessment and move the candidate to under_review.
+
+    ``on_created(cursor, schedule_id)`` runs inside the same transaction, for
+    example to queue the task that prepares the questions.
+    """
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT status, sector_id, best_match_job_id
+                SELECT status, sector_id, best_match_job_id, applied_job_id
                 FROM candidates
                 WHERE id = %s
                 FOR UPDATE
@@ -913,27 +1067,37 @@ def create_scheduled_assessment(
             candidate_status = str(candidate[0] or '').strip().lower()
             candidate_sector_id = candidate[1]
             candidate_best_job_id = candidate[2]
+            candidate_applied_job_id = candidate[3]
             if candidate_status in SCHEDULING_BLOCKED_CANDIDATE_STATUSES:
                 raise AssessmentStateError(
                     f"Candidate {candidate_id} cannot be scheduled from {candidate_status}"
                 )
 
             if job_id is not None:
+                # An application is assessed for its own job, also after the job
+                # stops taking applications. Only an application from before
+                # applications had a job may use its best or another matched job.
                 cursor.execute(
                     """
                     SELECT jd.id
                     FROM job_descriptions jd
                     WHERE jd.id = %s
                       AND jd.status = 'active'
-                      AND (jd.closes_at IS NULL OR jd.closes_at > CURRENT_TIMESTAMP)
                       AND (%s IS NULL OR jd.sector_id = %s)
                       AND (
                             jd.id = %s
-                            OR EXISTS (
-                                SELECT 1
-                                FROM candidate_job_matches cjm
-                                WHERE cjm.candidate_id = %s
-                                  AND cjm.job_id = jd.id
+                            OR (
+                                %s IS NULL
+                                AND (jd.closes_at IS NULL OR jd.closes_at > CURRENT_TIMESTAMP)
+                                AND (
+                                    jd.id = %s
+                                    OR EXISTS (
+                                        SELECT 1
+                                        FROM candidate_job_matches cjm
+                                        WHERE cjm.candidate_id = %s
+                                          AND cjm.job_id = jd.id
+                                    )
+                                )
                             )
                           )
                     FOR SHARE OF jd
@@ -942,6 +1106,8 @@ def create_scheduled_assessment(
                         job_id,
                         reviewer_sector_id,
                         reviewer_sector_id,
+                        candidate_applied_job_id,
+                        candidate_applied_job_id,
                         candidate_best_job_id,
                         candidate_id,
                     ),
@@ -988,7 +1154,11 @@ def create_scheduled_assessment(
                     job_id,
                     scheduled_time,
                     is_technical_role,
-                    json.dumps(questions_data) if questions_data else None,
+                    (
+                        json.dumps(with_canonical_mcq_keys(questions_data))
+                        if questions_data
+                        else None
+                    ),
                     hash_assessment_token(access_token),
                 ),
             )
@@ -1007,6 +1177,8 @@ def create_scheduled_assessment(
                 raise AssessmentStateError(
                     f"Candidate {candidate_id} does not exist"
                 )
+            if on_created is not None:
+                on_created(cursor, result[0])
             conn.commit()
             return result[0]
 
@@ -1021,6 +1193,55 @@ def create_scheduled_assessment(
         if isinstance(e, DatabaseError):
             raise
         raise DatabaseError(f"Error creating scheduled assessment: {str(e)}") from e
+
+
+def _record_audit(cursor, user_id, action, entity_type, entity_id, details=None, ip_address=None):
+    """Write an audit_log row inside the caller's transaction."""
+    cursor.execute(
+        """
+        INSERT INTO audit_log (
+            user_id, user_email, action, entity_type, entity_id, details, ip_address
+        )
+        SELECT %s, (SELECT email FROM users WHERE id = %s), %s, %s, %s, %s, %s
+        """,
+        (
+            user_id,
+            user_id,
+            action,
+            entity_type,
+            entity_id,
+            json.dumps(details) if details is not None else None,
+            ip_address,
+        ),
+    )
+
+
+def _cancel_pre_start_schedule(cursor, schedule_id, candidate_id):
+    """Cancel an unstarted schedule, invalidate its link and free the candidate."""
+    cursor.execute(
+        """
+        UPDATE scheduled_assessments
+        SET status = 'cancelled', access_token_hash = %s,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s AND status = 'scheduled'
+        """,
+        (hash_assessment_token(generate_assessment_token()), schedule_id),
+    )
+    if cursor.rowcount != 1:
+        raise AssessmentStateError(f"Schedule {schedule_id} could not be cancelled")
+
+    cursor.execute(
+        """
+        UPDATE candidates
+        SET status = 'applied', updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s AND status = 'under_review'
+        """,
+        (candidate_id,),
+    )
+    if cursor.rowcount != 1:
+        raise AssessmentStateError(
+            f"Candidate {candidate_id} could not be made reschedulable"
+        )
 
 
 def cancel_schedule_after_invitation_failure(schedule_id, interviewer_id):
@@ -1043,37 +1264,7 @@ def cancel_schedule_after_invitation_failure(schedule_id, interviewer_id):
             if not row or row[1] != 'scheduled' or row[2] is not None:
                 return False
 
-            candidate_id = row[0]
-            replacement_token_hash = hash_assessment_token(
-                generate_assessment_token()
-            )
-            cursor.execute(
-                """
-                UPDATE scheduled_assessments
-                SET status = 'cancelled', access_token_hash = %s,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s AND status = 'scheduled'
-                """,
-                (replacement_token_hash, schedule_id),
-            )
-            if cursor.rowcount != 1:
-                raise AssessmentStateError(
-                    f"Schedule {schedule_id} could not be cancelled"
-                )
-
-            cursor.execute(
-                """
-                UPDATE candidates
-                SET status = 'applied', updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s AND status = 'under_review'
-                """,
-                (candidate_id,),
-            )
-            if cursor.rowcount != 1:
-                raise AssessmentStateError(
-                    f"Candidate {candidate_id} could not be made reschedulable"
-                )
-
+            _cancel_pre_start_schedule(cursor, schedule_id, row[0])
             conn.commit()
             return True
     except DatabaseError:
@@ -1082,6 +1273,213 @@ def cancel_schedule_after_invitation_failure(schedule_id, interviewer_id):
         raise DatabaseError(
             f"Error cancelling undelivered schedule: {str(error)}"
         ) from error
+
+
+def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
+    """Lock the interviewer's unstarted schedule for a candidate, or raise."""
+    cursor.execute(
+        """
+        SELECT sa.id, sa.scheduled_time,
+               sa.scheduled_time < CURRENT_TIMESTAMP - make_interval(mins => %s),
+               c.name, c.email, sa.is_technical_role, sa.questions_data, j.title
+        FROM scheduled_assessments sa
+        JOIN candidates c ON c.id = sa.candidate_id
+        LEFT JOIN job_descriptions j ON j.id = COALESCE(sa.job_id, c.applied_job_id)
+        WHERE sa.candidate_id = %s
+          AND sa.interviewer_id = %s
+          AND sa.status = 'scheduled'
+          AND NOT EXISTS (
+              SELECT 1 FROM assessments a WHERE a.scheduled_assessment_id = sa.id
+          )
+        ORDER BY sa.created_at DESC, sa.id DESC
+        LIMIT 1
+        FOR UPDATE OF sa, c
+        """,
+        (START_WINDOW_MINUTES, candidate_id, interviewer_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise AssessmentStateError(
+            "Only an assessment that has not started can be changed"
+        )
+    (schedule_id, scheduled_time, window_passed, name, email,
+     is_technical_role, questions_data, job_title) = row
+    return {
+        'schedule_id': schedule_id,
+        'scheduled_time': scheduled_time,
+        'window_passed': bool(window_passed),
+        'candidate_name': name,
+        'candidate_email': email,
+        'is_technical_role': is_technical_role,
+        'questions_data': questions_data,
+        'job_title': job_title,
+    }
+
+
+def cancel_scheduled_assessment(candidate_id, interviewer_id, ip_address=None):
+    """Cancel an interviewer's unstarted assessment; the candidate can be rescheduled."""
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            schedule = _lock_pre_start_schedule(cursor, candidate_id, interviewer_id)
+            _cancel_pre_start_schedule(cursor, schedule['schedule_id'], candidate_id)
+            _record_audit(
+                cursor, interviewer_id, 'cancel_assessment', 'scheduled_assessment',
+                schedule['schedule_id'],
+                {'candidate_id': candidate_id, 'no_show': schedule['window_passed']},
+                ip_address,
+            )
+            conn.commit()
+            return schedule
+    except (AssessmentStateError, DatabaseError):
+        raise
+    except Exception as error:
+        raise DatabaseError(f"Error cancelling assessment: {str(error)}") from error
+
+
+def reissue_assessment_invitation(
+    candidate_id,
+    interviewer_id,
+    access_token,
+    scheduled_time=None,
+    ip_address=None,
+):
+    """Give an unstarted schedule a new link, and optionally a new time.
+
+    The previous link stops working immediately. Without a new time the
+    schedule keeps its time, which must still be inside the start window.
+    """
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            schedule = _lock_pre_start_schedule(cursor, candidate_id, interviewer_id)
+            if scheduled_time is None and schedule['window_passed']:
+                raise AssessmentStateError(
+                    "The start window has passed; choose a new time"
+                )
+            cursor.execute(
+                """
+                UPDATE scheduled_assessments
+                SET scheduled_time = COALESCE(%s, scheduled_time),
+                    access_token_hash = %s,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s AND status = 'scheduled'
+                RETURNING scheduled_time
+                """,
+                (
+                    scheduled_time,
+                    hash_assessment_token(access_token),
+                    schedule['schedule_id'],
+                ),
+            )
+            updated = cursor.fetchone()
+            if not updated:
+                raise AssessmentStateError("The assessment could not be updated")
+            _record_audit(
+                cursor, interviewer_id,
+                'reschedule_assessment' if scheduled_time is not None else 'resend_invitation',
+                'scheduled_assessment', schedule['schedule_id'],
+                {
+                    'candidate_id': candidate_id,
+                    'previous_time': schedule['scheduled_time'].isoformat()
+                    if hasattr(schedule['scheduled_time'], 'isoformat') else None,
+                },
+                ip_address,
+            )
+            conn.commit()
+            return {**schedule, 'scheduled_time': updated[0]}
+    except (AssessmentStateError, DatabaseError):
+        raise
+    except Exception as error:
+        raise DatabaseError(f"Error updating assessment invitation: {str(error)}") from error
+
+
+def void_unanswered_assessment(assessment_id):
+    """Undo an abandoned start that never received its questions.
+
+    Starting creates the assessment row before questions are assigned, so a
+    failure in between leaves an attempt that cannot be scored. Such an attempt
+    has no answers: it is removed and its schedule returns to 'scheduled', where
+    the passed start window shows it as expired so the interviewer can
+    reschedule. Returns False, changing nothing, unless the assessment is still
+    active with no questions and no answers.
+    """
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT candidate_id, scheduled_assessment_id
+                FROM assessments
+                WHERE id = %s
+                  AND status IN ('started', 'in_progress')
+                  AND questions_data IS NULL
+                FOR UPDATE
+                """,
+                (assessment_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+            candidate_id, schedule_id = row
+            cursor.execute(
+                """
+                SELECT EXISTS (SELECT 1 FROM mcq_responses WHERE assessment_id = %s)
+                    OR EXISTS (SELECT 1 FROM coding_submissions WHERE assessment_id = %s)
+                    OR EXISTS (SELECT 1 FROM psychometric_responses WHERE assessment_id = %s)
+                """,
+                (assessment_id, assessment_id, assessment_id),
+            )
+            if cursor.fetchone()[0]:
+                return False
+
+            cursor.execute("DELETE FROM assessments WHERE id = %s", (assessment_id,))
+            if schedule_id is not None:
+                cursor.execute(
+                    """
+                    UPDATE scheduled_assessments
+                    SET status = 'scheduled', updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s AND status = 'in_progress'
+                    """,
+                    (schedule_id,),
+                )
+            _record_audit(
+                cursor, None, 'void_assessment', 'assessment', assessment_id,
+                {
+                    'candidate_id': candidate_id,
+                    'scheduled_assessment_id': schedule_id,
+                    'reason': 'no questions were assigned before it was abandoned',
+                },
+            )
+            conn.commit()
+            return True
+    except Exception as error:
+        raise DatabaseError(f"Error voiding assessment: {str(error)}") from error
+
+
+def find_overdue_assessment_ids(grace_seconds=60, limit=100):
+    """Return active assessments whose time limit passed (abandoned mid-way)."""
+    try:
+        rows = _fetch_all(
+            """
+            SELECT id
+            FROM assessments
+            WHERE status IN ('started', 'in_progress')
+              AND GREATEST(
+                  COALESCE(time_elapsed_seconds, 0),
+                  CASE
+                      WHEN started_at IS NULL THEN 0
+                      ELSE EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - started_at))::INTEGER
+                  END
+              ) >= %s
+            ORDER BY id
+            LIMIT %s
+            """,
+            (ASSESSMENT_DURATION_SECONDS + int(grace_seconds), int(limit)),
+        )
+        return [row[0] for row in rows]
+    except Exception as error:
+        raise DatabaseError(f"Error finding overdue assessments: {str(error)}") from error
 
 
 def reject_scheduled_candidate(candidate_id, interviewer_id):
@@ -1139,6 +1537,37 @@ def reject_scheduled_candidate(candidate_id, interviewer_id):
                     'candidate_name': candidate_name,
                     'candidate_email': candidate_email,
                     'should_notify': False,
+                }
+            if (
+                schedule_status not in {'scheduled', 'in_progress'}
+                and candidate_status in REJECTABLE_APPLICANT_STATUSES
+            ):
+                # Nothing is scheduled any more (the schedule was cancelled, or an
+                # admin reset the candidate), so this is an ordinary applicant again.
+                cursor.execute(
+                    """
+                    UPDATE candidates c
+                    SET status = 'rejected', updated_at = CURRENT_TIMESTAMP
+                    WHERE c.id = %s
+                      AND c.status IN ('applied', 'pending', 'absence_of_details')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM scheduled_assessments sa
+                          WHERE sa.candidate_id = c.id
+                            AND sa.status IN ('scheduled', 'in_progress')
+                      )
+                    """,
+                    (candidate_id,),
+                )
+                if cursor.rowcount != 1:
+                    raise AssessmentStateError(
+                        'A candidate can only be rejected before their assessment starts'
+                    )
+                conn.commit()
+                return {
+                    'candidate_id': candidate_id,
+                    'candidate_name': candidate_name,
+                    'candidate_email': candidate_email,
+                    'should_notify': True,
                 }
             if schedule_status != 'scheduled' or candidate_status in {
                 'completed',
@@ -1199,10 +1628,12 @@ def get_scheduled_assessment_by_id(scheduled_assessment_id):
         if not row:
             return None
         scheduled_time_raw = row[3]
-        scheduled_time = (
-            scheduled_time_raw.replace(' ', 'T') if isinstance(scheduled_time_raw, str)
-            else (scheduled_time_raw.strftime('%Y-%m-%dT%H:%M:%S') if scheduled_time_raw else None)
-        )
+        if hasattr(scheduled_time_raw, 'isoformat'):
+            scheduled_time = scheduled_time_raw.isoformat()
+        elif isinstance(scheduled_time_raw, str):
+            scheduled_time = scheduled_time_raw.replace(' ', 'T')
+        else:
+            scheduled_time = None
         questions_data = row[7]
         if isinstance(questions_data, str):
             try:
@@ -1279,13 +1710,17 @@ def get_assessment_by_token(token):
         raise DatabaseError(f"Error retrieving assessment by token: {str(e)}") from e
 
 
-def start_assessment_by_token(token):
+def start_assessment_by_token(token, rules_version=None):
     """Atomically create/link an assessment for a schedule, or resume its existing one.
 
     Locking the scheduled row prevents two concurrent start requests from creating
     separate assessments. The schedule job is copied to the assessment in the same
     transaction, so downstream analytics always retain the job selected at schedule
     time even if the candidate's best match changes later.
+
+    A new assessment needs the version of the rules the candidate accepted; the
+    acceptance is recorded in the same transaction, so no assessment starts
+    without one. Resuming needs none.
     """
     if not isinstance(token, str) or not token:
         return None
@@ -1352,6 +1787,10 @@ def start_assessment_by_token(token):
                     (job_id, assessment_id),
                 )
             else:
+                if not rules_version:
+                    raise AssessmentRulesNotAccepted(
+                        "The assessment rules must be accepted before it starts"
+                    )
                 cursor.execute(
                     """
                     INSERT INTO assessments (
@@ -1364,6 +1803,17 @@ def start_assessment_by_token(token):
                     (candidate_id, job_id, schedule_id),
                 )
                 assessment_id = cursor.fetchone()[0]
+                # The candidate is not a staff user, so the row has no user_id;
+                # 'actor' tells the audit trail who accepted.
+                _record_audit(
+                    cursor, None, RULES_ACCEPTANCE_ACTION, 'assessment', assessment_id,
+                    {
+                        'actor': 'candidate',
+                        'candidate_id': candidate_id,
+                        'scheduled_assessment_id': schedule_id,
+                        'rules_version': rules_version,
+                    },
+                )
 
             cursor.execute(
                 """
@@ -1434,6 +1884,51 @@ def verify_assessment_access_token(
 #                        ASSESSMENT QUESTIONS & TIME
 # ============================================================================
 
+def store_prepared_questions(schedule_id, questions_data):
+    """Give a schedule its question set unless it already has one or has started.
+
+    The assessment_questions task calls this after generating the set. A
+    candidate who starts first gets a set from the offline bank instead, and
+    the late set is dropped. Returns whether the set was stored.
+    """
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE scheduled_assessments
+                SET questions_data = %s, updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                  AND status = 'scheduled'
+                  AND questions_data IS NULL
+                """,
+                (json.dumps(with_canonical_mcq_keys(questions_data)), schedule_id),
+            )
+            stored = cursor.rowcount == 1
+            conn.commit()
+            return stored
+    except Exception as e:
+        raise DatabaseError(f"Error storing prepared questions: {str(e)}") from e
+
+
+def schedule_question_state(schedule_id):
+    """(status, has_questions) for a schedule, or None when it does not exist."""
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT status, questions_data IS NOT NULL
+                FROM scheduled_assessments WHERE id = %s
+                """,
+                (schedule_id,),
+            )
+            row = cursor.fetchone()
+        return (row[0], bool(row[1])) if row else None
+    except Exception as e:
+        raise DatabaseError(f"Error reading a schedule: {str(e)}") from e
+
+
 def save_assessment_questions(assessment_id, questions_data):
     try:
         with db_connection() as conn:
@@ -1443,7 +1938,7 @@ def save_assessment_questions(assessment_id, questions_data):
                 """UPDATE assessments
                    SET questions_data = %s
                    WHERE id = %s""",
-                (json.dumps(questions_data), assessment_id),
+                (json.dumps(with_canonical_mcq_keys(questions_data)), assessment_id),
             )
             conn.commit()
 

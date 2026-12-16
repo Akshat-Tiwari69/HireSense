@@ -7,6 +7,7 @@ import pytest
 from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
 
+import assessment_db
 import interviewee_monitoring
 import proctor_routes
 import proctoring_db
@@ -212,18 +213,28 @@ def test_time_sync_never_rewinds_server_elapsed_time(monkeypatch):
     assert updates == []
 
 
-def test_completed_assessments_exposes_real_section_scores(monkeypatch):
-    app = _jwt_app()
+def _completed_row(**overrides):
     row = {
         "id": 4,
-        "technical_score": 72,
+        "technical_score": 28,
         "psychometric_score": 81,
-        "mcq_score": 75,
-        "coding_score": 60,
+        "is_technical_role": True,
+        "mcq_assigned": 10,
+        "mcq_answered": 2,
+        "mcq_correct": 2,
+        "coding_cases": 10,
+        "coding_submissions": 1,
+        "coding_passed": 4,
         "violation_count": 2,
         "proctoring_violations": 2,
     }
-    cursor = FakeCursor(fetchall_value=[row])
+    row.update(overrides)
+    return row
+
+
+def _completed_list(monkeypatch, rows):
+    app = _jwt_app()
+    cursor = FakeCursor(fetchall_value=rows)
     connection = FakeConnection(cursor)
     monkeypatch.setattr(proctor_routes, "get_db", lambda: connection)
     monkeypatch.setattr(proctor_routes, "return_connection", _close_connection)
@@ -234,12 +245,38 @@ def test_completed_assessments_exposes_real_section_scores(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.get_json()[0]["mcq_score"] == 75
-    assert response.get_json()[0]["coding_score"] == 60
-    query = cursor.executions[0][0]
-    assert "DISTINCT ON (question_id)" in query
-    assert "DISTINCT ON (problem_id)" in query
+    return response.get_json(), cursor.executions[0][0]
+
+
+def test_completed_assessments_score_sections_like_the_official_result(monkeypatch):
+    rows, query = _completed_list(monkeypatch, [_completed_row()])
+
+    # Two of ten questions answered, both correct: 20%, not 100%.
+    assert rows[0]["mcq_score"] == 20.0
+    assert rows[0]["mcq_answered"] == 2
+    assert rows[0]["mcq_total"] == 10
+    assert rows[0]["coding_score"] == 40.0
+    assert rows[0]["coding_tests_passed"] == 4
+    assert rows[0]["coding_tests_total"] == 10
+    assert rows[0]["coding_submitted"] is True
+    assert rows[0]["is_technical_role"] is True
+    # The raw counts stay on the server.
+    assert not {"mcq_assigned", "coding_cases", "coding_submissions"} & rows[0].keys()
+    assert assessment_db.SECTION_COUNT_COLUMNS in query
+    assert assessment_db.SECTION_COUNT_JOINS in query
     assert "FROM proctoring_violations" in query
+
+
+def test_completed_assessments_leave_out_sections_that_were_not_assigned(monkeypatch):
+    rows, _query = _completed_list(
+        monkeypatch,
+        [_completed_row(is_technical_role=False, coding_cases=0, coding_submissions=0)],
+    )
+
+    assert rows[0]["mcq_score"] == 20.0
+    assert rows[0]["coding_score"] is None
+    assert rows[0]["coding_tests_total"] is None
+    assert rows[0]["is_technical_role"] is False
 
 
 @pytest.mark.parametrize(
@@ -301,7 +338,9 @@ def test_dashboard_counts_only_assigned_work_and_claimable_queue(monkeypatch):
     query, params = cursor.executions[0]
     assert query.count("sa.proctor_id = %s OR sa.proctor_id IS NULL") == 2
     assert query.count("sa.proctor_id = %s") == 4
-    assert params == (29, 29, 29, 29)
+    # Today's no-shows drop out of the scheduled count once their window passes.
+    assert "sa.scheduled_time >= NOW() - make_interval(mins => %s)" in query
+    assert params == (29, 30, 29, 29, 29)
 
 
 @pytest.mark.parametrize(
@@ -631,3 +670,59 @@ def test_websocket_offer_requires_candidate_role(monkeypatch):
     websocket_server.webrtc_offer("staff", {"assessment_id": 21, "offer": {"sdp": "..."}})
 
     assert emitted == [("error", {"message": "Not authorized for this assessment"}, "staff")]
+
+
+def _event_log(monkeypatch, assessment_row, violations=(), verdict=None):
+    app = _jwt_app()
+    if assessment_row is not None:
+        assessment_row = {"status": "completed", "decision_recorded": False, **assessment_row}
+    cursor = FakeCursor(fetchone_values=[assessment_row], fetchall_value=list(violations))
+    connection = FakeConnection(cursor)
+    monkeypatch.setattr(proctor_routes, "get_db", lambda: connection)
+    monkeypatch.setattr(proctor_routes, "return_connection", _close_connection)
+    monkeypatch.setattr(proctor_routes, "load_verdict", lambda _assessment_id: verdict)
+
+    response = app.test_client().get(
+        "/api/proctor/assessments/4/violations",
+        headers={"Authorization": f"Bearer {_token(app)}"},
+    )
+    return response, cursor
+
+
+def test_event_log_shows_when_the_candidate_accepted_the_rules(monkeypatch):
+    response, cursor = _event_log(
+        monkeypatch,
+        {"rules_accepted_at": "Mon, 14 Dec 2026 04:32:00 GMT", "rules_version": "2026-12-14"},
+        [{"id": 12, "violation_type": "tab_hidden", "screenshot_url": None}],
+    )
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["rules_acceptance"] == {
+        "accepted_at": "Mon, 14 Dec 2026 04:32:00 GMT",
+        "rules_version": "2026-12-14",
+    }
+    assert body["data"][0]["violation_type"] == "tab_hidden"
+    assert (body["assessment_status"], body["decision_recorded"], body["verdict"]) == (
+        "completed", False, None,
+    )
+    assignment_query, params = cursor.executions[0]
+    assert assessment_db.RULES_ACCEPTANCE_JOIN in assignment_query
+    assert "sa.proctor_id = %s" in assignment_query
+    assert params == (4, 7)
+
+
+def test_event_log_says_no_acceptance_was_recorded_for_older_assessments(monkeypatch):
+    response, _cursor = _event_log(
+        monkeypatch, {"rules_accepted_at": None, "rules_version": None},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["rules_acceptance"] is None
+
+
+def test_event_log_stays_private_to_the_assigned_proctor(monkeypatch):
+    response, cursor = _event_log(monkeypatch, None)
+
+    assert response.status_code == 404
+    assert len(cursor.executions) == 1

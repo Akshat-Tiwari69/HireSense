@@ -12,6 +12,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 
+import AssessmentLobby from '../components/assessment/AssessmentLobby';
 import CodingSection from '../components/assessment/CodingSection';
 import MCQSection from '../components/assessment/MCQSection';
 import PsychometricSection from '../components/assessment/PsychometricSection';
@@ -28,15 +29,18 @@ import {
 import { useToast } from '../hooks/use-toast';
 import { useProctorStream } from '../hooks/useProctorStream';
 import {
+  describeRunResult,
   finalizeAssessmentSubmission,
   formatAssessmentTime,
   getCodeLanguages,
   getStarterCode,
+  isRulesRequired,
   normalizeSavedMcqAnswers,
   normalizeSavedPsychometricAnswers,
   resolveAssessmentToken,
 } from '../lib/assessment';
 import { api } from '../services/api';
+import { clearCodeDraft, loadCodeDraft, saveCodeDraft } from '../lib/codeDrafts';
 
 const SECTION_META = {
   knowledge: { label: 'Knowledge', icon: BookOpen },
@@ -52,6 +56,7 @@ const AssessmentPage = () => {
   const submitRef = useRef(null);
   const submittingRef = useRef(false);
   const syncingRef = useRef(false);
+  const codeDraftRef = useRef(null);
   const pendingSavesRef = useRef(new Set());
   const answerVersionRef = useRef(new Map());
   const questionStartedAtRef = useRef(new Map());
@@ -82,6 +87,10 @@ const AssessmentPage = () => {
   const [isRunning, setIsRunning] = useState(false);
   const [proctoringActive, setProctoringActive] = useState(false);
   const [violationCount, setViolationCount] = useState(0);
+  const [lobby, setLobby] = useState(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState('');
+  const [draftRestored, setDraftRestored] = useState(false);
 
   const assessmentId = session?.assessment_id;
   const questions = useMemo(() => session?.mcq_questions || [], [session]);
@@ -115,6 +124,55 @@ const AssessmentPage = () => {
     videoRef.current.play().catch(() => {});
   }, [mediaStream]);
 
+  // Starting creates the session and its timer: a new assessment sends the
+  // rules version the candidate accepted in the lobby, a resume sends none.
+  const beginSession = useCallback(async (rulesVersion, signal) => {
+    const startResponse = await api.post(
+      '/api/interviewee/assessment/start',
+      rulesVersion ? { rules_version: rulesVersion } : null,
+      { signal },
+    );
+    const data = startResponse.data?.data;
+    if (!data?.assessment_id) throw new Error('The assessment session could not be created.');
+
+    const savedMcq = normalizeSavedMcqAnswers(data.saved_mcq_answers);
+    const savedWorkstyle = normalizeSavedPsychometricAnswers(data.saved_psychometric_answers);
+    const availableProblem = data.is_technical_role ? data.coding_problem : null;
+    const savedCoding = data.saved_coding;
+    const problemLanguages = getCodeLanguages(availableProblem);
+    const initialLanguage = problemLanguages.includes(savedCoding?.language)
+      ? savedCoding.language
+      : (problemLanguages[0] || '');
+    const initialCode = savedCoding?.code || getStarterCode(availableProblem, initialLanguage);
+    const initialSolution = savedCoding ? { language: initialLanguage, code: initialCode } : null;
+    // Unsaved code from this device continues the saved solution, so it wins;
+    // a draft written before a newer save elsewhere is dropped.
+    const draft = availableProblem ? loadCodeDraft(data.assessment_id, initialSolution) : null;
+    const draftCodes = Object.fromEntries(
+      Object.entries(draft?.codes || {}).filter(([value]) => problemLanguages.includes(value)),
+    );
+    const draftLanguage = draftCodes[draft?.language] !== undefined ? draft.language : initialLanguage;
+    const restoredCodes = { [initialLanguage]: initialCode, ...draftCodes };
+    const initialSections = [
+      ...(data.mcq_questions?.length ? ['knowledge'] : []),
+      ...(availableProblem ? ['coding'] : []),
+      ...(data.psychometric_scenarios?.length ? ['workstyle'] : []),
+    ];
+
+    setSession({ ...data, coding_problem: availableProblem });
+    setMcqAnswers(savedMcq);
+    setPsychometricAnswers(savedWorkstyle);
+    setLanguage(draftLanguage);
+    setCodes(restoredCodes);
+    setSavedSolution(initialSolution);
+    setDraftRestored(Object.entries(draftCodes).some(([value, code]) => (
+      code !== (value === initialLanguage ? initialCode : getStarterCode(availableProblem, value))
+    )));
+    setTimeRemaining(Math.max(0, Number(data.remaining_seconds) || 0));
+    setCurrentSection(initialSections[0] || 'knowledge');
+    setProctoringActive(Boolean(data.proctoring_enabled));
+  }, []);
+
   useEffect(() => {
     if (!accessToken) {
       setError('This assessment link is missing its access token. Open the latest invitation from your email.');
@@ -129,43 +187,19 @@ const AssessmentPage = () => {
           signal: controller.signal,
         });
         const verification = verifyResponse.data?.data || {};
-        if (!verification.can_start && !verification.already_started) {
-          const scheduled = verification.scheduled_time
-            ? new Date(verification.scheduled_time).toLocaleString()
-            : 'the scheduled time';
-          throw new Error(`This assessment can be opened within 30 minutes of ${scheduled}.`);
+        if (verification.already_started) {
+          // Resuming skips the lobby: the rules were accepted when it started.
+          try {
+            await beginSession(null, controller.signal);
+            return;
+          } catch (resumeError) {
+            if (!isRulesRequired(resumeError)) throw resumeError;
+          }
+        } else if (verification.assessment_status === 'expired') {
+          throw new Error('The time to start this assessment has passed. Please contact your recruiter to reschedule.');
         }
-
-        const startResponse = await api.post('/api/interviewee/assessment/start', null, {
-          signal: controller.signal,
-        });
-        const data = startResponse.data?.data;
-        if (!data?.assessment_id) throw new Error('The assessment session could not be created.');
-
-        const savedMcq = normalizeSavedMcqAnswers(data.saved_mcq_answers);
-        const savedWorkstyle = normalizeSavedPsychometricAnswers(data.saved_psychometric_answers);
-        const availableProblem = data.is_technical_role ? data.coding_problem : null;
-        const savedCoding = data.saved_coding;
-        const problemLanguages = getCodeLanguages(availableProblem);
-        const initialLanguage = problemLanguages.includes(savedCoding?.language)
-          ? savedCoding.language
-          : (problemLanguages[0] || '');
-        const initialCode = savedCoding?.code || getStarterCode(availableProblem, initialLanguage);
-        const initialSections = [
-          ...(data.mcq_questions?.length ? ['knowledge'] : []),
-          ...(availableProblem ? ['coding'] : []),
-          ...(data.psychometric_scenarios?.length ? ['workstyle'] : []),
-        ];
-
-        setSession({ ...data, coding_problem: availableProblem });
-        setMcqAnswers(savedMcq);
-        setPsychometricAnswers(savedWorkstyle);
-        setLanguage(initialLanguage);
-        setCodes({ [initialLanguage]: initialCode });
-        setSavedSolution(savedCoding ? { language: initialLanguage, code: initialCode } : null);
-        setTimeRemaining(Math.max(0, Number(data.remaining_seconds) || 0));
-        setCurrentSection(initialSections[0] || 'knowledge');
-        setProctoringActive(Boolean(data.proctoring_enabled));
+        // Opening the link only shows the lobby; the timer starts from there.
+        setLobby(verification);
       } catch (loadError) {
         if (loadError?.code === 'ERR_CANCELED') return;
         const status = loadError?.response?.status;
@@ -180,7 +214,29 @@ const AssessmentPage = () => {
 
     loadAssessment();
     return () => controller.abort();
-  }, [accessToken]);
+  }, [accessToken, beginSession]);
+
+  const handleStart = async (rulesVersion) => {
+    setStarting(true);
+    setStartError('');
+    try {
+      await beginSession(rulesVersion);
+      setLobby(null);
+    } catch (startFailure) {
+      const status = startFailure?.response?.status;
+      const message = getErrorMessage(startFailure, 'The assessment could not be started. Please try again.');
+      const final = ([400, 404, 409].includes(status) && !isRulesRequired(startFailure))
+        || (status === 403 && startFailure.response.data?.data?.expired);
+      if (final) {
+        window.sessionStorage.removeItem('assessmentToken');
+        setError(message);
+      } else {
+        setStartError(message);
+      }
+    } finally {
+      setStarting(false);
+    }
+  };
 
   const captureScreenshot = useCallback(() => {
     const video = videoRef.current;
@@ -359,6 +415,29 @@ const AssessmentPage = () => {
     }
   };
 
+  // Keep unsaved code on this device as the candidate types (see codeDrafts.js).
+  useEffect(() => {
+    if (!assessmentId || !isTechnical || submitted) {
+      codeDraftRef.current = null;
+      // Also covers a pending save that ran just as the assessment was submitted.
+      if (assessmentId && submitted) clearCodeDraft(assessmentId);
+      return undefined;
+    }
+    codeDraftRef.current = { language, codes, savedSolution };
+    const timer = window.setTimeout(() => saveCodeDraft(assessmentId, codeDraftRef.current), 300);
+    return () => window.clearTimeout(timer);
+  }, [assessmentId, codes, isTechnical, language, savedSolution, submitted]);
+
+  useEffect(() => {
+    if (!assessmentId) return undefined;
+    // A reload or closed tab can come before the short delay above.
+    const flushDraft = () => {
+      if (codeDraftRef.current) saveCodeDraft(assessmentId, codeDraftRef.current);
+    };
+    window.addEventListener('pagehide', flushDraft);
+    return () => window.removeEventListener('pagehide', flushDraft);
+  }, [assessmentId]);
+
   const handleLanguageChange = (nextLanguage) => {
     setCodes((values) => ({
       ...values,
@@ -387,8 +466,7 @@ const AssessmentPage = () => {
     setOutput('');
     try {
       const result = await executeExample(0);
-      const body = result.stderr || result.stdout || '(No output)';
-      setOutput(`${body}\n\nExpected: ${result.expected ?? '—'}\nResult: ${result.passed ? 'Passed' : 'Not passed'}`);
+      setOutput(describeRunResult(result));
     } catch (runError) {
       setOutput(getErrorMessage(runError, 'Code execution is currently unavailable.'));
     } finally {
@@ -405,11 +483,9 @@ const AssessmentPage = () => {
         // Execute sequentially to avoid overloading the sandbox service.
         results.push(await executeExample(index));
       }
-      setOutput(results.map((result, index) => [
-        `Example ${index + 1}: ${result.passed ? 'Passed' : 'Not passed'}`,
-        `Output: ${result.stderr || result.stdout || '(No output)'}`,
-        `Expected: ${result.expected ?? '—'}`,
-      ].join('\n')).join('\n\n'));
+      setOutput(results.map((result, index) => (
+        `Example ${index + 1}\n${describeRunResult(result)}`
+      )).join('\n\n'));
     } catch (runError) {
       setOutput(getErrorMessage(runError, 'Example execution is currently unavailable.'));
     } finally {
@@ -454,6 +530,7 @@ const AssessmentPage = () => {
       setSubmitted(true);
       setProctoringActive(false);
       window.sessionStorage.removeItem('assessmentToken');
+      clearCodeDraft(assessmentId);
       toast({
         title: automatic ? 'Time ended — assessment submitted' : 'Assessment submitted',
         description: saveError
@@ -528,6 +605,17 @@ const AssessmentPage = () => {
           <Button asChild className="mt-7"><Link to="/">Return home</Link></Button>
         </div>
       </main>
+    );
+  }
+
+  if (!session && lobby) {
+    return (
+      <AssessmentLobby
+        verification={lobby}
+        onStart={handleStart}
+        starting={starting}
+        startError={startError}
+      />
     );
   }
 
@@ -629,6 +717,7 @@ const AssessmentPage = () => {
               output={output}
               isRunning={isRunning}
               codeSaved={codeSaved}
+              draftRestored={draftRestored}
               onRunCode={handleRunCode}
               onRunTests={handleRunTests}
               onSubmitCode={() => saveCode()}

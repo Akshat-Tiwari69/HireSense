@@ -75,7 +75,11 @@ def init_rate_limiting(app):
     _limit_if_present(limiter, app, 'admin.admin_content.bulk_upload_resumes', "5 per hour")
     _limit_if_present(limiter, app, 'admin.admin_content.ai_enhance_text', "30 per hour")
     _limit_if_present(limiter, app, 'admin.admin_content.upload_question_bank', "10 per hour")
+    # Dashboards poll queued work about once a second while someone waits on it.
+    _limit_if_present(limiter, app, 'tasks.get_task', "120 per minute")
     _limit_if_present(limiter, app, 'interviewee.interviewee_answers.run_code', "30 per minute")
+    # Browsers report their own errors; a broken page should not flood the log.
+    _limit_if_present(limiter, app, 'ops.report_client_error', "10 per minute; 60 per hour")
     _limit_if_present(
         limiter,
         app,

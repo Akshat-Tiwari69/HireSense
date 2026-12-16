@@ -1,0 +1,35 @@
+name: Production health
+
+# Checks the live site from outside every 30 minutes: the API is ready (the
+# database is reachable and has every migration the release needs, and a
+# switched-on code runner works) and the web app loads. GitHub emails a failed
+# scheduled run to whoever last changed the schedule below. The on-server
+# monitor (deploy/monitor) alerts within minutes; this catches what it cannot
+# see, such as DNS, TLS or Caddy failures. A deliberately disabled runner
+# ("disabled") is not a failure.
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-health
+  cancel-in-progress: false
+
+jobs:
+  site:
+    if: github.repository == 'Akshat-Tiwari69/HireSense'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: deploy/check_public_site.py
+          sparse-checkout-cone-mode: false
+      - name: Check the API and the web app
+        env:
+          SITE_URL: ${{ vars.HIRESENSE_SITE_URL || 'https://hiresense.tiwaribabu.in' }}
+        run: python3 deploy/check_public_site.py "$SITE_URL"

@@ -36,6 +36,39 @@ describe('admin log tabs', () => {
       </Tabs>,
     );
 
-    expect(screen.getByText('Review recorded role, sector, and candidate-matching actions.')).toBeInTheDocument();
+    expect(screen.getByText('Review recorded staff actions and assessment events.')).toBeInTheDocument();
+  });
+
+  it('names the candidate as the actor of a rules acceptance', () => {
+    render(
+      <Tabs value="audit-log">
+        <AuditLogTab
+          auditLogs={[
+            {
+              id: 1,
+              created_at: '2026-12-14T04:32:00Z',
+              user_email: null,
+              action: 'accept_assessment_rules',
+              entity_type: 'assessment',
+              entity_id: 99,
+              details: { actor: 'candidate', rules_version: '2026-12-14' },
+            },
+            {
+              id: 2,
+              created_at: '2026-12-14T05:00:00Z',
+              user_email: null,
+              action: 'void_assessment',
+              entity_type: 'assessment',
+              entity_id: 98,
+              details: { reason: 'no questions were assigned before it was abandoned' },
+            },
+          ]}
+        />
+      </Tabs>,
+    );
+
+    expect(screen.getByText('Candidate')).toBeInTheDocument();
+    expect(screen.getByText('accept assessment rules')).toBeInTheDocument();
+    expect(screen.getByText('System')).toBeInTheDocument();
   });
 });

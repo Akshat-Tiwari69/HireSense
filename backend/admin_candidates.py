@@ -4,11 +4,19 @@ Admin candidate management routes — view, update, delete, and reset candidates
 
 import logging
 from pathlib import Path
+
+import psycopg2
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from db_config import db_connection, get_connection, return_connection
 from admin_middleware import require_admin_role
+from assessment_db import (
+    START_WINDOW_MINUTES,
+    generate_assessment_token,
+    hash_assessment_token,
+)
 from auth import validate_email
+from candidate_db import ANALYSIS_JOIN, analysis_state
 from storage_config import get_upload_root, is_within_upload_root
 
 logger = logging.getLogger(__name__)
@@ -59,10 +67,10 @@ def get_absence_of_details():
         cursor.execute("""
             SELECT c.id, c.name, c.email, c.phone, c.match_score,
                    c.status, c.created_at,
-                   c.best_match_job_id AS job_id,
+                   c.applied_job_id AS job_id,
                    jd.title AS job_title
             FROM candidates c
-            LEFT JOIN job_descriptions jd ON jd.id = c.best_match_job_id
+            LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
             WHERE c.status IN ('absence_of_details', 'Absence of Details')
             ORDER BY c.created_at DESC
         """)
@@ -83,7 +91,7 @@ def get_absence_of_details():
                 'phone': phone or '',
                 'match_score': match_score or 0,
                 'status': status,
-                'created_at': str(created_at) if created_at else None,
+                'created_at': created_at.isoformat() if hasattr(created_at, 'isoformat') else created_at,
                 'job_id': job_id,
                 'job_title': job_title or 'N/A',
                 'missing_fields': missing,
@@ -106,28 +114,42 @@ def get_all_candidates():
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("""
-            SELECT id, name, email, phone, match_score,
-                   shortlist_status, pros, cons, created_at, status
-            FROM candidates ORDER BY id DESC
+        # One row per application; a person who applied for two jobs has two.
+        cursor.execute(f"""
+            SELECT c.id, c.name, c.email, c.phone, c.match_score,
+                   c.shortlist_status, c.pros, c.cons, c.created_at, c.status,
+                   c.applied_job_id, jd.title,
+                   analysis.analysis_task_status, analysis.analysis_task_error
+            FROM candidates c
+            LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
+            {ANALYSIS_JOIN}
+            ORDER BY c.id DESC
         """)
         rows = cursor.fetchall()
 
-        candidates = [{
-            'id': row[0],
-            'name': row[1],
-            'email': row[2],
-            'phone': row[3],
-            'match_score': row[4],
-            'shortlist_status': row[5],
-            'pros': row[6],
-            'cons': row[7],
-            'created_at': row[8],
-            'status': row[9] or 'applied'
-        } for row in rows]
+        candidates = []
+        for row in rows:
+            analysis_status, analysis_error = analysis_state(row[12], row[13])
+            candidates.append({
+                'id': row[0],
+                'name': row[1],
+                'email': row[2],
+                'phone': row[3],
+                'match_score': row[4],
+                'shortlist_status': row[5],
+                'pros': row[6],
+                'cons': row[7],
+                'created_at': row[8],
+                'status': row[9] or 'applied',
+                'applied_job_id': row[10],
+                'applied_job_title': row[11],
+                'analysis_status': analysis_status,
+                'analysis_error': analysis_error,
+            })
 
         return jsonify({'status': 'success', 'data': candidates}), 200
     except Exception:
+        logger.exception("Could not list candidates for the admin dashboard")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
     finally:
         if conn:
@@ -220,6 +242,12 @@ def update_candidate(candidate_id):
         logger.info(f"[ADMIN ACTION] {admin_email} successfully updated candidate ID: {candidate_id}")
 
         return jsonify({'status': 'success', 'message': 'Candidate updated successfully'}), 200
+    except psycopg2.errors.UniqueViolation:
+        conn.rollback()
+        return jsonify({
+            'status': 'error',
+            'message': 'That email already has an application for this role',
+        }), 409
     except Exception:
         if conn:
             conn.rollback()
@@ -263,9 +291,16 @@ def delete_candidate(candidate_id):
                 admin_id, candidate_id,
             )
             cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate_id,))
+            # An application created from a confirmed match shares its resume file.
+            cursor.execute(
+                "SELECT EXISTS (SELECT 1 FROM candidates WHERE resume_path = %s)",
+                (resume_path,),
+            )
+            resume_still_used = bool(cursor.fetchone()[0])
             conn.commit()
 
-        _remove_resume_file(resume_path)
+        if not resume_still_used:
+            _remove_resume_file(resume_path)
         for evidence_path in evidence_paths:
             _remove_upload_file(evidence_path)
 
@@ -293,6 +328,8 @@ def reset_candidate_status(candidate_id):
             if not candidate:
                 return jsonify({'status': 'error', 'message': 'Candidate not found'}), 404
 
+            # A no-show (unstarted, start window passed) does not block a reset;
+            # anything else that is active must be cancelled or finish first.
             cursor.execute(
                 """
                 SELECT
@@ -300,7 +337,14 @@ def reset_candidate_status(candidate_id):
                         SELECT 1
                         FROM scheduled_assessments
                         WHERE candidate_id = %s
-                          AND status IN ('scheduled', 'in_progress')
+                          AND (
+                              status = 'in_progress'
+                              OR (
+                                  status = 'scheduled'
+                                  AND scheduled_time
+                                      >= CURRENT_TIMESTAMP - make_interval(mins => %s)
+                              )
+                          )
                     )
                     OR EXISTS (
                         SELECT 1
@@ -309,7 +353,7 @@ def reset_candidate_status(candidate_id):
                           AND status IN ('started', 'in_progress')
                     )
                 """,
-                (candidate_id, candidate_id),
+                (candidate_id, START_WINDOW_MINUTES, candidate_id),
             )
             if cursor.fetchone()[0]:
                 return jsonify({
@@ -323,6 +367,17 @@ def reset_candidate_status(candidate_id):
             logger.info(
                 "[ADMIN ACTION] %s resetting candidate ID %s (%s)",
                 admin_id, candidate_id, candidate[0],
+            )
+            # Retire a no-show schedule so its link stops working and the
+            # candidate can be scheduled again.
+            cursor.execute(
+                """
+                UPDATE scheduled_assessments
+                SET status = 'cancelled', access_token_hash = %s,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE candidate_id = %s AND status = 'scheduled'
+                """,
+                (hash_assessment_token(generate_assessment_token()), candidate_id),
             )
             cursor.execute("""
                 UPDATE candidates

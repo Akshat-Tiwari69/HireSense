@@ -2,14 +2,19 @@
 Interviewee answer routes — submitting responses and completing assessments.
 """
 
+import http.client
 import logging
 import json as _json
+import math
+import re
+import time
+import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 from flask import Blueprint, request, jsonify
 
 from assessment_db import (
     ASSESSMENT_DURATION_SECONDS,
+    MAX_SCORED_TEST_CASES,
     AssessmentStateError,
     finalize_assessment,
     get_assessment_by_id,
@@ -20,7 +25,11 @@ from assessment_db import (
     verify_assessment_access_token,
     get_assessment_by_token,
 )
+from code_harness import build_wrapper, outputs_match, split_output
 from code_runner_config import code_runner_enabled, code_runner_endpoint
+from code_runner_turns import RunnerTurnBusy, runner_turn
+from demo_mode import demo_mode_enabled
+from mcq_answers import resolve_correct_letter
 from questions_bank import get_starter_function_name, normalize_starter_code
 
 
@@ -42,6 +51,7 @@ def _check_assessment_token(
     return None
 
 logger = logging.getLogger(__name__)
+_monotonic = time.monotonic  # replaced in tests
 
 interviewee_answers_bp = Blueprint('interviewee_answers', __name__)
 
@@ -181,10 +191,23 @@ def submit_answer(assessment_id):
                     'message': 'Coding test cases are unavailable; please contact support',
                 }), 409
 
+            received_at = _monotonic()
             try:
-                tests_passed, total_tests = _evaluate_server_side(
-                    submitted_code, language, test_cases, starter_map
-                )
+                with runner_turn(
+                    _runner_turn_keys(assessment_id),
+                    wait_seconds=SUBMISSION_TURN_WAIT_SECONDS,
+                ):
+                    tests_passed, total_tests, case_results = _evaluate_server_side(
+                        submitted_code, language, test_cases, starter_map
+                    )
+            except RunnerTurnBusy:
+                return jsonify({
+                    'status': 'error',
+                    'message': (
+                        'Your previous code is still running. '
+                        'Your solution was not saved; please retry in a moment.'
+                    ),
+                }), 429
             except Exception as eval_err:
                 logger.warning(
                     "[CODE EVAL] Submission was not scored (%s)",
@@ -204,7 +227,11 @@ def submit_answer(assessment_id):
                 language=language,
                 code=submitted_code,
                 test_cases_passed=tests_passed,
-                total_test_cases=total_tests
+                total_test_cases=total_tests,
+                test_results=case_results,
+                # A solution sent before the time limit still counts when
+                # scoring it ends after the limit.
+                scoring_seconds=math.ceil(_monotonic() - received_at),
             )
             return jsonify({'status': 'success', 'message': 'Coding solution saved'}), 200
 
@@ -367,7 +394,7 @@ def run_code():
             'status': 'error',
             'message': 'This problem cannot be previewed in the selected language',
         }), 400
-    wrapped_code = _build_wrapper(
+    wrapped_code = build_wrapper(
         code,
         language,
         str(test_case.get('input', '')),
@@ -376,61 +403,49 @@ def run_code():
     if not wrapped_code or len(wrapped_code) > 120_000:
         return jsonify({'status': 'error', 'message': 'Unable to prepare code preview'}), 400
 
-    runtime, version = _LANG_RUNTIME[language]
-    filename = f'main.{_LANG_FILE_EXTENSIONS[language]}'
-
     try:
-        payload = _json.dumps({
-            'language': runtime,
-            'version': version,
-            'files': [{'name': filename, 'content': wrapped_code}],
-            'compile_timeout': 10_000,
-            'run_timeout': 3_000,
-            'compile_cpu_time': 10_000,
-            'run_cpu_time': 3_000,
-            'compile_memory_limit': 256 * 1024 * 1024,
-            'run_memory_limit': 256 * 1024 * 1024,
-        }).encode('utf-8')
-
-        req = urllib.request.Request(
-            _PISTON_URL,
-            data=payload,
-            headers={'Content-Type': 'application/json'},
-            method='POST'
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            response_body = resp.read(1_000_001)
-        if len(response_body) > 1_000_000:
-            raise ValueError('Code execution response exceeded the size limit')
-        result = _json.loads(response_body.decode('utf-8'))
-        if not isinstance(result, dict):
-            raise ValueError('Code execution service returned an invalid response')
-
-        run = result.get('run')
-        if not isinstance(run, dict):
-            raise ValueError('Code execution service omitted its run result')
-        stdout = str(run.get('stdout') or '').strip()
-        stderr = str(run.get('stderr') or '').strip()
-        exit_code = run.get('code')
-        expected = str(test_case.get('expected', '')).strip()
-        passed = (
-            exit_code == 0
-            and _normalise_output(stdout) == _normalise_output(expected)
-        )
-        logger.info("[CODE EXEC] assessment=%s lang=%s exit=%s", assessment_id, language, exit_code)
+        with runner_turn(_runner_turn_keys(assessment_id)):
+            run = _call_runner(wrapped_code, language)
+    except RunnerTurnBusy:
         return jsonify({
-            'status': 'success',
-            'data': {
-                'stdout': stdout,
-                'stderr': stderr,
-                'exit_code': exit_code,
-                'expected': expected,
-                'passed': passed,
-            },
-        }), 200
+            'status': 'error',
+            'message': 'Your previous run is still going. Try again when it finishes.',
+        }), 429
+    except CodeRunnerBusy:
+        logger.warning("[CODE EXEC] The code runner had no free slot")
+        return jsonify({
+            'status': 'error',
+            'message': 'The code runner is busy. Please try again in a moment.',
+        }), 503
     except Exception:
-        logger.warning("[CODE EXEC] Piston request failed", exc_info=True)
+        logger.warning("[CODE EXEC] Code runner request failed", exc_info=True)
         return jsonify({'status': 'error', 'message': 'Code execution service unavailable'}), 503
+
+    printed, returned = split_output(str(run.get('stdout') or ''))
+    stderr = str(run.get('stderr') or '').strip()
+    exit_code = run.get('code')
+    expected = str(test_case.get('expected', '')).strip()
+    passed = (
+        exit_code == 0
+        and not _stopped_at_limit(run)
+        and outputs_match(returned, expected)
+    )
+    logger.info("[CODE EXEC] assessment=%s lang=%s exit=%s", assessment_id, language, exit_code)
+    return jsonify({
+        'status': 'success',
+        'data': {
+            # What the candidate printed, without the harness's result line.
+            'stdout': printed,
+            # The function's return value as JSON, or None if it never returned.
+            'output': returned,
+            'stderr': stderr,
+            'exit_code': exit_code,
+            # Why the runner stopped the program (for example a time limit), if it did.
+            'message': _limit_message(run),
+            'expected': expected,
+            'passed': passed,
+        },
+    }), 200
 
 
 # ============================================================================
@@ -449,73 +464,206 @@ _LANG_FILE_EXTENSIONS = {
     'javascript': 'js',
 }
 
+# The runner waits up to 15 s for a free slot and then runs a program for at
+# most 3 s, so a request is only abandoned when the runner is truly stuck.
+RUNNER_REQUEST_TIMEOUT_SECONDS = 20
+# Scoring runs the test cases one after another. Ten cases that each hit the
+# 3 s limit take about 35 s; the budget leaves room for waiting on a slot.
+EVALUATION_BUDGET_SECONDS = 90
+# A submission waits for the candidate's own run or earlier save to finish.
+SUBMISSION_TURN_WAIT_SECONDS = 30
+_MAX_RUNNER_RESPONSE_BYTES = 1_000_000
+# Each stream of a test's output (returned value, printed text, errors) is cut
+# to this many characters before it is stored for reviewers (#65).
+REVIEW_OUTPUT_CHARS = 2_000
+# Piston statuses for a program stopped at a limit: time, stdout or stderr
+# length, or a signal. These are the candidate's failures, not outages.
+_CANDIDATE_LIMIT_STATUSES = {'TO', 'OL', 'EL', 'SG'}
 
-def _build_wrapper(code: str, language: str, tc_input: str, func_name: str):
-    """Append a harness call that invokes func_name with tc_input and prints the result."""
-    if language == 'python':
-        return f"{code}\n\n# __test__\nprint({func_name}({tc_input}))"
-    if language == 'javascript':
-        return f"{code}\n\n// __test__\nconsole.log(JSON.stringify({func_name}({tc_input})));"
-    return None
+
+class CodeRunnerBusy(CodeEvaluationUnavailable):
+    """The runner had no free slot in time (it answered 503)."""
 
 
-def _normalise_output(s: str) -> str:
-    return s.replace("'", '"').replace('True', 'true').replace('False', 'false').strip()
+def _runner_turn_keys(assessment_id):
+    """One runner call at a time per candidate, and per visitor in the public demo.
+
+    Demo visitors can create assessments of their own, so there the turn also
+    follows the client address. Real candidates can share an address (a
+    campus or office network), so production uses the assessment alone.
+    """
+    keys = [('assessment', int(assessment_id))]
+    if demo_mode_enabled():
+        keys.append(('client', request.remote_addr or 'unknown'))
+    return keys
 
 
-def _run_one_piston(wrapped_code: str, language: str) -> str | None:
-    """Execute code via Piston, distinguishing outages from candidate failures."""
-    if not isinstance(wrapped_code, str) or len(wrapped_code) > 120_000:
-        return None
-    runtime, version = _LANG_RUNTIME.get(language, (language, '*'))
+def _call_runner(wrapped_code: str, language: str) -> dict:
+    """Run one program on the code runner and return Piston's ``run`` object."""
+    runtime, version = _LANG_RUNTIME[language]
     payload = _json.dumps({
-        'language': runtime, 'version': version,
-        'files': [{'name': 'main', 'content': wrapped_code}],
+        'language': runtime,
+        'version': version,
+        'files': [{
+            'name': f'main.{_LANG_FILE_EXTENSIONS[language]}',
+            'content': wrapped_code,
+        }],
         'compile_timeout': 10_000,
         'run_timeout': 3_000,
         'compile_cpu_time': 10_000,
         'run_cpu_time': 3_000,
         'compile_memory_limit': 256 * 1024 * 1024,
         'run_memory_limit': 256 * 1024 * 1024,
-    }).encode()
+    }).encode('utf-8')
     req = urllib.request.Request(
         _PISTON_URL, data=payload,
         headers={'Content-Type': 'application/json'}, method='POST'
     )
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            response_body = resp.read(1_000_001)
-        result = _json.loads(response_body.decode())
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
-        raise CodeEvaluationUnavailable(
-            'Coding evaluation service is unavailable'
-        ) from exc
-    if len(response_body) > 1_000_000:
-        return None
-    if not isinstance(result, dict):
+        with urllib.request.urlopen(req, timeout=RUNNER_REQUEST_TIMEOUT_SECONDS) as resp:
+            response_body = resp.read(_MAX_RUNNER_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 503:
+            raise CodeRunnerBusy('The code runner is busy') from exc
+        raise CodeEvaluationUnavailable('Coding evaluation service is unavailable') from exc
+    except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException) as exc:
+        raise CodeEvaluationUnavailable('Coding evaluation service is unavailable') from exc
+    if len(response_body) > _MAX_RUNNER_RESPONSE_BYTES:
+        # Only a program printing without end makes a response this large.
+        return {
+            'stdout': '', 'stderr': '', 'code': None, 'signal': None,
+            'status': 'OL', 'message': 'Output limit exceeded',
+        }
+    try:
+        result = _json.loads(response_body.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise CodeEvaluationUnavailable('Coding evaluation service is unavailable') from exc
+    run = result.get('run') if isinstance(result, dict) else None
+    if not isinstance(run, dict) or run.get('status') == 'XX':
         raise CodeEvaluationUnavailable('Coding evaluation service is unavailable')
-    run = result.get('run')
-    if not isinstance(run, dict) or not isinstance(run.get('code'), int):
-        raise CodeEvaluationUnavailable('Coding evaluation service is unavailable')
-    if run['code'] != 0:
-        return None
+    return run
+
+
+def _stopped_at_limit(run: dict) -> bool:
+    """Return whether the runner stopped the program at a time, memory or output limit."""
+    if run.get('status') in _CANDIDATE_LIMIT_STATUSES:
+        return True
+    # Piston reports a program it killed with a signal and no exit code.
+    signal_name = run.get('signal')
+    return run.get('code') is None and isinstance(signal_name, str) and bool(signal_name)
+
+
+def _limit_message(run: dict) -> str | None:
+    """Return the runner's explanation of how a program ended, if it gave one."""
+    message = run.get('message')
+    if isinstance(message, str) and message.strip():
+        return message.strip()[:200]
+    if _stopped_at_limit(run):
+        signal_name = run.get('signal')
+        if isinstance(signal_name, str) and signal_name:
+            return f'Stopped by {signal_name[:20]} (a time or memory limit)'
+        return 'Stopped at a time or output limit'
+    return None
+
+
+def _run_case(wrapped_code: str, language: str) -> dict:
+    """Run one test case, distinguishing outages from candidate failures.
+
+    Returns how the program ended: ``finished`` is true when it exited with
+    code 0 within every limit, and ``stdout``, ``stderr``, ``exit_code`` and
+    ``message`` (the runner's reason for stopping it) describe the run. Raises
+    CodeEvaluationUnavailable when the runner cannot give a trustworthy answer.
+    """
+    if (
+        not isinstance(wrapped_code, str)
+        or len(wrapped_code) > 120_000
+        or language not in _LANG_RUNTIME
+    ):
+        return _unrun_case('The test could not be prepared for this code')
+    run = _call_runner(wrapped_code, language)
     stdout = run.get('stdout')
-    if not isinstance(stdout, str):
+    stderr = run.get('stderr') if isinstance(run.get('stderr'), str) else ''
+    exit_code = run.get('code') if isinstance(run.get('code'), int) else None
+    if _stopped_at_limit(run):
+        finished = False
+    elif exit_code is None:
         raise CodeEvaluationUnavailable('Coding evaluation service is unavailable')
-    return stdout.strip()
+    elif exit_code != 0:
+        finished = False
+    elif not isinstance(stdout, str):
+        raise CodeEvaluationUnavailable('Coding evaluation service is unavailable')
+    else:
+        finished = True
+    return {
+        'finished': finished,
+        'stdout': stdout.strip() if isinstance(stdout, str) else '',
+        'stderr': stderr.strip(),
+        'exit_code': exit_code,
+        'message': _limit_message(run),
+    }
+
+
+def _unrun_case(message: str) -> dict:
+    return {'finished': False, 'stdout': '', 'stderr': '', 'exit_code': None, 'message': message}
+
+
+# The runner's working directory in tracebacks and stack traces, before the
+# program's file name: "/tmp/hiresense-runner-x/1f2e/main.py" reads "main.py".
+_RUNNER_PATH = re.compile(r'(?:/[^\s"\'():]+)+/(?=main\.(?:py|js)\b)')
+
+
+def _tidy_errors(stderr: str) -> str:
+    return _RUNNER_PATH.sub('', stderr)
+
+
+def _clip_output(text) -> str:
+    """Cut one stream of a test's output to what is kept for reviewers."""
+    text = str(text or '')
+    if len(text) <= REVIEW_OUTPUT_CHARS:
+        return text
+    return f'{text[:REVIEW_OUTPUT_CHARS]}\n[Cut at {REVIEW_OUTPUT_CHARS:,} characters]'
+
+
+def _score_case(code: str, language: str, test_case: object, func_name: str) -> dict:
+    """Run one stored test case and describe its result for reviewers."""
+    hidden = isinstance(test_case, dict) and bool(test_case.get('is_hidden', False))
+    if not isinstance(test_case, dict):
+        run = _unrun_case('This test case is not valid')
+    else:
+        wrapper = build_wrapper(code, language, test_case.get('input', ''), func_name)
+        run = _run_case(wrapper, language) if wrapper else _unrun_case(
+            'The test could not be prepared for this code'
+        )
+    printed, returned = split_output(run['stdout'])
+    expected = test_case.get('expected', '') if isinstance(test_case, dict) else ''
+    passed = run['finished'] and outputs_match(returned, expected)
+    return {
+        'passed': bool(passed),
+        'hidden': hidden,
+        # The function's return value as JSON, or None if it never returned.
+        'output': None if returned is None else _clip_output(returned),
+        # What the code printed, without the harness's result line.
+        'stdout': _clip_output(printed),
+        'stderr': _clip_output(_tidy_errors(run['stderr'])),
+        'exit_code': run['exit_code'],
+        'message': run['message'],
+    }
 
 
 def _evaluate_server_side(code: str, language: str, test_cases: list, starter_map: dict):
     """
-    Run code against ALL stored test cases (visible + hidden) using Piston.
+    Run code against ALL stored test cases (visible + hidden) on the runner.
     Hidden cases are stripped from API responses to the frontend but must be
     included in scoring so candidates cannot hard-code visible examples.
-    Returns (tests_passed, total_cases).
+    Cases run one at a time, so one candidate never holds more than one of
+    the runner's slots.
+    Returns (tests_passed, total_cases, case_results), where case_results
+    describes each scored case in order, for reviewers.
     Raises when evaluation infrastructure cannot produce a trustworthy score.
     """
-    all_cases = test_cases[:10] if isinstance(test_cases, list) else []
+    all_cases = test_cases[:MAX_SCORED_TEST_CASES] if isinstance(test_cases, list) else []
     if not all_cases:
-        return 0, 0
+        return 0, 0, []
 
     normalized_starters = normalize_starter_code(starter_map)
     func_name = get_starter_function_name(normalized_starters.get(language, ''), language)
@@ -524,69 +672,19 @@ def _evaluate_server_side(code: str, language: str, test_cases: list, starter_ma
             f'Coding evaluation configuration is unavailable for {language!r}'
         )
 
-    def _eval_one(tc):
-        wrapper = _build_wrapper(code, language, tc.get('input', ''), func_name)
-        if not wrapper:
-            return False
-        stdout = _run_one_piston(wrapper, language)
-        if stdout is None:
-            return False
-        expected = str(tc.get('expected', '')).strip()
-        return _normalise_output(stdout) == _normalise_output(expected) or stdout == expected
-
-    passed = 0
-    futures = {}
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {pool.submit(_eval_one, tc): tc for tc in all_cases}
-        try:
-            for fut in as_completed(futures, timeout=30):
-                if fut.result():
-                    passed += 1
-        except FuturesTimeoutError as exc:
+    deadline = _monotonic() + EVALUATION_BUDGET_SECONDS
+    case_results = []
+    for test_case in all_cases:
+        if _monotonic() >= deadline:
             logger.warning("[CODE EVAL] Timed out before every test case completed")
-            for future in futures:
-                future.cancel()
-            raise CodeEvaluationUnavailable(
-                'Coding evaluation service timed out'
-            ) from exc
-        except Exception:
-            for future in futures:
-                future.cancel()
-            raise
+            raise CodeEvaluationUnavailable('Coding evaluation service timed out')
+        case_results.append(_score_case(code, language, test_case, func_name))
 
+    passed = sum(1 for result in case_results if result['passed'])
     logger.info(f"[CODE EVAL] Server-side result: {passed}/{len(all_cases)}")
-    return passed, len(all_cases)
+    return passed, len(all_cases), case_results
 
 
 def _resolve_correct_answer(question_id_int, questions):
-    """Try 5 matching strategies to find the correct answer letter (A/B/C/D)."""
-    question = _find_question(question_id_int, questions)
-    if not question:
-        return None
-    correct = question.get('correct_answer')
-    if not isinstance(correct, str) or not correct.strip():
-        return None
-    correct_upper = correct.strip().upper()
-    if correct_upper in ('A', 'B', 'C', 'D'):
-        return correct_upper
-    if correct.strip() in ('0', '1', '2', '3'):
-        return ('A', 'B', 'C', 'D')[int(correct.strip())]
-
-    correct_lower = correct.strip().lower()
-    letters = ('A', 'B', 'C', 'D')
-    options = question.get('options') or []
-    for idx, option in enumerate(options[:4]):
-        if str(option).strip().lower() == correct_lower:
-            return letters[idx]
-    for idx, option in enumerate(options[:4]):
-        option_lower = str(option).strip().lower()
-        if correct_lower in option_lower or option_lower in correct_lower:
-            return letters[idx]
-    for idx, option in enumerate(options[:4]):
-        option_lower = str(option).strip().lower()
-        if (
-            option_lower.startswith(correct_lower[:20])
-            or correct_lower.startswith(option_lower[:20])
-        ):
-            return letters[idx]
-    return None
+    """Return the correct option letter (A-D) for a stored MCQ, or None."""
+    return resolve_correct_letter(_find_question(question_id_int, questions))

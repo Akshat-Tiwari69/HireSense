@@ -4,6 +4,7 @@ import logging
 from flask import Blueprint, jsonify
 from flask_jwt_extended import jwt_required
 from psycopg2.extras import RealDictCursor
+from assessment_db import START_WINDOW_MINUTES
 from db_config import db_connection
 from admin_middleware import require_admin_role
 
@@ -27,8 +28,9 @@ def _fetch_database_stats():
         cursor.execute("SELECT COUNT(*) FROM users")
         total_users = cursor.fetchone()[0]
 
-        cursor.execute("SELECT COUNT(*) FROM candidates")
-        total_candidates = cursor.fetchone()[0]
+        # Each candidates row is an application; one person may have several.
+        cursor.execute("SELECT COUNT(*), COUNT(DISTINCT LOWER(email)) FROM candidates")
+        total_candidates, total_people = cursor.fetchone()
 
         cursor.execute("SELECT COUNT(*) FROM assessments")
         total_assessments = cursor.fetchone()[0]
@@ -39,6 +41,7 @@ def _fetch_database_stats():
         'assessments_by_status': assessments_by_status,
         'total_users': total_users,
         'total_candidates': total_candidates,
+        'total_people': total_people,
         'total_assessments': total_assessments
     }
 
@@ -51,6 +54,7 @@ def get_db_stats():
         stats = _fetch_database_stats()
         return jsonify({'status': 'success', 'data': stats}), 200
     except Exception:
+        logger.exception("Could not read the database statistics")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
 
 
@@ -65,6 +69,7 @@ def get_analytics():
             cursor.execute("""
                 SELECT
                     (SELECT COUNT(*) FROM candidates) as total_candidates,
+                    (SELECT COUNT(DISTINCT LOWER(email)) FROM candidates) as total_people,
                     (SELECT COUNT(*) FROM candidates WHERE status = 'applied') as applied_candidates,
                     (SELECT COUNT(*) FROM candidates WHERE status = 'absence_of_details') as absence_of_details_candidates,
                     (SELECT COUNT(*) FROM candidates WHERE status = 'pending') as pending_candidates,
@@ -75,19 +80,22 @@ def get_analytics():
                     (SELECT AVG(match_score) FROM candidates) as avg_match_score,
                     (SELECT COUNT(*) FROM candidates WHERE created_at >= NOW() - INTERVAL '30 days') as candidates_this_month,
                     (SELECT COUNT(*) FROM scheduled_assessments) as total_assessments,
-                    (SELECT COUNT(*) FROM scheduled_assessments WHERE status = 'scheduled') as scheduled_assessments,
+                    (SELECT COUNT(*) FROM scheduled_assessments
+                     WHERE status = 'scheduled'
+                       AND scheduled_time >= NOW() - make_interval(mins => %s)) as scheduled_assessments,
                     (SELECT COUNT(*) FROM scheduled_assessments WHERE status = 'in_progress') as in_progress_assessments,
                     (SELECT COUNT(*) FROM scheduled_assessments WHERE status = 'completed') as completed_assessments,
                     (SELECT AVG(technical_score) FROM assessments) as avg_technical_score,
                     (SELECT AVG(psychometric_score) FROM assessments) as avg_psychometric_score,
                     (SELECT COUNT(*) FROM scheduled_assessments WHERE created_at >= NOW() - INTERVAL '30 days') as assessments_this_month
-            """)
+            """, (START_WINDOW_MINUTES,))
 
             stats = cursor.fetchone()
 
         analytics = {
             'candidates': {
                 'total': stats['total_candidates'] or 0,
+                'people': stats['total_people'] or 0,
                 'applied': stats['applied_candidates'] or 0,
                 'absence_of_details': stats['absence_of_details_candidates'] or 0,
                 'pending': stats['pending_candidates'] or 0,

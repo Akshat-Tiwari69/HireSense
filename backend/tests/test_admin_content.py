@@ -2,7 +2,6 @@
 
 import io
 import zipfile
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -10,11 +9,20 @@ from flask_jwt_extended import create_access_token
 
 import admin_content
 from admin_content import (
-    _extract_resume_zip,
     _normalize_parsed_questions,
-    _process_single_resume,
+    extract_resume_zip,
+    inspect_resume_zip,
 )
 from app import app
+
+
+def _admin_headers():
+    with app.app_context():
+        token = create_access_token(
+            identity="1",
+            additional_claims={"role": "admin", "name": "Admin"},
+        )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _write_zip(path, members):
@@ -30,7 +38,9 @@ def test_zip_extraction_rejects_path_traversal(tmp_path):
     _write_zip(archive_path, {"../outside.pdf": b"resume"})
 
     with pytest.raises(ValueError, match="unsafe file path"):
-        _extract_resume_zip(archive_path, destination)
+        extract_resume_zip(archive_path, destination)
+    with pytest.raises(ValueError, match="unsafe file path"):
+        inspect_resume_zip(archive_path)
 
     assert not (tmp_path / "outside.pdf").exists()
 
@@ -47,7 +57,11 @@ def test_zip_extraction_only_materializes_supported_resumes(tmp_path):
         },
     )
 
-    extracted = _extract_resume_zip(archive_path, destination)
+    # The request only reads the archive's directory; the task unpacks it.
+    assert inspect_resume_zip(archive_path) == ["engineering/Alice Resume.pdf"]
+    assert list(destination.iterdir()) == []
+
+    extracted = extract_resume_zip(archive_path, destination)
 
     assert len(extracted) == 1
     assert extracted[0][1] == "engineering/Alice Resume.pdf"
@@ -74,15 +88,9 @@ def test_question_normalization_bounds_and_defaults_fields():
 
 
 def test_ai_enhance_requires_json_object():
-    with app.app_context():
-        token = create_access_token(
-            identity="1",
-            additional_claims={"role": "admin", "name": "Admin"},
-        )
-
     response = app.test_client().post(
         "/api/admin/ai-enhance",
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_admin_headers(),
         data="not-json",
         content_type="text/plain",
     )
@@ -91,16 +99,54 @@ def test_ai_enhance_requires_json_object():
     assert response.get_json()["message"] == "A JSON object is required"
 
 
-def test_bulk_upload_rejects_rar_archives():
-    with app.app_context():
-        token = create_access_token(
-            identity="1",
-            additional_claims={"role": "admin", "name": "Admin"},
-        )
+def test_ai_enhance_says_so_at_once_when_no_provider_is_configured(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(
+        admin_content, "enqueue_task", lambda *_a, **_k: pytest.fail("queued doomed work")
+    )
 
     response = app.test_client().post(
+        "/api/admin/ai-enhance",
+        headers=_admin_headers(),
+        json={"type": "job", "title": "Engineer", "description": "Builds things"},
+    )
+
+    assert response.status_code == 503
+    assert response.get_json()["message"] == "AI enhancement is not configured"
+
+
+def test_ai_enhance_queues_the_provider_call(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    queued = []
+    monkeypatch.setattr(
+        admin_content,
+        "enqueue_task",
+        lambda kind, **kwargs: queued.append((kind, kwargs)) or 12,
+    )
+
+    response = app.test_client().post(
+        "/api/admin/ai-enhance",
+        headers=_admin_headers(),
+        json={"type": "sector", "title": " Sales ", "description": {"focus": ["B2B", "SaaS"]}},
+    )
+
+    assert response.status_code == 202
+    assert response.get_json()["data"]["task"] == {
+        "id": 12, "kind": "text_enhance", "state": "queued",
+    }
+    assert queued == [(
+        "text_enhance",
+        {
+            "payload": {"type": "sector", "title": "Sales", "description": "Focus:\n- B2B\n- SaaS"},
+            "created_by": 1,
+        },
+    )]
+
+
+def test_bulk_upload_rejects_rar_archives():
+    response = app.test_client().post(
         "/api/admin/bulk-upload",
-        headers={"Authorization": f"Bearer {token}"},
+        headers=_admin_headers(),
         data={"file": (io.BytesIO(b"not-rar"), "resumes.rar")},
         content_type="multipart/form-data",
     )
@@ -109,103 +155,147 @@ def test_bulk_upload_rejects_rar_archives():
     assert response.get_json()["message"] == "Please upload a .zip file"
 
 
-def test_unreadable_bulk_resume_has_no_fake_shortlist_decision(monkeypatch, tmp_path):
-    import pypdf
-    import resume_parser
+def _zip_bytes(members):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    buffer.seek(0)
+    return buffer
 
-    resume_path = tmp_path / "unreadable.pdf"
-    resume_path.write_bytes(b"not-a-real-pdf")
-    captured = {}
 
-    class Page:
-        @staticmethod
-        def extract_text():
-            return ""
-
-    class Reader:
-        pages = [Page()]
-
-    monkeypatch.setattr(pypdf, "PdfReader", lambda _stream: Reader())
-    monkeypatch.setattr(resume_parser, "parse_resume", lambda *_args: {})
-
-    def fake_insert_candidate_application(**kwargs):
-        captured.update(kwargs)
-        return 17
-
+def _bulk_target(monkeypatch, tmp_path):
     monkeypatch.setattr(
         admin_content,
-        "insert_candidate_application",
-        fake_insert_candidate_application,
+        "_fetch_job_for_bulk",
+        lambda _job_id: ({"skills": []}, {"id": 3, "title": "Engineer", "department": "Tech"}),
     )
-
-    result = _process_single_resume(
-        str(resume_path),
-        resume_path.name,
-        {"skills": [], "min_experience": 0},
-        {"title": "Engineer"},
-        3,
-    )
-
-    assert result["status"] == "success"
-    assert captured["parsed_data"]["shortlist_status"] is None
-
-
-def test_question_bank_persists_one_canonical_filename(monkeypatch, tmp_path):
-    class Cursor:
-        def execute(self, query, params):
-            self.query = " ".join(query.split())
-            self.params = params
-
-        @staticmethod
-        def fetchone():
-            return (17,)
-
-    class Connection:
-        def __init__(self):
-            self.cursor_instance = Cursor()
-
-        def cursor(self):
-            return self.cursor_instance
-
-        def commit(self):
-            pass
-
-    connection = Connection()
-
-    @contextmanager
-    def fake_db_connection():
-        yield connection
-
-    monkeypatch.setattr(admin_content, "db_connection", fake_db_connection)
     monkeypatch.setattr(
         admin_content, "get_upload_subdirectory", lambda *args, **kwargs: tmp_path
     )
-    monkeypatch.setattr(
-        admin_content, "_extract_text_from_file", lambda *args: "Q" * 40
-    )
+
+
+def test_bulk_upload_queues_the_archive_and_answers_at_once(monkeypatch, tmp_path):
+    _bulk_target(monkeypatch, tmp_path)
+    queued = []
     monkeypatch.setattr(
         admin_content,
-        "_parse_questions_from_text",
-        lambda *args: [{"question": "What is Python?"}],
+        "enqueue_task",
+        lambda kind, **kwargs: queued.append((kind, kwargs)) or 40,
     )
 
-    with app.app_context():
-        token = create_access_token(
-            identity="1",
-            additional_claims={"role": "admin", "name": "Admin"},
-        )
-
     response = app.test_client().post(
-        "/api/admin/question-bank/upload",
-        headers={"Authorization": f"Bearer {token}"},
-        data={"file": (io.BytesIO(b"question bank"), "questions.pdf")},
+        "/api/admin/bulk-upload",
+        headers=_admin_headers(),
+        data={
+            "job_id": "3",
+            "file": (_zip_bytes({"a.pdf": b"%PDF-1", "b.docx": b"docx", "notes.txt": b"x"}), "Batch 1.zip"),
+        },
         content_type="multipart/form-data",
     )
 
-    assert response.status_code == 201
-    assert "(original_filename, file_path" in connection.cursor_instance.query
-    assert "(filename, original_filename" not in connection.cursor_instance.query
-    assert len(connection.cursor_instance.params) == 7
+    assert response.status_code == 202
+    data = response.get_json()["data"]
+    assert data["task"] == {"id": 40, "kind": "bulk_upload", "state": "queued"}
+    assert data["summary"]["total"] == 2
+    assert data["summary"]["job"]["title"] == "Engineer"
+    ((kind, kwargs),) = queued
+    assert kind == "bulk_upload"
+    assert kwargs["created_by"] == 1
+    assert kwargs["payload"]["job_id"] == 3
+    assert kwargs["payload"]["upload_name"] == "Batch_1.zip"
+    # The archive is kept, unopened, for the task.
+    (stored,) = tmp_path.iterdir()
+    assert kwargs["payload"]["archive"] == str(stored)
+    assert zipfile.is_zipfile(stored)
+
+
+@pytest.mark.parametrize(
+    ("archive", "message"),
+    [
+        (_zip_bytes({"notes.txt": b"x"}), "No PDF or DOCX files found in the archive"),
+        (io.BytesIO(b"not a zip"), "Invalid or corrupted archive file"),
+        (_zip_bytes({"../escape.pdf": b"x"}), "Archive contains an unsafe file path"),
+    ],
+)
+def test_bulk_upload_refuses_archives_it_cannot_use_and_keeps_nothing(
+    monkeypatch, tmp_path, archive, message
+):
+    _bulk_target(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        admin_content, "enqueue_task", lambda *_a, **_k: pytest.fail("queued a bad archive")
+    )
+
+    response = app.test_client().post(
+        "/api/admin/bulk-upload",
+        headers=_admin_headers(),
+        data={"job_id": "3", "file": (archive, "resumes.zip")},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["message"] == message
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_question_bank_upload_saves_the_file_and_queues_its_parsing(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        admin_content, "get_upload_subdirectory", lambda *args, **kwargs: tmp_path
+    )
+    queued = []
+    monkeypatch.setattr(
+        admin_content,
+        "enqueue_task",
+        lambda kind, **kwargs: queued.append((kind, kwargs)) or 8,
+    )
+
+    response = app.test_client().post(
+        "/api/admin/question-bank/upload",
+        headers=_admin_headers(),
+        data={
+            "file": (io.BytesIO(b"question bank"), "Java Questions.pdf"),
+            "description": "Core Java",
+            "tags": "java",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 202
+    assert response.get_json()["data"]["task"]["id"] == 8
+    ((kind, kwargs),) = queued
+    (stored,) = tmp_path.iterdir()
+    assert kind == "question_bank"
+    assert kwargs == {
+        "payload": {
+            "file_path": str(stored),
+            "original_filename": "Java_Questions.pdf",
+            "description": "Core Java",
+            "tags": "java",
+        },
+        "created_by": 1,
+    }
+    assert stored.read_bytes() == b"question bank"
+
+
+def test_question_bank_upload_removes_the_file_when_it_cannot_be_queued(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        admin_content, "get_upload_subdirectory", lambda *args, **kwargs: tmp_path
+    )
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(admin_content, "enqueue_task", unavailable)
+
+    response = app.test_client().post(
+        "/api/admin/question-bank/upload",
+        headers=_admin_headers(),
+        data={"file": (io.BytesIO(b"question bank"), "questions.docx")},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 500
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_question_bank_mcqs_parse_without_an_ai_provider():
@@ -224,3 +314,50 @@ def test_question_bank_mcqs_parse_without_an_ai_provider():
         "category": "custom",
         "difficulty": "medium",
     }]
+
+
+def test_question_bank_text_includes_tables_and_skips_blank_lines(tmp_path):
+    from docx import Document
+
+    document = Document()
+    for paragraph in ("1. What is Python?", "", "A) A language"):
+        document.add_paragraph(paragraph)
+    table = document.add_table(rows=1, cols=1)
+    table.rows[0].cells[0].text = "Answer: A"
+    path = tmp_path / "bank.docx"
+    document.save(path)
+
+    assert admin_content.read_question_bank_text(str(path)) == (
+        "1. What is Python?\nA) A language\nAnswer: A"
+    )
+
+
+def test_an_oversized_question_bank_is_refused(monkeypatch, tmp_path):
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph("Q" * 200)
+    path = tmp_path / "bank.docx"
+    document.save(path)
+    monkeypatch.setattr(admin_content, "MAX_QUESTION_TEXT_CHARS", 100)
+    monkeypatch.delenv("DOCUMENT_PARSE_MAX_PAGES", raising=False)
+
+    with pytest.raises(ValueError, match="too large. Keep it under 100 characters and 100 pages"):
+        admin_content.read_question_bank_text(str(path))
+
+
+def test_no_admin_content_route_reads_documents_or_calls_the_ai_provider():
+    import inspect
+    import re
+
+    for route in (
+        admin_content.bulk_upload_resumes,
+        admin_content.ai_enhance_text,
+        admin_content.upload_question_bank,
+    ):
+        source = inspect.getsource(route)
+        for slow_call in (
+            "read_question_bank_text", "read_document", "parse_questions_from_text",
+            "enhance_text", "extract_resume_zip", "_create_openai_client",
+        ):
+            assert not re.search(rf"\b{slow_call}\(", source), (route.__name__, slow_call)

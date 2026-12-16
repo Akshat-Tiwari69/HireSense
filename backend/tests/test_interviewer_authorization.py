@@ -1,6 +1,7 @@
 """Least-privilege contracts for interviewer candidate access."""
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 import pytest
 from flask import Flask
@@ -182,6 +183,14 @@ def test_assigned_reviewers_receive_latest_completed_assessment(
         },
         raising=False,
     )
+    monkeypatch.setattr(
+        interviewer_routes,
+        "load_integrity",
+        lambda assessment_id, screenshot_url: {
+            "assessment_id": assessment_id,
+            "evidence": screenshot_url(5),
+        },
+    )
     sector_id = 12 if role != "interviewer" else None
 
     response = interviewer_app.test_client().get(
@@ -191,6 +200,11 @@ def test_assigned_reviewers_receive_latest_completed_assessment(
 
     assert response.status_code == 200
     assert response.get_json()["data"]["overall_score"] == 79.6
+    # Evidence is served by the reviewer's own assignment-checked route.
+    assert response.get_json()["data"]["integrity"] == {
+        "assessment_id": 17,
+        "evidence": "/api/interviewer/violations/5/screenshot",
+    }
     assert requested == [(3, 7, sector_id)]
 
 
@@ -264,6 +278,9 @@ def test_assigned_prestart_rejection_cancels_before_sending_email(
 
     monkeypatch.setattr(interviewer_routes, "reject_scheduled_candidate", reject)
     monkeypatch.setattr(interviewer_routes, "send_rejection_email", email)
+    monkeypatch.setattr(
+        interviewer_routes, "get_application_job_title", lambda _candidate_id: "Data Analyst"
+    )
 
     response = interviewer_app.test_client().post(
         "/api/interviewer/candidates/3/reject",
@@ -275,6 +292,96 @@ def test_assigned_prestart_rejection_cancels_before_sending_email(
     assert calls[0] == ("reject", 3, 7)
     assert calls[1][0] == "email"
     assert calls[1][1]["reason"] == "Role requirements changed"
+    # A person may have several applications, so the email names this one's role.
+    assert calls[1][1]["job_title"] == "Data Analyst"
+
+
+def test_rejection_email_still_goes_out_when_the_role_cannot_be_read(
+    monkeypatch, interviewer_app
+):
+    sent = []
+    monkeypatch.setattr(
+        interviewer_routes,
+        "_candidate_access_scope",
+        lambda _candidate_id, _interviewer_id, _sector_id=None: "assigned",
+    )
+    monkeypatch.setattr(
+        interviewer_routes,
+        "reject_scheduled_candidate",
+        lambda *_args: {
+            "candidate_id": 3,
+            "candidate_name": "Candidate",
+            "candidate_email": "candidate@example.test",
+            "should_notify": True,
+        },
+    )
+
+    def unreadable(_candidate_id):
+        raise interviewer_routes.DatabaseError("database unavailable")
+
+    monkeypatch.setattr(interviewer_routes, "get_application_job_title", unreadable)
+    monkeypatch.setattr(
+        interviewer_routes, "send_rejection_email", lambda **kwargs: sent.append(kwargs) or True
+    )
+
+    response = interviewer_app.test_client().post(
+        "/api/interviewer/candidates/3/reject",
+        headers=_headers(interviewer_app),
+        json={},
+    )
+
+    assert response.status_code == 200
+    assert sent[0]["job_title"] is None
+
+
+def test_candidate_details_list_the_person_s_other_applications_in_scope(
+    monkeypatch, interviewer_app
+):
+    scopes = []
+    monkeypatch.setattr(
+        interviewer_routes,
+        "_candidate_access_scope",
+        lambda _candidate_id, _interviewer_id, _sector_id=None: "assigned",
+    )
+    monkeypatch.setattr(
+        interviewer_routes,
+        "get_candidate_by_id",
+        lambda candidate_id: {
+            "id": candidate_id,
+            "name": "Asha",
+            "email": "asha@example.test",
+            "resume_path": "private/resume.pdf",
+            "applied_job_id": 12,
+            "applied_job_title": "Backend Engineer",
+            "pros": None,
+            "cons": None,
+        },
+    )
+    monkeypatch.setattr(
+        interviewer_routes, "get_latest_completed_assessment_by_candidate_id", lambda _id: None
+    )
+
+    def attach(applications, sector_id=None):
+        scopes.append(sector_id)
+        for application in applications:
+            application["other_applications"] = [
+                {"id": 9, "job_id": 14, "job_title": "Frontend Engineer", "status": "rejected"}
+            ]
+        return applications
+
+    monkeypatch.setattr(interviewer_routes, "attach_other_applications", attach)
+
+    response = interviewer_app.test_client().get(
+        "/api/interviewer/candidates/3",
+        headers=_headers(interviewer_app, role="recruiter", sector_id=2),
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["applied_job_title"] == "Backend Engineer"
+    assert data["other_applications"][0]["job_title"] == "Frontend Engineer"
+    assert "resume_path" not in data
+    assert scopes == [2]
 
 
 def test_rejection_retry_does_not_resend_email(monkeypatch, interviewer_app):
@@ -548,9 +655,9 @@ def test_schedule_rejects_requested_job_outside_candidate_scope(
     )
     monkeypatch.setattr(
         interviewer_routes,
-        "_generate_assessment_questions",
+        "create_scheduled_assessment",
         lambda **_kwargs: (_ for _ in ()).throw(
-            AssertionError("unauthorized job reached question generation")
+            AssertionError("unauthorized job reached scheduling")
         ),
     )
 
@@ -592,11 +699,6 @@ def test_failed_invitation_cancels_schedule_without_exposing_link(
         },
     )
     monkeypatch.setattr(interviewer_routes, "_get_schedule_job_context", lambda *_args: None)
-    monkeypatch.setattr(
-        interviewer_routes,
-        "_generate_assessment_questions",
-        lambda **_kwargs: {"mcq_questions": [], "psychometric_scenarios": []},
-    )
     monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
     monkeypatch.setattr(interviewer_routes, "create_scheduled_assessment", lambda **_kwargs: 17)
     if delivery_raises:
@@ -656,29 +758,80 @@ def test_successful_invitation_preserves_schedule_response(monkeypatch, intervie
             "skills": [],
         },
     )
-    monkeypatch.setattr(interviewer_routes, "_get_schedule_job_context", lambda *_args: None)
     monkeypatch.setattr(
         interviewer_routes,
-        "_generate_assessment_questions",
-        lambda **_kwargs: {"mcq_questions": [], "psychometric_scenarios": []},
+        "_get_schedule_job_context",
+        lambda *_args: {"id": 4, "title": "Data Analyst", "required_skills": []},
     )
     monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
-    monkeypatch.setattr(interviewer_routes, "create_scheduled_assessment", lambda **_kwargs: 17)
-    monkeypatch.setattr(interviewer_routes, "send_assessment_invitation", lambda **_kwargs: True)
+    queued, woken = [], []
+    monkeypatch.setattr(
+        interviewer_routes,
+        "enqueue_task",
+        lambda kind, **kwargs: queued.append((kind, kwargs)) or 5,
+    )
+    monkeypatch.setattr(interviewer_routes, "wake_task_runner", lambda: woken.append(True))
+    created = {}
+    monkeypatch.setattr(
+        interviewer_routes,
+        "create_scheduled_assessment",
+        lambda **kwargs: created.update(kwargs) or 17,
+    )
+    emails = []
+    monkeypatch.setattr(
+        interviewer_routes,
+        "send_assessment_invitation",
+        lambda **kwargs: emails.append(kwargs) or True,
+    )
 
+    # A browser in Los Angeles: midnight there is 08:00 UTC.
     response = interviewer_app.test_client().post(
         "/api/interviewer/candidates/3/schedule",
         headers=_headers(interviewer_app, user_id=7),
         json={
-            "scheduled_time": "2099-01-01T00:00:00Z",
+            "scheduled_time": "2099-01-01T00:00:00-08:00",
+            "time_zone": "America/Los_Angeles",
             "is_technical_role": False,
         },
     )
 
     assert response.status_code == 201
-    assert response.get_json()["data"]["assessment_link"] == (
-        "https://hire.example.test/assessment#token=secret"
-    )
+    data = response.get_json()["data"]
+    assert data["assessment_link"] == "https://hire.example.test/assessment#token=secret"
+    instant = datetime(2099, 1, 1, 8, 0, tzinfo=timezone.utc)
+    assert created["scheduled_time"] == instant
+    assert data["scheduled_time"] == "2099-01-01T08:00:00+00:00"
+    (email,) = emails
+    assert email["scheduled_time"] == instant
+    assert email["time_zone"] == "America/Los_Angeles"
+    assert email["job_title"] == "Data Analyst"
+    assert email["schedule_id"] == 17
+    # The standard sections; the questions themselves come from a background task.
+    assert email["sections"] == [
+        {"key": "knowledge", "count": 10},
+        {"key": "workstyle", "count": 3},
+    ]
+    assert "questions_data" not in created
+    assert woken == [True]
+    # The task is queued inside the scheduling transaction.
+    created["on_created"]("transaction cursor", 17)
+    assert queued == [(
+        "assessment_questions",
+        {
+            "payload": {
+                "candidate_skills": [],
+                "job_skills": [],
+                "job_title": "Data Analyst",
+                "is_technical_role": False,
+            },
+            "subject": ("scheduled_assessment", 17),
+            "created_by": 7,
+            "cursor": "transaction cursor",
+        },
+    )]
+    assert email["sections"] == [
+        {"key": "knowledge", "count": 10}, {"key": "workstyle", "count": 3},
+    ]
 
 
 def test_resume_download_rejects_database_path_outside_upload_root(

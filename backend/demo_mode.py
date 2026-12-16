@@ -14,6 +14,8 @@ DEMO_ACCOUNTS = {
     'admin': 'demo.admin@hiresense.demo',
     'interviewer': 'demo.interviewer@hiresense.demo',
     'proctor': 'demo.proctor@hiresense.demo',
+    # Works in one sector (see STAFF_SECTORS in the seeder): its roles and candidates.
+    'recruiter': 'demo.recruiter@hiresense.demo',
 }
 
 

@@ -6,7 +6,6 @@ Protected routes requiring JWT authentication with 'interviewer' role
 
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timezone
 from functools import wraps
@@ -15,17 +14,23 @@ from urllib.parse import urlsplit
 from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 import logging
-from datetime_utils import parse_client_datetime
+from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from db_config import db_connection, get_connection, return_connection
-from ai_question_generator import get_ai_question_generator
 from candidate_db import (
+    attach_other_applications,
+    get_application_job_title,
     get_candidate_by_id,
     get_interviewer_candidates,
 )
+from assessment_questions import section_outline
+from assessment_review import AssessmentNotFinished, load_assessment_review
+from background_tasks import enqueue as enqueue_task, wake as wake_task_runner
 from code_runner_config import code_runner_enabled as _code_runner_enabled
 from assessment_db import (
     AssessmentStateError,
     cancel_schedule_after_invitation_failure,
+    cancel_scheduled_assessment,
+    reissue_assessment_invitation,
     get_latest_completed_assessment_by_candidate_id,
     create_scheduled_assessment,
     generate_assessment_token,
@@ -33,16 +38,14 @@ from assessment_db import (
     record_final_decision,
 )
 from email_service import (
+    send_assessment_cancellation,
     send_rejection_email,
     send_assessment_invitation,
     send_final_decision_email
 )
-from questions_bank import (
-    get_coding_problem,
-    get_mcq_questions,
-    get_psychometric_scenarios,
-)
+from session_integrity import load_integrity, violation_evidence, violation_screenshot_file
 from storage_config import get_upload_root, is_within_upload_root
+from user_db import DatabaseError
 
 # Setup logger
 logger = logging.getLogger(__name__)
@@ -90,7 +93,12 @@ def _normalise_skill_values(raw_skills):
 
 
 def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id):
-    """Return only an open job related to this candidate and reviewer scope."""
+    """The job to assess this application for, within the reviewer's scope.
+
+    That is the application's own job while the job is active, also after it
+    stops taking applications. An application from before applications had a
+    job may use its best match or another open matched job.
+    """
     conn = None
     try:
         conn = get_connection()
@@ -100,19 +108,24 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
             SELECT jd.id, jd.title, jd.required_skills
             FROM candidates c
             JOIN job_descriptions jd
-              ON jd.id = COALESCE(%s, c.best_match_job_id)
+              ON jd.id = COALESCE(%s, c.applied_job_id, c.best_match_job_id)
             WHERE c.id = %s
               AND jd.status = 'active'
-              AND (jd.closes_at IS NULL OR jd.closes_at > CURRENT_TIMESTAMP)
               AND (%s IS NULL OR jd.sector_id = %s)
               AND (
-                    %s IS NULL
-                    OR jd.id = c.best_match_job_id
-                    OR EXISTS (
-                        SELECT 1
-                        FROM candidate_job_matches cjm
-                        WHERE cjm.candidate_id = c.id
-                          AND cjm.job_id = jd.id
+                    jd.id = c.applied_job_id
+                    OR (
+                        c.applied_job_id IS NULL
+                        AND (jd.closes_at IS NULL OR jd.closes_at > CURRENT_TIMESTAMP)
+                        AND (
+                            jd.id = c.best_match_job_id
+                            OR EXISTS (
+                                SELECT 1
+                                FROM candidate_job_matches cjm
+                                WHERE cjm.candidate_id = c.id
+                                  AND cjm.job_id = jd.id
+                            )
+                        )
                     )
                   )
             """,
@@ -121,7 +134,6 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
                 candidate_id,
                 reviewer_sector_id,
                 reviewer_sector_id,
-                requested_job_id,
             ),
         )
         row = cursor.fetchone()
@@ -138,75 +150,13 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
                 return_connection(conn)
 
 
-def _generate_assessment_questions(
-    candidate_skills,
-    job_required_skills,
-    applied_job_title,
-    is_technical_role,
-):
-    """Generate independent question types concurrently with local fallbacks."""
-    generated = {}
-    has_skills = bool(candidate_skills or job_required_skills)
-
+def _application_job_title(candidate_id):
+    """The role to name in a candidate email; a person may have several applications."""
     try:
-        ai_generator = get_ai_question_generator()
-        futures = {}
-        worker_count = 1
-        if has_skills:
-            worker_count += 1 + int(is_technical_role)
-
-        with ThreadPoolExecutor(
-            max_workers=worker_count,
-            thread_name_prefix="assessment-questions",
-        ) as executor:
-            if has_skills:
-                futures['mcq_questions'] = executor.submit(
-                    ai_generator.generate_mcq_questions,
-                    candidate_skills,
-                    count=10,
-                    difficulty="mixed",
-                    job_title=applied_job_title,
-                    job_skills=job_required_skills,
-                )
-                if is_technical_role:
-                    futures['coding_problem'] = executor.submit(
-                        ai_generator.generate_coding_problem,
-                        candidate_skills,
-                        difficulty="medium",
-                        job_title=applied_job_title,
-                        is_technical=True,
-                        job_skills=job_required_skills,
-                    )
-            futures['psychometric_scenarios'] = executor.submit(
-                ai_generator.generate_psychometric_scenarios,
-                job_role=applied_job_title or "Professional",
-                count=3,
-            )
-
-            for question_type, future in futures.items():
-                try:
-                    generated[question_type] = future.result()
-                except Exception as exc:
-                    logger.warning(
-                        "%s generation failed (%s)",
-                        question_type,
-                        type(exc).__name__,
-                    )
-    except Exception as exc:
-        logger.warning("Question generation failed (%s)", type(exc).__name__)
-
-    return {
-        'mcq_questions': generated.get('mcq_questions') or get_mcq_questions(count=10),
-        'coding_problem': (
-            generated.get('coding_problem') or get_coding_problem(difficulty="medium")
-            if is_technical_role
-            else None
-        ),
-        'psychometric_scenarios': (
-            generated.get('psychometric_scenarios')
-            or get_psychometric_scenarios(count=3)
-        ),
-    }
+        return get_application_job_title(candidate_id)
+    except DatabaseError:
+        logger.warning("Could not read the job of application %s", candidate_id)
+        return None
 
 
 def _reviewer_sector_id(claims):
@@ -475,6 +425,9 @@ def get_candidate_details(candidate_id):
         assessment = get_latest_completed_assessment_by_candidate_id(candidate_id)
         if assessment:
             candidate['assessment'] = assessment
+
+        # The same person's applications for other jobs, within the reviewer's scope.
+        attach_other_applications([candidate], _reviewer_sector_id(get_jwt()))
         
         return jsonify({
             'status': 'success',
@@ -482,6 +435,7 @@ def get_candidate_details(candidate_id):
         }), 200
         
     except Exception:
+        logger.exception("Could not load candidate %s", candidate_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'
@@ -530,6 +484,7 @@ def download_resume(candidate_id):
         return send_file(path, as_attachment=True, download_name=path.name)
         
     except Exception:
+        logger.exception("Could not send the resume of candidate %s", candidate_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'
@@ -572,6 +527,7 @@ def reject_candidate(candidate_id):
                 candidate_email=result['candidate_email'],
                 candidate_name=result['candidate_name'],
                 reason=reason.strip() or None,
+                job_title=_application_job_title(candidate_id),
             )
         return jsonify({
             'status': 'success',
@@ -589,6 +545,7 @@ def reject_candidate(candidate_id):
             'message': str(error),
         }), 409
     except Exception:
+        logger.exception("Could not reject candidate %s", candidate_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'
@@ -604,7 +561,10 @@ def schedule_assessment(candidate_id):
     Schedule assessment for a candidate and generate questions immediately.
     
     Request Body:
-        - scheduled_time: ISO datetime string or formatted time
+        - scheduled_time: ISO 8601 datetime with a UTC offset (for example
+          "2026-12-15T05:00:00.000Z"); a time without one is rejected
+        - time_zone: Optional IANA time zone of the interviewer, used to show
+          the time in the invitation (default: DEFAULT_TIME_ZONE)
         - is_technical_role: Boolean (default True) - if False, no coding questions
         - additional_info: Optional custom instructions
     
@@ -620,24 +580,10 @@ def schedule_assessment(candidate_id):
                 'message': 'scheduled_time is required'
             }), 400
         
-        scheduled_time_input = data['scheduled_time']
-        if not isinstance(scheduled_time_input, str) or not scheduled_time_input.strip():
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be a valid ISO datetime string'
-            }), 400
         try:
-            scheduled_time = parse_client_datetime(scheduled_time_input)
-        except ValueError:
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be a valid ISO datetime string'
-            }), 400
-        if scheduled_time <= datetime.now(timezone.utc):
-            return jsonify({
-                'status': 'error',
-                'message': 'scheduled_time must be in the future'
-            }), 400
+            scheduled_time = _parse_future_schedule_time(data['scheduled_time'])
+        except ValueError as error:
+            return jsonify({'status': 'error', 'message': str(error)}), 400
 
         try:
             frontend_url = _assessment_frontend_url()
@@ -698,17 +644,26 @@ def schedule_assessment(candidate_id):
                 'message': 'Selected job is not open or authorized for this candidate',
             }), 400
 
-        # Pre-cache independent question types before creating the schedule.
-        questions_data = _generate_assessment_questions(
-            candidate_skills=candidate_skills,
-            job_required_skills=job_required_skills,
-            applied_job_title=applied_job_title,
-            is_technical_role=is_technical_role,
-        )
-        
         # Get interviewer ID from JWT
         interviewer_id = int(get_jwt_identity())
-        
+
+        # The questions are written by the AI generator in a background task,
+        # queued in the same transaction as the schedule. Starting before the
+        # task finishes uses a set from the offline bank instead.
+        def queue_question_preparation(cursor, schedule_id):
+            enqueue_task(
+                'assessment_questions',
+                payload={
+                    'candidate_skills': candidate_skills,
+                    'job_skills': job_required_skills,
+                    'job_title': applied_job_title,
+                    'is_technical_role': is_technical_role,
+                },
+                subject=('scheduled_assessment', schedule_id),
+                created_by=interviewer_id,
+                cursor=cursor,
+            )
+
         # Create the schedule and token together so an invitation can never point
         # at a partially-created schedule.
         access_token = generate_assessment_token()
@@ -717,11 +672,12 @@ def schedule_assessment(candidate_id):
             interviewer_id=interviewer_id,
             scheduled_time=scheduled_time,
             is_technical_role=is_technical_role,
-            questions_data=questions_data,
             job_id=selected_job_id,
             reviewer_sector_id=reviewer_sector_id,
             access_token=access_token,
+            on_created=queue_question_preparation,
         )
+        wake_task_runner()
         # FRONTEND_URL was validated before any schedule state was created.
         # Keep the bearer token in the URL fragment so browsers and reverse
         # proxies never send it in HTTP request paths or access logs.
@@ -733,15 +689,18 @@ def schedule_assessment(candidate_id):
         claims = get_jwt()
         interviewer_name = claims.get('name', 'The Hiring Team')
         
-        # Send invitation email (use original IST time for display)
         try:
             email_sent = send_assessment_invitation(
                 candidate_email=candidate['email'],
                 candidate_name=candidate['name'],
                 assessment_link=assessment_link,
-                scheduled_time=scheduled_time_input,
+                scheduled_time=scheduled_time,
                 interviewer_name=interviewer_name,
-                additional_info=additional_info
+                additional_info=additional_info,
+                time_zone=data.get('time_zone'),
+                sections=section_outline(None, is_technical_role),
+                job_title=applied_job_title or None,
+                schedule_id=scheduled_assessment_id,
             )
         except Exception as exc:
             logger.error(
@@ -782,7 +741,7 @@ def schedule_assessment(candidate_id):
                 'candidate_name': candidate['name'],
                 'scheduled_assessment_id': scheduled_assessment_id,
                 'job_id': selected_job_id,
-                'scheduled_time': scheduled_time_input,  # Return original IST time for frontend display
+                'scheduled_time': scheduled_time.isoformat(),
                 'scheduled_time_utc': scheduled_time.isoformat(),
                 'assessment_link': assessment_link,
                 'status': 'under_review',
@@ -807,6 +766,186 @@ def schedule_assessment(candidate_id):
         }), 500
 
 
+def _parse_future_schedule_time(value):
+    """The requested assessment time as aware UTC.
+
+    Raises ValueError with a message for the client. A time without a UTC
+    offset is refused: it could mean any time zone.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('scheduled_time must be a valid ISO datetime string')
+    try:
+        scheduled_time = parse_client_datetime(value)
+    except NaiveDatetimeError:
+        raise ValueError(
+            'scheduled_time must include a UTC offset, such as 2026-12-15T05:00:00Z'
+        ) from None
+    except ValueError:
+        raise ValueError('scheduled_time must be a valid ISO datetime string') from None
+    if scheduled_time <= datetime.now(timezone.utc):
+        raise ValueError('scheduled_time must be in the future')
+    return scheduled_time
+
+
+def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None):
+    """Give an unstarted schedule a new link (and optionally a new time) and email it."""
+    scheduled_time = None
+    if scheduled_time_input is not None:
+        try:
+            scheduled_time = _parse_future_schedule_time(scheduled_time_input)
+        except ValueError as error:
+            return jsonify({'status': 'error', 'message': str(error)}), 400
+    try:
+        frontend_url = _assessment_frontend_url()
+    except RuntimeError:
+        logger.error("Assessment invitations require a valid FRONTEND_URL")
+        return jsonify({
+            'status': 'error',
+            'message': 'Assessment invitations are not configured.',
+        }), 503
+
+    access_token = generate_assessment_token()
+    try:
+        schedule = reissue_assessment_invitation(
+            candidate_id,
+            int(get_jwt_identity()),
+            access_token,
+            scheduled_time=scheduled_time,
+            ip_address=request.remote_addr,
+        )
+    except AssessmentStateError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 409
+
+    # The token travels only in the URL fragment and is never logged.
+    assessment_link = f"{frontend_url}/assessment#token={access_token}"
+    try:
+        email_sent = send_assessment_invitation(
+            candidate_email=schedule['candidate_email'],
+            candidate_name=schedule['candidate_name'],
+            assessment_link=assessment_link,
+            scheduled_time=schedule['scheduled_time'],
+            interviewer_name=get_jwt().get('name', 'The Hiring Team'),
+            time_zone=time_zone,
+            sections=section_outline(
+                schedule.get('questions_data'), schedule.get('is_technical_role')
+            ),
+            job_title=schedule.get('job_title'),
+            schedule_id=schedule['schedule_id'],
+        )
+    except Exception as exc:
+        logger.error(
+            "Assessment %s invitation delivery failed (%s)",
+            schedule['schedule_id'],
+            type(exc).__name__,
+        )
+        email_sent = False
+
+    # The old link is already invalid, so the schedule stands even if email
+    # fails; the interviewer can share the returned link directly.
+    return jsonify({
+        'status': 'success',
+        'message': (
+            'Invitation sent with a new link'
+            if email_sent
+            else 'The new link could not be emailed; share it with the candidate directly'
+        ),
+        'data': {
+            'candidate_id': candidate_id,
+            'scheduled_assessment_id': schedule['schedule_id'],
+            'scheduled_time': schedule['scheduled_time'].isoformat(),
+            'scheduled_time_utc': schedule['scheduled_time'].isoformat(),
+            'assessment_link': assessment_link,
+            'email_sent': email_sent,
+        },
+    }), 200
+
+
+@interviewer_bp.route('/candidates/<int:candidate_id>/schedule/reschedule', methods=['POST'])
+@jwt_required()
+@require_interviewer_role
+@require_candidate_schedule_access
+def reschedule_assessment(candidate_id):
+    """Move an unstarted (or missed) assessment to a new time with a new link."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or 'scheduled_time' not in data:
+        return jsonify({'status': 'error', 'message': 'scheduled_time is required'}), 400
+    try:
+        return _reissue_invitation(candidate_id, data['scheduled_time'], data.get('time_zone'))
+    except Exception as error:
+        logger.error(
+            "Rescheduling failed for candidate id=%s (%s)", candidate_id, type(error).__name__
+        )
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+
+
+@interviewer_bp.route('/candidates/<int:candidate_id>/schedule/resend', methods=['POST'])
+@jwt_required()
+@require_interviewer_role
+@require_candidate_schedule_access
+def resend_assessment_invitation(candidate_id):
+    """Email a fresh link for the same time; the previous link stops working."""
+    data = request.get_json(silent=True)
+    try:
+        return _reissue_invitation(
+            candidate_id,
+            time_zone=data.get('time_zone') if isinstance(data, dict) else None,
+        )
+    except Exception as error:
+        logger.error(
+            "Resending the invitation failed for candidate id=%s (%s)",
+            candidate_id,
+            type(error).__name__,
+        )
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+
+
+@interviewer_bp.route('/candidates/<int:candidate_id>/schedule/cancel', methods=['POST'])
+@jwt_required()
+@require_interviewer_role
+@require_candidate_schedule_access
+def cancel_assessment(candidate_id):
+    """Cancel an unstarted (or missed) assessment so the candidate can be rescheduled."""
+    try:
+        schedule = cancel_scheduled_assessment(
+            candidate_id,
+            int(get_jwt_identity()),
+            ip_address=request.remote_addr,
+        )
+    except AssessmentStateError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 409
+    except Exception as error:
+        logger.error(
+            "Cancelling failed for candidate id=%s (%s)", candidate_id, type(error).__name__
+        )
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+
+    email_sent = False
+    # A missed assessment's link already stopped working; no notice is needed.
+    if not schedule['window_passed']:
+        try:
+            email_sent = send_assessment_cancellation(
+                candidate_email=schedule['candidate_email'],
+                candidate_name=schedule['candidate_name'],
+                job_title=schedule.get('job_title'),
+            )
+        except Exception as exc:
+            logger.error(
+                "Cancellation notice for schedule %s failed (%s)",
+                schedule['schedule_id'],
+                type(exc).__name__,
+            )
+    return jsonify({
+        'status': 'success',
+        'message': 'Assessment cancelled',
+        'data': {
+            'candidate_id': candidate_id,
+            'scheduled_assessment_id': schedule['schedule_id'],
+            'status': 'applied',
+            'email_sent': email_sent,
+        },
+    }), 200
+
+
 @interviewer_bp.route('/assessments/<int:candidate_id>', methods=['GET'])
 @jwt_required()
 @require_interviewer_role
@@ -826,17 +965,78 @@ def get_assessment_results(candidate_id):
                 'status': 'error',
                 'message': 'No assessment found for this candidate'
             }), 404
-        
+
+        # What was flagged during the session and the proctor's verdict (#66).
+        assessment['integrity'] = load_integrity(assessment['id'], _interviewer_screenshot_url)
         return jsonify({
             'status': 'success',
             'data': assessment
         }), 200
         
     except Exception:
+        logger.exception("Could not load the assessment of candidate %s", candidate_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'
         }), 500
+
+
+def _interviewer_screenshot_url(violation_id):
+    return f'/api/interviewer/violations/{violation_id}/screenshot'
+
+
+@interviewer_bp.route('/violations/<int:violation_id>/screenshot', methods=['GET'])
+@jwt_required()
+@require_interviewer_role
+def get_violation_screenshot(violation_id):
+    """
+    The image kept with an integrity event, for the reviewer of its assessment.
+
+    Answers 404 when the event has no image or its assessment is not assigned
+    to the caller, so nobody learns which events exist.
+    """
+    try:
+        evidence = violation_evidence(violation_id)
+        if evidence is None or not _assessment_is_assigned(
+            evidence[0], int(get_jwt_identity()), _reviewer_sector_id(get_jwt())
+        ):
+            file_path = None
+        else:
+            file_path = violation_screenshot_file(evidence[1])
+    except Exception:
+        logger.exception("Could not load the screenshot of integrity event %s", violation_id)
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+    if file_path is None:
+        return jsonify({'status': 'error', 'message': 'Screenshot not found'}), 404
+    return send_file(file_path, conditional=True, max_age=0)
+
+
+@interviewer_bp.route('/assessments/<int:assessment_id>/review', methods=['GET'])
+@jwt_required()
+@require_interviewer_role
+@require_assessment_assignment
+def get_assessment_review(assessment_id):
+    """
+    Every answer of a finished assessment, for the reviewer who decides on it.
+
+    Returns each multiple-choice question with the candidate's answer and the
+    correct one, each scenario with the candidate's choice and the best
+    response, and the submitted code with each test's result, hidden tests
+    included. Only the reviewer assigned to the assessment may read it.
+    """
+    try:
+        review = load_assessment_review(assessment_id)
+    except AssessmentNotFinished:
+        return jsonify({
+            'status': 'error',
+            'message': 'The candidate has not finished this assessment yet.',
+        }), 409
+    except DatabaseError:
+        logger.exception("Could not load the review of assessment %s", assessment_id)
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+    if review is None:
+        return jsonify({'status': 'error', 'message': 'Assessment not found'}), 404
+    return jsonify({'status': 'success', 'data': review}), 200
 
 
 @interviewer_bp.route('/assessments/<int:assessment_id>/final-decision', methods=['POST'])
@@ -924,7 +1124,8 @@ def make_final_decision(assessment_id):
                 decision=normalized_decision,
                 rationale=result['final_rationale'],
                 next_steps=next_steps.strip() if next_steps else None,
-                scores=scores
+                scores=scores,
+                job_title=_application_job_title(result['candidate_id']),
             )
         
         return jsonify({
@@ -947,6 +1148,7 @@ def make_final_decision(assessment_id):
             'message': str(error)
         }), 409
     except Exception:
+        logger.exception("Could not record the decision for assessment %s", assessment_id)
         return jsonify({
             'status': 'error',
             'message': 'Internal server error'

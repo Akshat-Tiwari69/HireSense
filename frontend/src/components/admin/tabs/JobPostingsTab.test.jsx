@@ -25,9 +25,7 @@ const renderTab = (overrides = {}) => {
       reviewed_at: '2026-07-16T10:00:00Z',
     }],
     setSectorModalOpen: vi.fn(),
-    setEditingJob: vi.fn(),
-    setJobForm: vi.fn(),
-    setJobModalOpen: vi.fn(),
+    openCreateJob: vi.fn(),
     openEditJob: vi.fn(),
     handleDeleteJob: vi.fn(),
     fetchJobCandidates: vi.fn(),
@@ -54,5 +52,81 @@ describe('JobPostingsTab candidate review', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reject Ada Lovelace match' }));
 
     expect(props.handleReviewCandidateMatch).toHaveBeenCalledWith(7, 10, 'rejected');
+  });
+
+  it("says whether each person applied for this role or another one", () => {
+    renderTab({
+      jobCandidates: [
+        {
+          id: 1, candidate_id: 7, name: 'Own Applicant', email: 'own@example.test',
+          match_score: 90, skill_match_score: 90, experience_match_score: 90,
+          status: 'auto_matched', applied_job_id: 10, applied_job_title: 'Backend Engineer',
+          job_application_id: 7,
+        },
+        {
+          id: 2, candidate_id: 8, name: 'Other Applicant', email: 'other@example.test',
+          match_score: 80, skill_match_score: 80, experience_match_score: 80,
+          status: 'auto_matched', applied_job_id: 12, applied_job_title: 'Data Analyst',
+          job_application_id: null,
+        },
+        {
+          id: 3, candidate_id: 9, name: 'Added Applicant', email: 'added@example.test',
+          match_score: 70, skill_match_score: 70, experience_match_score: 70,
+          status: 'confirmed', applied_job_id: 12, applied_job_title: 'Data Analyst',
+          job_application_id: 31,
+        },
+      ],
+    });
+
+    const rows = screen.getAllByRole('row');
+    const rowFor = (name) => rows.find((row) => row.textContent.includes(name));
+    expect(rowFor('Own Applicant')).toHaveTextContent('Applied for this role');
+    expect(rowFor('Own Applicant')).not.toHaveTextContent("In this role's pipeline");
+    expect(rowFor('Other Applicant')).toHaveTextContent('Applied for Data Analyst');
+    expect(rowFor('Other Applicant')).not.toHaveTextContent("In this role's pipeline");
+    expect(rowFor('Added Applicant')).toHaveTextContent('Applied for Data Analyst');
+    expect(rowFor('Added Applicant')).toHaveTextContent("In this role's pipeline");
+  });
+});
+
+describe('JobPostingsTab scope', () => {
+  const sectors = [{ id: 2, name: 'Engineering' }, { id: 3, name: 'Sales' }];
+  const jobPostings = [{ id: 10, title: 'Backend Engineer', status: 'paused', sector_name: 'Engineering' }];
+
+  it('lets admins add sectors and create roles', () => {
+    const props = renderTab({ sectors, jobPostings, selectedJobForCandidates: null });
+
+    expect(screen.getByText('Open roles')).toBeInTheDocument();
+    expect(screen.getByText('Sales')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add sector' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create role' }));
+
+    expect(props.setSectorModalOpen).toHaveBeenCalledWith(true);
+    expect(props.openCreateJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows sector staff only their sector's roles, without sector tools", () => {
+    const props = renderTab({
+      sectors,
+      jobPostings,
+      sectorName: 'Engineering',
+      setSectorModalOpen: undefined,
+      selectedJobForCandidates: null,
+    });
+
+    expect(screen.getByText('Roles in Engineering')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add sector' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Sales')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Backend Engineer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View matches for Backend Engineer' }));
+
+    expect(props.openEditJob).toHaveBeenCalledWith(jobPostings[0]);
+    expect(props.fetchJobCandidates).toHaveBeenCalledWith(10);
+  });
+
+  it('names the role whose matches are shown', () => {
+    renderTab({ jobPostings });
+
+    expect(screen.getByRole('region', { name: 'Matched candidates' })).toHaveTextContent('Results for Backend Engineer.');
   });
 });

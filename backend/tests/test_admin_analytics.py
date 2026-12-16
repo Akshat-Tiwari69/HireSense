@@ -54,13 +54,16 @@ def test_bounded_admin_observability_routes_remain_registered():
 
 
 def test_candidate_status_breakdown_includes_every_canonical_status(monkeypatch):
+    executed = []
+
     class AnalyticsCursor:
-        def execute(self, _query):
-            pass
+        def execute(self, query, params=None):
+            executed.append((" ".join(query.split()), params))
 
         def fetchone(self):
             return {
                 "total_candidates": 7,
+                "total_people": 6,
                 "applied_candidates": 1,
                 "absence_of_details_candidates": 1,
                 "pending_candidates": 1,
@@ -95,3 +98,13 @@ def test_candidate_status_breakdown_includes_every_canonical_status(monkeypatch)
     candidates = response.get_json()["data"]["candidates"]
     assert CANONICAL_CANDIDATE_STATUSES <= candidates.keys()
     assert sum(candidates[status] for status in CANONICAL_CANDIDATE_STATUSES) == candidates["total"]
+    # Totals count applications; people counts distinct applicants.
+    assert candidates["people"] == 6
+    assert "COUNT(DISTINCT LOWER(email)) FROM candidates" in executed[0][0]
+    # No-shows whose start window passed no longer count as scheduled.
+    query, params = executed[0]
+    assert (
+        "WHERE status = 'scheduled' AND scheduled_time >= NOW() - make_interval(mins => %s)"
+        in query
+    )
+    assert params == (30,)

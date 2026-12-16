@@ -1,75 +1,48 @@
 """
 Admin content routes — bulk resume upload, AI text enhancement, and custom question banks.
+
+Each upload or AI request is checked here and its slow work queued as a
+background task (task_handlers.py): bulk uploads, question bank parsing and
+AI writing help. The routes answer 202 with the task, which the dashboard
+polls at /api/tasks/<id>.
 """
 
 import os
 import re
+import time
 import uuid
 import json as _json
 import zipfile
-import tempfile
-import shutil
 import contextlib
 import logging
 import stat
 from pathlib import PurePosixPath
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from werkzeug.utils import secure_filename
-from db_config import db_connection, get_connection, return_connection
-from candidate_db import get_candidate_by_email, insert_candidate_application
-from resume_parser import job_skill_list
+from db_config import get_connection, return_connection, db_connection
 from admin_middleware import require_admin_role
-from storage_config import get_upload_root, get_upload_subdirectory
+from background_tasks import enqueue as enqueue_task
+from document_text import parse_limits, read_document
+from resume_parser import job_skill_list
+from storage_config import get_upload_subdirectory
 
 logger = logging.getLogger(__name__)
 
 admin_content_bp = Blueprint('admin_content', __name__)
 
 ALLOWED_RESUME_EXTENSIONS = {'pdf', 'docx'}
-EMAIL_PATTERN_BULK = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$'
-MAX_BULK_WORKERS = 8
 MAX_ARCHIVE_MEMBERS = 100
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_RESUME_BYTES = 10 * 1024 * 1024
 MAX_QUESTION_TEXT_CHARS = 100_000
 MAX_AI_INPUT_CHARS = 20_000
+QUESTION_BANK_EXTENSIONS = ('pdf', 'docx')
 
 
 # ============================================================================
 #                        BULK UPLOAD HELPERS
 # ============================================================================
-
-def _bulk_valid_email(email):
-    if email is None or not isinstance(email, str) or not email.strip():
-        return False
-    return re.match(EMAIL_PATTERN_BULK, email) is not None
-
-
-def _bulk_name_from_email(email):
-    if not email or '@' not in email:
-        return None
-    local = email.split('@', 1)[0]
-    parts = re.split(r'[._-]+', local)
-    parts = [p for p in parts if p]
-    return " ".join(p.capitalize() for p in parts) if parts else None
-
-
-def _merge_ai_data_to_parsed(parsed_data, ai_data):
-    if ai_data.get('skills'):
-        parsed_data['skills'] = ai_data['skills']
-    if ai_data.get('experience') and ai_data['experience'] > 0:
-        parsed_data['experience'] = ai_data['experience']
-    if ai_data.get('education'):
-        parsed_data['education'] = ai_data['education']
-    if ai_data.get('name'):
-        parsed_data['name'] = ai_data['name']
-    if ai_data.get('email'):
-        parsed_data['email'] = ai_data['email']
-    if ai_data.get('phone'):
-        parsed_data['phone'] = ai_data['phone']
-
 
 def _safe_zip_member_name(member):
     """Return a normalized archive name or reject traversal/symlink entries."""
@@ -89,35 +62,59 @@ def _safe_zip_member_name(member):
     return path
 
 
-def _extract_resume_zip(archive_path, destination):
-    """Safely extract bounded PDF/DOCX members and return their display names."""
+def _resume_members(archive):
+    """The archive's resume entries, as (member, path), after checking every entry.
+
+    Reads only the archive's directory, so it is quick enough for a request.
+    Raises ValueError for an archive that must not be unpacked.
+    """
+    members = archive.infolist()
+    if len(members) > MAX_ARCHIVE_MEMBERS:
+        raise ValueError(f'Archive contains more than {MAX_ARCHIVE_MEMBERS} files')
+
+    total_size = sum(member.file_size for member in members if not member.is_dir())
+    if total_size > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+        raise ValueError('Archive expands beyond the allowed size')
+
+    resumes = []
+    for member in members:
+        path = _safe_zip_member_name(member)
+        if member.is_dir() or '__MACOSX' in path.parts or path.name.startswith('.'):
+            continue
+        extension = path.suffix.lower().lstrip('.')
+        if extension not in ALLOWED_RESUME_EXTENSIONS:
+            continue
+        if member.file_size > MAX_RESUME_BYTES:
+            raise ValueError(f'Resume {path.name} exceeds the 10 MB limit')
+        if member.compress_size == 0 and member.file_size:
+            raise ValueError('Archive contains an invalid compressed entry')
+        if member.compress_size and member.file_size / member.compress_size > 200:
+            raise ValueError('Archive contains a suspiciously compressed entry')
+        if not secure_filename(path.name):
+            raise ValueError('Archive contains a resume with an invalid filename')
+        resumes.append((member, path))
+    return resumes
+
+
+def inspect_resume_zip(archive_path):
+    """The display names of the archive's resumes, without unpacking anything.
+
+    Raises zipfile.BadZipFile or ValueError for an archive that must not be unpacked.
+    """
+    with zipfile.ZipFile(archive_path, 'r') as archive:
+        return [str(path) for _member, path in _resume_members(archive)]
+
+
+def extract_resume_zip(archive_path, destination):
+    """Safely extract bounded PDF/DOCX members and return (path, display name) pairs.
+
+    Yields to other green threads between chunks: the bulk_upload task runs in
+    the web worker.
+    """
     extracted = []
     with zipfile.ZipFile(archive_path, 'r') as archive:
-        members = archive.infolist()
-        if len(members) > MAX_ARCHIVE_MEMBERS:
-            raise ValueError(f'Archive contains more than {MAX_ARCHIVE_MEMBERS} files')
-
-        total_size = sum(member.file_size for member in members if not member.is_dir())
-        if total_size > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-            raise ValueError('Archive expands beyond the allowed size')
-
-        for member in members:
-            path = _safe_zip_member_name(member)
-            if member.is_dir() or '__MACOSX' in path.parts or path.name.startswith('.'):
-                continue
-            extension = path.suffix.lower().lstrip('.')
-            if extension not in ALLOWED_RESUME_EXTENSIONS:
-                continue
-            if member.file_size > MAX_RESUME_BYTES:
-                raise ValueError(f'Resume {path.name} exceeds the 10 MB limit')
-            if member.compress_size == 0 and member.file_size:
-                raise ValueError('Archive contains an invalid compressed entry')
-            if member.compress_size and member.file_size / member.compress_size > 200:
-                raise ValueError('Archive contains a suspiciously compressed entry')
-
+        for member, path in _resume_members(archive):
             safe_name = secure_filename(path.name)
-            if not safe_name:
-                raise ValueError('Archive contains a resume with an invalid filename')
             extracted_path = os.path.join(destination, f'{uuid.uuid4()}_{safe_name}')
             bytes_written = 0
             with archive.open(member, 'r') as source, open(extracted_path, 'wb') as target:
@@ -126,6 +123,7 @@ def _extract_resume_zip(archive_path, destination):
                     if bytes_written > MAX_RESUME_BYTES:
                         raise ValueError(f'Resume {path.name} exceeds the 10 MB limit')
                     target.write(chunk)
+                    time.sleep(0)
             extracted.append((extracted_path, str(path)))
     return extracted
 
@@ -175,7 +173,6 @@ def _normalize_parsed_questions(value):
         })
     return normalized
 
-
 def _fetch_job_for_bulk(job_id):
     conn = None
     try:
@@ -200,179 +197,24 @@ def _fetch_job_for_bulk(job_id):
             return_connection(conn)
     return None, None
 
-
-def _process_single_resume(filepath, filename, job_description, job_info, job_id):
-    from resume_parser import calculate_match_score, parse_resume, read_resume_text
-    from resume_analyzer import analyze_resume, ResumeAnalyzer
-
-    result = {
-        'filename': filename, 'status': 'error',
-        'name': None, 'email': None, 'match_score': 0,
-        'recommendation': None, 'candidate_id': None,
-        'error': None, 'missing': []
-    }
-
-    try:
-        parsed_data = parse_resume(filepath, job_description)
-
-        resume_text = read_resume_text(filepath)
-
-        if not resume_text or len(resume_text.strip()) < 50:
-            result['missing'] = ['name', 'email']
-            name = os.path.splitext(filename)[0].replace('_', ' ').replace('-', ' ').title() or 'Unknown Candidate'
-            email = f'unknown-{uuid.uuid4().hex[:12]}@bulk-upload.local'
-            try:
-                candidate_id = insert_candidate_application(
-                    name=name, email=email, phone='',
-                    resume_path=filepath,
-                    parsed_data={
-                        'skills': [],
-                        'experience': 0,
-                        'education': '',
-                        'match_score': 0,
-                        'shortlist_status': None,
-                    },
-                    job_id=int(job_id),
-                    ai_reasoning='Resume text could not be extracted; manual review required.',
-                    pros=None, cons=None, status='absence_of_details',
-                )
-                result.update({'status': 'success', 'name': name, 'email': email, 'candidate_id': candidate_id,
-                                'error': 'Could not extract text — saved with Absence of Details'})
-            except Exception as save_err:
-                result['error'] = f'Could not extract text and save failed: {save_err}'
-            return result
-
-        try:
-            analyzer = ResumeAnalyzer()
-            if ai_data := analyzer.extract_resume_data(
-                resume_text,
-                job_description["skills"] + job_description["preferred_skills"],
-            ):
-                _merge_ai_data_to_parsed(parsed_data, ai_data)
-                parsed_data['match_score'] = calculate_match_score(
-                    parsed_data.get('skills', []), parsed_data.get('experience', 0),
-                    job_description.get('skills', []), job_description.get('min_experience', 0)
-                )
-        except Exception as ai_err:
-            logger.warning("[BULK] AI extraction failed (%s)", type(ai_err).__name__)
-
-        ai_analysis = None
-        try:
-            ai_analysis = analyze_resume(
-                resume_text=resume_text, parsed_data=parsed_data,
-                job_requirements=job_description, enhance_score=True
-            )
-            if ai_analysis and 'enhanced_match_score' in ai_analysis:
-                parsed_data['match_score'] = ai_analysis['enhanced_match_score']
-        except Exception as ai_err:
-            logger.warning("[BULK] AI analysis failed (%s)", type(ai_err).__name__)
-            ai_analysis = {
-                "pros": ["Resume uploaded successfully"],
-                "cons": ["AI analysis unavailable - manual review recommended"],
-                "overall_assessment": "AI analysis failed. Manual review required.",
-                "recommendation": "Pending Review", "confidence_score": 0
-            }
-
-        name = parsed_data.get('name')
-        email = parsed_data.get('email')
-        phone = parsed_data.get('phone', '')
-
-        missing_details = []
-        if not name:
-            missing_details.append('name')
-        if not email or not _bulk_valid_email(email):
-            missing_details.append('email')
-
-        if not email or not _bulk_valid_email(email):
-            email = f'unknown-{uuid.uuid4().hex[:12]}@bulk-upload.local'
-
-        if not name:
-            name = _bulk_name_from_email(email)
-            if not name or 'unknown' in name.lower():
-                name = os.path.splitext(filename)[0].replace('_', ' ').replace('-', ' ').title() or 'Unknown Candidate'
-
-        candidate_status = 'absence_of_details' if missing_details else 'applied'
-        result['name'] = name
-        result['email'] = email
-        result['match_score'] = parsed_data.get('match_score', 0)
-        result['recommendation'] = ai_analysis.get('recommendation', 'Pending Review') if ai_analysis else 'Pending Review'
-        result['missing'] = missing_details
-
-        if not email.endswith('@bulk-upload.local'):
-            with contextlib.suppress(Exception):
-                if existing := get_candidate_by_email(email):
-                    result.update({'status': 'duplicate', 'candidate_id': existing['id'],
-                                   'error': f'Already registered (ID: {existing["id"]})'})
-                    with contextlib.suppress(OSError):
-                        os.remove(filepath)
-                    return result
-
-        pros_text = "\n".join(ai_analysis.get('pros', [])) if ai_analysis else None
-        cons_text = "\n".join(ai_analysis.get('cons', [])) if ai_analysis else None
-
-        candidate_id = insert_candidate_application(
-            name=name, email=email, phone=phone or '',
-            resume_path=filepath, parsed_data=parsed_data,
-            job_id=int(job_id),
-            ai_reasoning=ai_analysis.get('overall_assessment', '') if ai_analysis else '',
-            pros=pros_text, cons=cons_text, status=candidate_status,
-        )
-        result['candidate_id'] = candidate_id
-
-        result['status'] = 'success'
-        if missing_details:
-            result['error'] = f'Saved with Absence of Details (missing: {", ".join(missing_details)})'
-        logger.info(
-            "[BULK] Stored candidate %s with status %s",
-            candidate_id,
-            candidate_status,
-        )
-
-    except Exception:
-        result['error'] = 'Resume processing failed'
-        logger.exception("[BULK] Resume processing failed")
-        with contextlib.suppress(OSError):
-            os.remove(filepath)
-
-    return result
-
-
 # ============================================================================
 #                        QUESTION BANK HELPERS
 # ============================================================================
 
-def _extract_text_from_file(filepath):
-    chunks = []
-    total_chars = 0
-
-    def append_text(value):
-        nonlocal total_chars
-        if not value:
-            return
-        total_chars += len(value) + 1
-        if total_chars > MAX_QUESTION_TEXT_CHARS:
-            raise ValueError('Extracted question-bank text is too large')
-        chunks.append(value)
-
-    if filepath.lower().endswith('.pdf'):
-        from pypdf import PdfReader
-        with open(filepath, 'rb') as f:
-            pdf = PdfReader(f)
-            for page in pdf.pages:
-                if page_text := page.extract_text():
-                    append_text(page_text)
-    elif filepath.lower().endswith('.docx'):
-        from docx import Document
-        doc = Document(filepath)
-        for para in doc.paragraphs:
-            if para.text.strip():
-                append_text(para.text)
-        for table in doc.tables:
-            for row in table.rows:
-                for cell in row.cells:
-                    if cell.text.strip():
-                        append_text(cell.text)
-    return "\n".join(chunks).strip()
+def read_question_bank_text(filepath):
+    """A question bank's text, read in a limited child process (document_text)."""
+    document = read_document(
+        filepath,
+        max_chars=MAX_QUESTION_TEXT_CHARS,
+        include_tables=True,
+        skip_blank=True,
+    )
+    if not document.complete:
+        raise ValueError(
+            f'The question bank is too large. Keep it under {MAX_QUESTION_TEXT_CHARS:,} '
+            f'characters and {parse_limits().max_pages} pages.'
+        )
+    return "\n".join(document.blocks).strip()
 
 
 _MCQ_QUESTION_RE = re.compile(r"^(?:Q\s*)?\d+\s*[.)]\s*(.+)$", re.IGNORECASE)
@@ -401,8 +243,7 @@ def _parse_mcq_blocks(text):
             current['question'] += ' ' + line  # question text wrapped onto the next line
     return [q for q in questions if len(q['options']) == 4 and q['correct_answer']]
 
-
-def _parse_questions_from_text(text):
+def parse_questions_from_text(text):
     questions = []
 
     try:
@@ -467,15 +308,21 @@ Return ONLY valid JSON, no markdown."""},
     logger.info(f"[CUSTOM QB] Regex parsed {len(questions)} questions from uploaded document")
     return questions
 
-
 # ============================================================================
 #                        ROUTES
 # ============================================================================
+
+def _task_response(task_id, kind, message, extra=None):
+    data = {'task': {'id': task_id, 'kind': kind, 'state': 'queued'}}
+    data.update(extra or {})
+    return jsonify({'status': 'success', 'message': message, 'data': data}), 202
+
 
 @admin_content_bp.route('/bulk-upload', methods=['POST'])
 @jwt_required()
 @require_admin_role
 def bulk_upload_resumes():
+    """Check the archive and queue it; a bulk_upload task unpacks and screens it."""
     logger.info("[BULK] BULK RESUME UPLOAD REQUEST RECEIVED")
 
     if 'file' not in request.files:
@@ -494,66 +341,41 @@ def bulk_upload_resumes():
     if not job_description:
         return jsonify({'status': 'error', 'message': 'Selected job is no longer active'}), 400
 
-    logger.info(f"[BULK] Target job: {job_info['title']} (ID: {job_id})")
-
-    temp_dir = tempfile.mkdtemp(prefix='bulk_upload_')
-    upload_folder = str(get_upload_root(create=True))
-
+    archive_path = os.path.join(
+        str(get_upload_subdirectory('bulk', create=True)), f'{uuid.uuid4()}.zip'
+    )
+    queued = False
     try:
-        archive_path = os.path.join(temp_dir, 'upload.zip')
         archive_file.save(archive_path)
-        extract_dir = os.path.join(temp_dir, 'resumes')
-        os.makedirs(extract_dir, exist_ok=True)
-        extracted_files = _extract_resume_zip(archive_path, extract_dir)
-        resume_files = []
-        for extracted_path, display_name in extracted_files:
-            permanent_path = os.path.join(upload_folder, os.path.basename(extracted_path))
-            shutil.copy2(extracted_path, permanent_path)
-            resume_files.append((permanent_path, display_name))
-
-        if not resume_files:
+        resume_names = inspect_resume_zip(archive_path)
+        if not resume_names:
             return jsonify({'status': 'error', 'message': 'No PDF or DOCX files found in the archive'}), 400
 
-        total = len(resume_files)
-        logger.info(f"[BULK] Found {total} resume files. Starting parallel processing with {MAX_BULK_WORKERS} workers...")
-
-        results = []
-        with ThreadPoolExecutor(max_workers=MAX_BULK_WORKERS) as executor:
-            future_map = {
-                executor.submit(_process_single_resume, filepath, original_name,
-                                job_description, job_info, job_id): (original_name, filepath)
-                for filepath, original_name in resume_files
-            }
-            for future in as_completed(future_map):
-                try:
-                    results.append(future.result())
-                except Exception:
-                    original_name, filepath = future_map[future]
-                    with contextlib.suppress(OSError):
-                        os.remove(filepath)
-                    logger.exception("[BULK] Worker failed for %s", original_name)
-                    results.append({
-                        'filename': original_name, 'status': 'error', 'error': 'Resume processing failed',
-                        'name': None, 'email': None, 'match_score': 0,
-                        'recommendation': None, 'candidate_id': None
-                    })
-
-        success = [r for r in results if r['status'] == 'success']
-        duplicates = [r for r in results if r['status'] == 'duplicate']
-        errors = [r for r in results if r['status'] == 'error']
-
-        logger.info(f"[BULK] COMPLETE: {len(success)} success, {len(duplicates)} duplicates, {len(errors)} errors out of {total}")
-
-        return jsonify({
-            'status': 'success',
-            'message': f'Processed {total} resumes: {len(success)} added, {len(duplicates)} duplicates, {len(errors)} failed',
-            'summary': {
-                'total': total, 'success': len(success), 'duplicates': len(duplicates), 'errors': len(errors),
-                'job': {'id': job_info['id'], 'title': job_info['title'], 'department': job_info.get('department')}
+        task_id = enqueue_task(
+            'bulk_upload',
+            payload={
+                'archive': archive_path,
+                'job_id': job_info['id'],
+                'upload_name': secure_filename(archive_file.filename or '') or 'upload.zip',
             },
-            'results': sorted(results, key=lambda r: r.get('match_score', 0), reverse=True)
-        })
-
+            created_by=int(get_jwt_identity()),
+        )
+        queued = True
+        logger.info("[BULK] Queued task %s with %s resume file(s)", task_id, len(resume_names))
+        return _task_response(
+            task_id,
+            'bulk_upload',
+            f'Uploaded {len(resume_names)} resume file(s). Screening has started.',
+            {
+                'summary': {
+                    'total': len(resume_names),
+                    'job': {
+                        'id': job_info['id'], 'title': job_info['title'],
+                        'department': job_info.get('department'),
+                    },
+                },
+            },
+        )
     except zipfile.BadZipFile:
         return jsonify({'status': 'error', 'message': 'Invalid or corrupted archive file'}), 400
     except ValueError as error:
@@ -562,20 +384,18 @@ def bulk_upload_resumes():
         logger.exception(f"[BULK] Unexpected error: {e}")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
     finally:
-        with contextlib.suppress(Exception):
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        if not queued:
+            with contextlib.suppress(OSError):
+                os.remove(archive_path)
 
 
-@admin_content_bp.route('/ai-enhance', methods=['POST'])
-@jwt_required()
-@require_admin_role
-def ai_enhance_text():
-    data = request.get_json(silent=True)
+def _enhance_input(data):
+    """(text_type, title, description) from an AI writing help request, or an error message."""
     if not isinstance(data, dict):
-        return jsonify({'status': 'error', 'message': 'A JSON object is required'}), 400
+        return None, 'A JSON object is required'
     text_type = data.get('type', 'job')
     if text_type not in {'job', 'sector'}:
-        return jsonify({'status': 'error', 'message': 'Type must be job or sector'}), 400
+        return None, 'Type must be job or sector'
     title = data.get('title') or ''
     description = data.get('description') or ''
 
@@ -596,107 +416,129 @@ def ai_enhance_text():
     description = str(description).strip()
 
     if not title and not description:
-        return jsonify({'status': 'error', 'message': 'Provide at least a title or description to enhance'}), 400
+        return None, 'Provide at least a title or description to enhance'
     if len(title) > 300 or len(description) > MAX_AI_INPUT_CHARS:
-        return jsonify({'status': 'error', 'message': 'Input is too long'}), 400
+        return None, 'Input is too long'
+    return (text_type, title, description), None
 
-    try:
-        client = _create_openai_client()
 
-        if text_type == 'sector':
-            system_msg = (
-                "You are a corporate branding specialist. The user will give you a sector/department name and description. "
-                "Polish them to sound professional and clear. Keep it concise. "
-                "Return JSON with keys: enhanced_title (string), enhanced_description (single plain-text string, not nested). No markdown fences."
-            )
-            user_msg = f"Sector name: {title}\nDescription: {description}"
-        else:
-            system_msg = (
-                "You are a senior HR copywriter at a leading company based in India. "
-                "The user will give you a job title and description draft. "
-                "Polish the title to be industry-standard (concise, clear seniority). "
-                "Rewrite the description to focus ONLY on: a brief overview of the role, key responsibilities, and what is expected day-to-day. "
-                "Use bullet points for responsibilities. Make it compelling and professional. "
-                "Do NOT include qualifications, experience requirements, education/degree requirements, or salary in the description — the recruiter fills those separately. "
-                "From the description, extract ONLY concrete, domain-specific skills relevant to the job title. "
-                "For tech roles these would be tools/frameworks/languages (e.g. React, Python, AWS, Docker, PostgreSQL). "
-                "For non-tech roles these would be domain expertise areas (e.g. Contract Law, Corporate Governance, Financial Modelling, Supply Chain Management, Talent Acquisition). "
-                "Do NOT list soft skills or vague abilities like 'communication', 'problem solving', 'team management', 'leadership' as skills — those belong in the description. "
-                "Every skill must be in Title Case. "
-                "Split them into required_skills and preferred_skills (comma-separated strings). "
-                "Return JSON with keys: enhanced_title (string), enhanced_description (plain-text string, responsibilities only), "
-                "required_skills (comma-separated string of must-have domain skills), preferred_skills (comma-separated string of nice-to-have domain skills). "
-                "No markdown fences."
-            )
-            user_msg = f"Job title: {title}\nDescription draft: {description}"
+def enhance_text(text_type, title, description):
+    """Ask the AI provider to polish a job or sector text (the text_enhance task).
 
-        response = client.chat.completions.create(
-            model='gpt-4o-mini',
-            messages=[
-                {'role': 'system', 'content': system_msg},
-                {'role': 'user', 'content': user_msg}
-            ],
-            temperature=0.7,
-            max_tokens=1500
+    Raises RuntimeError when no provider is configured.
+    """
+    client = _create_openai_client()
+
+    if text_type == 'sector':
+        system_msg = (
+            "You are a corporate branding specialist. The user will give you a sector/department name and description. "
+            "Polish them to sound professional and clear. Keep it concise. "
+            "Return JSON with keys: enhanced_title (string), enhanced_description (single plain-text string, not nested). No markdown fences."
         )
+        user_msg = f"Sector name: {title}\nDescription: {description}"
+    else:
+        system_msg = (
+            "You are a senior HR copywriter at a leading company based in India. "
+            "The user will give you a job title and description draft. "
+            "Polish the title to be industry-standard (concise, clear seniority). "
+            "Rewrite the description to focus ONLY on: a brief overview of the role, key responsibilities, and what is expected day-to-day. "
+            "Use bullet points for responsibilities. Make it compelling and professional. "
+            "Do NOT include qualifications, experience requirements, education/degree requirements, or salary in the description — the recruiter fills those separately. "
+            "From the description, extract ONLY concrete, domain-specific skills relevant to the job title. "
+            "For tech roles these would be tools/frameworks/languages (e.g. React, Python, AWS, Docker, PostgreSQL). "
+            "For non-tech roles these would be domain expertise areas (e.g. Contract Law, Corporate Governance, Financial Modelling, Supply Chain Management, Talent Acquisition). "
+            "Do NOT list soft skills or vague abilities like 'communication', 'problem solving', 'team management', 'leadership' as skills — those belong in the description. "
+            "Every skill must be in Title Case. "
+            "Split them into required_skills and preferred_skills (comma-separated strings). "
+            "Return JSON with keys: enhanced_title (string), enhanced_description (plain-text string, responsibilities only), "
+            "required_skills (comma-separated string of must-have domain skills), preferred_skills (comma-separated string of nice-to-have domain skills). "
+            "No markdown fences."
+        )
+        user_msg = f"Job title: {title}\nDescription draft: {description}"
 
-        result = _parse_ai_json(response.choices[0].message.content)
-        if not isinstance(result, dict):
-            raise ValueError('AI provider returned an invalid response')
+    response = client.chat.completions.create(
+        model='gpt-4o-mini',
+        messages=[
+            {'role': 'system', 'content': system_msg},
+            {'role': 'user', 'content': user_msg}
+        ],
+        temperature=0.7,
+        max_tokens=1500
+    )
 
-        enhanced_title = result.get('enhanced_title', title)
-        enhanced_desc = result.get('enhanced_description', description)
+    result = _parse_ai_json(response.choices[0].message.content)
+    if not isinstance(result, dict):
+        raise ValueError('AI provider returned an invalid response')
 
-        if isinstance(enhanced_title, dict):
-            enhanced_title = str(enhanced_title)
-        if isinstance(enhanced_desc, dict):
-            parts = []
-            for key, val in enhanced_desc.items():
-                heading = key.replace('_', ' ').title()
-                if isinstance(val, list):
-                    val = '\n'.join(f'- {item}' for item in val)
-                parts.append(f"{heading}:\n{val}")
-            enhanced_desc = '\n\n'.join(parts)
-        elif isinstance(enhanced_desc, list):
-            enhanced_desc = '\n'.join(str(item) for item in enhanced_desc)
+    enhanced_title = result.get('enhanced_title', title)
+    enhanced_desc = result.get('enhanced_description', description)
 
-        required_skills = result.get('required_skills', '')
-        preferred_skills = result.get('preferred_skills', '')
-        if isinstance(required_skills, list):
-            required_skills = ', '.join(str(s) for s in required_skills)
-        if isinstance(preferred_skills, list):
-            preferred_skills = ', '.join(str(s) for s in preferred_skills)
+    if isinstance(enhanced_title, dict):
+        enhanced_title = str(enhanced_title)
+    if isinstance(enhanced_desc, dict):
+        parts = []
+        for key, val in enhanced_desc.items():
+            heading = key.replace('_', ' ').title()
+            if isinstance(val, list):
+                val = '\n'.join(f'- {item}' for item in val)
+            parts.append(f"{heading}:\n{val}")
+        enhanced_desc = '\n\n'.join(parts)
+    elif isinstance(enhanced_desc, list):
+        enhanced_desc = '\n'.join(str(item) for item in enhanced_desc)
 
-        def _title_case_skills(skills_str):
-            if not skills_str:
-                return ''
-            return ', '.join(s.strip().title() for s in str(skills_str).split(',') if s.strip())
+    required_skills = result.get('required_skills', '')
+    preferred_skills = result.get('preferred_skills', '')
+    if isinstance(required_skills, list):
+        required_skills = ', '.join(str(s) for s in required_skills)
+    if isinstance(preferred_skills, list):
+        preferred_skills = ', '.join(str(s) for s in preferred_skills)
 
-        resp = {
-            'status': 'success',
-            'enhanced_title': str(enhanced_title),
-            'enhanced_description': str(enhanced_desc)
-        }
-        if text_type == 'job':
-            resp['required_skills'] = _title_case_skills(required_skills)
-            resp['preferred_skills'] = _title_case_skills(preferred_skills)
+    def _title_case_skills(skills_str):
+        if not skills_str:
+            return ''
+        return ', '.join(s.strip().title() for s in str(skills_str).split(',') if s.strip())
 
-        return jsonify(resp)
+    resp = {
+        'enhanced_title': str(enhanced_title),
+        'enhanced_description': str(enhanced_desc)
+    }
+    if text_type == 'job':
+        resp['required_skills'] = _title_case_skills(required_skills)
+        resp['preferred_skills'] = _title_case_skills(preferred_skills)
 
-    except RuntimeError as error:
-        logger.warning("[AI ENHANCE] Service unavailable: %s", error)
+    return resp
+
+
+@admin_content_bp.route('/ai-enhance', methods=['POST'])
+@jwt_required()
+@require_admin_role
+def ai_enhance_text():
+    """Queue AI writing help; the text_enhance task's result holds the polished text."""
+    request_input, error = _enhance_input(request.get_json(silent=True))
+    if error:
+        return jsonify({'status': 'error', 'message': error}), 400
+    if not os.environ.get('OPENAI_API_KEY'):
         return jsonify({'status': 'error', 'message': 'AI enhancement is not configured'}), 503
+    text_type, title, description = request_input
+    try:
+        task_id = enqueue_task(
+            'text_enhance',
+            payload={'type': text_type, 'title': title, 'description': description},
+            created_by=int(get_jwt_identity()),
+        )
     except Exception:
-        logger.exception("[AI ENHANCE] Provider request failed")
+        logger.exception("[AI ENHANCE] Could not queue the request")
         return jsonify({'status': 'error', 'message': 'AI enhancement failed'}), 502
+    return _task_response(task_id, 'text_enhance', 'Enhancing the text')
 
 
 @admin_content_bp.route('/question-bank/upload', methods=['POST'])
 @jwt_required()
 @require_admin_role
 def upload_question_bank():
+    """Save the file and queue it; a question_bank task reads and parses it."""
     filepath = None
-    stored = False
+    queued = False
     try:
         if 'file' not in request.files:
             return jsonify({'status': 'error', 'message': 'No file uploaded'}), 400
@@ -706,7 +548,7 @@ def upload_question_bank():
             return jsonify({'status': 'error', 'message': 'No file selected'}), 400
 
         ext = file.filename.rsplit('.', 1)[-1].lower() if '.' in file.filename else ''
-        if ext not in ('pdf', 'docx'):
+        if ext not in QUESTION_BANK_EXTENSIONS:
             return jsonify({'status': 'error', 'message': 'Only PDF and DOCX files allowed'}), 400
 
         description = request.form.get('description', '')
@@ -716,58 +558,31 @@ def upload_question_bank():
 
         upload_dir = str(get_upload_subdirectory('question_banks', create=True))
         original_filename = secure_filename(file.filename)
+        if not original_filename or '.' not in original_filename:
+            return jsonify({'status': 'error', 'message': 'Invalid filename'}), 400
         unique_filename = f"{uuid.uuid4()}_{original_filename}"
         filepath = os.path.join(upload_dir, unique_filename)
         file.save(filepath)
 
-        questions_text = _extract_text_from_file(filepath)
-        if not questions_text or len(questions_text.strip()) < 30:
-            os.remove(filepath)
-            return jsonify({'status': 'error', 'message': 'Could not extract any text from the file.'}), 400
-
-        parsed_questions = _parse_questions_from_text(questions_text)
-        if not parsed_questions:
-            return jsonify({'status': 'error', 'message': 'No valid questions were found'}), 400
-
-        user_id = int(get_jwt_identity())
-        with db_connection() as conn:
-            cur = conn.cursor()
-            cur.execute("""
-                INSERT INTO custom_question_bank
-                (original_filename, file_path, questions_text, parsed_questions, uploaded_by, description, tags)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                RETURNING id
-            """, (original_filename, filepath,
-                  questions_text, _json.dumps(parsed_questions),
-                  user_id, description, tags))
-            qb_id = cur.fetchone()[0]
-            conn.commit()
-        stored = True
-
-        logger.info(
-            "[CUSTOM QB] Uploaded question bank #%s (%s questions parsed)",
-            qb_id,
-            len(parsed_questions),
+        task_id = enqueue_task(
+            'question_bank',
+            payload={
+                'file_path': filepath,
+                'original_filename': original_filename,
+                'description': description,
+                'tags': tags,
+            },
+            created_by=int(get_jwt_identity()),
         )
-
-        return jsonify({
-            'status': 'success',
-            'message': f'Uploaded successfully — {len(parsed_questions)} questions parsed',
-            'data': {
-                'id': qb_id, 'filename': file.filename,
-                'questions_count': len(parsed_questions),
-                'parsed_questions': parsed_questions[:3],
-                'raw_text_length': len(questions_text)
-            }
-        }), 201
-
-    except ValueError as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 400
+        queued = True
+        return _task_response(
+            task_id, 'question_bank', f'Uploaded {original_filename}. Reading the questions.'
+        )
     except Exception:
         logger.exception("[CUSTOM QB] Upload failed")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
     finally:
-        if filepath and not stored:
+        if filepath and not queued:
             with contextlib.suppress(OSError):
                 os.remove(filepath)
 

@@ -6,6 +6,9 @@ Main parsing now handled by resume_analyzer.py with AI
 import contextlib
 import json
 
+from document_text import read_document
+from resume_analyzer import MAX_RESUME_CHARS
+
 
 def job_skill_list(skills_val):
     """Parse a stored JSON-array or comma-separated skill column."""
@@ -19,13 +22,12 @@ def job_skill_list(skills_val):
 
 
 def read_resume_text(filepath):
-    """Return PDF/DOCX text with line breaks kept; the local extractor reads it line by line."""
-    with open(filepath, 'rb') as f:
-        if str(filepath).lower().endswith('.pdf'):
-            from pypdf import PdfReader
-            return "\n".join(page.extract_text() or '' for page in PdfReader(f).pages)
-        from docx import Document
-        return "\n".join(para.text for para in Document(f).paragraphs)
+    """Return PDF/DOCX text with line breaks kept; the local extractor reads it line by line.
+
+    The file is read in a limited child process; raises
+    document_text.DocumentTextError when it cannot be read.
+    """
+    return "\n".join(read_document(filepath, max_chars=MAX_RESUME_CHARS).blocks)
 
 def parse_resume(filepath, job_description=None):
     """

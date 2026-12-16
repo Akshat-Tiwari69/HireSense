@@ -7,15 +7,30 @@ import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import wraps
-from pathlib import Path
 
 import psycopg2
 from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 from psycopg2.extras import RealDictCursor
 
+from assessment_db import (
+    RULES_ACCEPTANCE_COLUMNS,
+    RULES_ACCEPTANCE_JOIN,
+    SECTION_COUNT_COLUMNS,
+    SECTION_COUNT_FIELDS,
+    SECTION_COUNT_JOINS,
+    START_WINDOW_MINUTES,
+    rules_acceptance,
+    section_scores_for_display,
+)
 from db_config import get_connection, return_connection
-from storage_config import get_upload_root, is_within_upload_root
+from session_integrity import (
+    VerdictRefused,
+    load_verdict,
+    parse_verdict,
+    record_verdict,
+    violation_screenshot_file,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -128,7 +143,7 @@ def _private_screenshot_routes(rows):
     return rows
 
 
-COMPLETED_ASSESSMENTS_SQL = """
+COMPLETED_ASSESSMENTS_SQL = f"""
     SELECT
         a.id,
         c.name AS candidate_name,
@@ -137,38 +152,19 @@ COMPLETED_ASSESSMENTS_SQL = """
         a.technical_score,
         a.psychometric_score,
         a.overall_score,
-        COALESCE(mcq.mcq_score, 0) AS mcq_score,
-        COALESCE(code.coding_score, 0) AS coding_score,
+        {SECTION_COUNT_COLUMNS},
         COALESCE(violations.violation_count, 0) AS violation_count,
         COALESCE(violations.violation_count, 0) AS proctoring_violations,
+        verdicts.verdict,
+        a.final_decision IS NOT NULL AS decision_recorded,
         sa.proctor_id,
         a.completed_at
     FROM assessments a
     JOIN candidates c ON a.candidate_id = c.id
     LEFT JOIN scheduled_assessments sa ON a.scheduled_assessment_id = sa.id
     LEFT JOIN job_descriptions jd ON jd.id = COALESCE(a.job_id, sa.job_id)
-    LEFT JOIN LATERAL (
-        SELECT ROUND(AVG(CASE WHEN latest.is_correct THEN 100.0 ELSE 0.0 END), 2) AS mcq_score
-        FROM (
-            SELECT DISTINCT ON (question_id) question_id, is_correct
-            FROM mcq_responses
-            WHERE assessment_id = a.id
-            ORDER BY question_id, created_at DESC, id DESC
-        ) latest
-    ) mcq ON TRUE
-    LEFT JOIN LATERAL (
-        SELECT ROUND(
-            100.0 * SUM(latest.test_cases_passed) /
-            NULLIF(SUM(latest.total_test_cases), 0), 2
-        ) AS coding_score
-        FROM (
-            SELECT DISTINCT ON (problem_id)
-                problem_id, test_cases_passed, total_test_cases
-            FROM coding_submissions
-            WHERE assessment_id = a.id
-            ORDER BY problem_id, submitted_at DESC, id DESC
-        ) latest
-    ) code ON TRUE
+    LEFT JOIN proctoring_verdicts verdicts ON verdicts.assessment_id = a.id
+    {SECTION_COUNT_JOINS}
     LEFT JOIN LATERAL (
         SELECT COUNT(*) AS violation_count
         FROM proctoring_violations pv
@@ -182,13 +178,21 @@ COMPLETED_ASSESSMENTS_SQL = """
 """
 
 
+def _with_section_scores(row):
+    """Replace a row's raw section counts with the official section scores."""
+    counts = {name: row.pop(name) for name in SECTION_COUNT_FIELDS}
+    row["is_technical_role"] = bool(counts["is_technical_role"])
+    row.update(section_scores_for_display(counts))
+    return row
+
+
 def _completed_assessments(limit, user_id, days=None):
     with _db_cursor() as cursor:
         cursor.execute(
             COMPLETED_ASSESSMENTS_SQL,
             (user_id, days is None, days or 0, limit),
         )
-        return _rows(cursor)
+        return [_with_section_scores(row) for row in _rows(cursor)]
 
 
 @proctor_bp.route("/dashboard-stats", methods=["GET"])
@@ -211,6 +215,8 @@ def get_dashboard_stats():
                  WHERE sa.scheduled_time >= CURRENT_DATE
                    AND sa.scheduled_time < CURRENT_DATE + INTERVAL '1 day'
                    AND sa.status = 'scheduled'
+                   -- A no-show whose start window has passed is no longer upcoming.
+                   AND sa.scheduled_time >= NOW() - make_interval(mins => %s)
                    AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)) AS scheduled_today,
                 (SELECT COUNT(*)
                  FROM assessments a
@@ -226,7 +232,7 @@ def get_dashboard_stats():
                  WHERE pv.timestamp >= CURRENT_DATE
                    AND pv.timestamp < CURRENT_DATE + INTERVAL '1 day'
                    AND sa.proctor_id = %s) AS violations_today
-        """, (user_id, user_id, user_id, user_id))
+        """, (user_id, START_WINDOW_MINUTES, user_id, user_id, user_id))
         return jsonify(dict(cursor.fetchone()))
 
 
@@ -312,13 +318,16 @@ def get_completed_assessments():
 def get_assessment_violations(assessment_id):
     user_id = get_current_user_id()
     with _db_cursor() as cursor:
-        cursor.execute("""
-            SELECT 1
+        cursor.execute(f"""
+            SELECT a.status, a.final_decision IS NOT NULL AS decision_recorded,
+                   {RULES_ACCEPTANCE_COLUMNS}
             FROM assessments a
             JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
+            {RULES_ACCEPTANCE_JOIN}
             WHERE a.id = %s AND sa.proctor_id = %s
         """, (assessment_id, user_id))
-        if cursor.fetchone() is None:
+        assessment = cursor.fetchone()
+        if assessment is None:
             raise RequestError("Assessment not found or not assigned to this proctor", 404)
         cursor.execute("""
             SELECT id, assessment_id, violation_type, description, severity,
@@ -328,7 +337,43 @@ def get_assessment_violations(assessment_id):
             ORDER BY timestamp DESC, id DESC
         """, (assessment_id,))
         violations = _private_screenshot_routes(_rows(cursor))
-        return jsonify({"status": "success", "data": violations})
+    return jsonify({
+        "status": "success",
+        "data": violations,
+        "rules_acceptance": rules_acceptance(
+            assessment["rules_accepted_at"], assessment["rules_version"]
+        ),
+        "assessment_status": assessment["status"],
+        "decision_recorded": assessment["decision_recorded"],
+        "verdict": load_verdict(assessment_id),
+    })
+
+
+@proctor_bp.route("/assessments/<int:assessment_id>/verdict", methods=["PUT"])
+@proctor_required
+@database_endpoint
+def put_assessment_verdict(assessment_id):
+    """Record the session verdict that the hiring reviewer sees (#66).
+
+    Body: ``verdict`` (clear, review_needed or integrity_concern) and
+    ``notes``, required unless the session was clear. Only the assigned
+    proctor may record it, once the session has ended and until the hiring
+    decision is recorded. Every change is written to the audit log.
+    """
+    try:
+        verdict, notes = parse_verdict(request.get_json(silent=True))
+        current, changed = record_verdict(
+            assessment_id,
+            get_current_user_id(),
+            verdict,
+            notes,
+            ip_address=request.remote_addr,
+        )
+    except VerdictRefused as exc:
+        raise RequestError(exc.message, exc.status_code) from exc
+    if changed:
+        logger.info("Proctor verdict for assessment %s: %s", assessment_id, verdict)
+    return jsonify({"status": "success", "data": current, "changed": changed})
 
 
 @proctor_bp.route("/violations/<int:violation_id>/screenshot", methods=["GET"])
@@ -349,15 +394,8 @@ def get_violation_screenshot(violation_id):
         )
         row = cursor.fetchone()
 
-    if not row or not row["screenshot_path"]:
-        raise RequestError("Screenshot not found", 404)
-    storage_path = row["screenshot_path"]
-    if not isinstance(storage_path, str) or not storage_path.startswith("/uploads/"):
-        raise RequestError("Screenshot not found", 404)
-
-    relative_path = Path(storage_path.removeprefix("/uploads/"))
-    file_path = (get_upload_root() / relative_path).resolve()
-    if not is_within_upload_root(file_path) or not file_path.is_file():
+    file_path = violation_screenshot_file(row["screenshot_path"]) if row else None
+    if file_path is None:
         raise RequestError("Screenshot not found", 404)
     return send_file(file_path, conditional=True, max_age=0)
 

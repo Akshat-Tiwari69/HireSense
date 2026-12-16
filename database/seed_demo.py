@@ -20,7 +20,9 @@ import argparse
 import io
 import os
 import secrets
+import shutil
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,22 +30,25 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 sys.path.insert(0, str(BACKEND))
 # Seeding sends invitations and decisions; record them, never email anyone.
 os.environ["DEMO_MODE"] = "true"
+# The seeder runs background tasks itself (settle_tasks), never in a runner thread.
+os.environ["BACKGROUND_TASKS_ENABLED"] = "false"
 
 from docx import Document  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 
 from app import app  # noqa: E402
-from assessment_db import get_assessment_questions  # noqa: E402
+from assessment_db import ASSESSMENT_RULES_VERSION, get_assessment_questions  # noqa: E402
+from background_tasks import run_pending_tasks  # noqa: E402
 from db_config import db_connection  # noqa: E402
 from demo_mode import DEMO_ACCOUNTS  # noqa: E402
 from interviewee_answers import _resolve_correct_answer  # noqa: E402
-from storage_config import get_upload_root  # noqa: E402
+from storage_config import get_upload_root, get_upload_subdirectory  # noqa: E402
 
 DEMO_EMAIL_SUFFIX = "@hiresense.demo"
 # Deleted children-first so foreign keys never block the reset.
 DEMO_TABLES = (
-    "audit_log", "email_logs", "custom_question_bank", "candidate_job_matches",
-    "proctoring_violations", "mcq_responses", "coding_submissions",
+    "background_tasks", "audit_log", "email_logs", "custom_question_bank", "candidate_job_matches",
+    "proctoring_verdicts", "proctoring_violations", "mcq_responses", "coding_submissions",
     "psychometric_responses", "assessments", "scheduled_assessments",
     "candidates", "job_descriptions",
 )
@@ -52,7 +57,10 @@ STAFF = {
     "admin": "Asha Verma",
     "interviewer": "Dev Malhotra",
     "proctor": "Ira Sen",
+    "recruiter": "Kabir Shah",
 }
+# Recruiters work in one sector; the database refuses one without it.
+STAFF_SECTORS = {"recruiter": "Engineering"}
 
 JOBS = [
     {
@@ -97,8 +105,9 @@ JOBS = [
     },
 ]
 
-# stage: applied | screen_reject | upcoming | completed | hired | no_hire
-# accuracy: share of assessment answers the candidate gets right.
+# One entry per application. stage: applied | screen_reject | upcoming | completed
+# | hired | no_hire. accuracy: share of assessment answers the candidate gets right.
+# A person may apply for several roles (Rohan Mehta applies for two).
 CANDIDATES = [
     ("Ananya Iyer", 0, ["Python", "Flask", "PostgreSQL", "REST APIs", "Docker", "Redis"], 6,
      "B.Tech Computer Science, IIT Madras", "hired", 0.9, []),
@@ -130,7 +139,24 @@ CANDIDATES = [
      "Bachelor of Fine Arts, JJ School of Art", "applied", 0, []),
     ("Aditya Rao", 4, ["CRM", "Communication", "Lead Generation"], 1,
      "Bachelor of Commerce, Delhi University", "applied", 0, []),
+    ("Rohan Mehta", 2, ["Python", "SQL", "PostgreSQL", "Statistics"], 5,
+     "B.E. Information Technology, Pune University", "applied", 0, []),
 ]
+
+# The proctor's verdict on sessions that raised integrity events, by (name, job),
+# recorded before any hiring decision, as the API requires.
+PROCTOR_VERDICTS = {
+    ("Rohan Mehta", 0): (
+        "clear",
+        "The tab switch lasted a few seconds and the paste was a short variable name. "
+        "Nothing to follow up.",
+    ),
+    ("Priya Das", 2): (
+        "integrity_concern",
+        "A second person sat beside the candidate for about a minute during the "
+        "multiple-choice section, and the candidate looked away from the screen to talk to them.",
+    ),
+}
 
 
 class Api:
@@ -174,7 +200,8 @@ def reset():
         cursor = conn.cursor()
         cursor.execute(
             "SELECT resume_path FROM candidates "
-            "UNION ALL SELECT screenshot_path FROM proctoring_violations"
+            "UNION SELECT screenshot_path FROM proctoring_violations "
+            "UNION SELECT file_path FROM custom_question_bank"
         )
         stored_paths = [row[0] for row in cursor.fetchall()]
         for table in DEMO_TABLES:
@@ -189,6 +216,8 @@ def reset():
             removed += 1
         except OSError as error:
             print(f"  could not remove {entry.name}: {error.strerror}")
+    # Archives and unpacked resumes of bulk uploads that had not finished: their tasks are gone.
+    shutil.rmtree(get_upload_subdirectory("bulk"), ignore_errors=True)
     print(f"Reset: removed hiring data, demo accounts, and {removed} uploaded files.")
 
 
@@ -196,11 +225,21 @@ def create_staff():
     with db_connection() as conn:
         cursor = conn.cursor()
         for role, email in DEMO_ACCOUNTS.items():
+            sector_id = None
+            if role in STAFF_SECTORS:
+                cursor.execute("SELECT id FROM sectors WHERE name = %s", (STAFF_SECTORS[role],))
+                row = cursor.fetchone()
+                if row is None:
+                    raise SystemExit(f"The demo {role} needs the {STAFF_SECTORS[role]} sector.")
+                sector_id = row[0]
             # Demo accounts sign in through /api/auth/demo-login; nobody knows this password.
             cursor.execute(
-                "INSERT INTO users (email, password_hash, role, name) "
-                "SELECT %s, %s, %s, %s WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = %s)",
-                (email, generate_password_hash(secrets.token_urlsafe(32)), role, STAFF[role], email),
+                "INSERT INTO users (email, password_hash, role, name, sector_id) "
+                "SELECT %s, %s, %s, %s, %s WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = %s)",
+                (
+                    email, generate_password_hash(secrets.token_urlsafe(32)), role, STAFF[role],
+                    sector_id, email,
+                ),
             )
         conn.commit()
 
@@ -224,7 +263,10 @@ def resume_docx(name, email, skills, years, education, job_title):
 
 def take_assessment(api, access_token, accuracy, violations):
     headers = {"X-Assessment-Token": access_token}
-    assessment_id = api.call("post", "/api/interviewee/assessment/start", headers=headers)["assessment_id"]
+    assessment_id = api.call(
+        "post", "/api/interviewee/assessment/start", headers=headers,
+        json={"rules_version": ASSESSMENT_RULES_VERSION},
+    )["assessment_id"]
     questions = get_assessment_questions(assessment_id)
     letters = ("A", "B", "C", "D")
 
@@ -259,6 +301,28 @@ def existing_row(query, params):
         return cursor.fetchone()
 
 
+def settle_tasks(timeout=300):
+    """Run due background tasks here, then wait for any the running app took.
+
+    Resume analysis and question sets are background tasks (#73), and later
+    steps need their results. The nightly reset stops the API, but a first seed
+    may run beside it, and then its worker can claim a task first.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        run_pending_tasks()
+        busy = existing_row(
+            "SELECT COUNT(*) FROM background_tasks "
+            "WHERE status = 'running' OR (status = 'queued' AND run_after <= now())",
+            (),
+        )[0]
+        if not busy:
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit(f"{busy} background tasks did not finish within {timeout} seconds.")
+        time.sleep(1)
+
+
 def seed():
     for limiter in app.extensions.get("limiter", ()):
         limiter.enabled = False  # seeding is a burst of legitimate requests
@@ -285,7 +349,10 @@ def seed():
         hour=5, minute=0, second=0, microsecond=0)  # 10:30 IST
     for index, (name, job_index, skills, years, education, stage, accuracy, violations) in enumerate(CANDIDATES):
         email = f"{name.lower().replace(' ', '.')}@example.com"
-        existing = existing_row("SELECT id, status FROM candidates WHERE LOWER(email) = %s", (email,))
+        existing = existing_row(
+            "SELECT id, status FROM candidates WHERE LOWER(email) = %s AND applied_job_id = %s",
+            (email, job_ids[job_index]),
+        )
         if existing and (existing[1] != "applied" or stage == "applied"):
             print(f"  {'(done)':<13} {name}")
             continue  # an earlier run already took this candidate to its stage
@@ -297,6 +364,7 @@ def seed():
                 "file": (resume, f"{name.replace(' ', '_')}_Resume.docx"),
                 "job_id": str(job_ids[job_index]), "name": name, "email": email,
             }, content_type="multipart/form-data")["candidate_id"]
+        settle_tasks()  # the resume analysis
 
         if stage == "screen_reject":
             api.call("post", f"/api/interviewer/candidates/{candidate_id}/reject", token=interviewer,
@@ -307,6 +375,7 @@ def seed():
                                       "is_technical_role": False})
             api.call("post", "/api/proctor/assign-assessment", token=proctor,
                      json={"scheduled_assessment_id": schedule["scheduled_assessment_id"]})
+            settle_tasks()  # the question set
         elif stage in {"completed", "hired", "no_hire"}:
             schedule = api.call("post", f"/api/interviewer/candidates/{candidate_id}/schedule", token=interviewer,
                                 json={"scheduled_time": (datetime.now(timezone.utc)
@@ -314,8 +383,13 @@ def seed():
                                       "is_technical_role": False})
             api.call("post", "/api/proctor/assign-assessment", token=proctor,
                      json={"scheduled_assessment_id": schedule["scheduled_assessment_id"]})
+            settle_tasks()
             access_token = schedule["assessment_link"].split("#token=", 1)[1]
             assessment_id = take_assessment(api, access_token, accuracy, violations)
+            if (name, job_index) in PROCTOR_VERDICTS:
+                verdict, notes = PROCTOR_VERDICTS[(name, job_index)]
+                api.call("put", f"/api/proctor/assessments/{assessment_id}/verdict", token=proctor,
+                         json={"verdict": verdict, "notes": notes})
             if stage != "completed":
                 api.call("post", f"/api/interviewer/assessments/{assessment_id}/final-decision", token=interviewer,
                          json={"decision": "hire" if stage == "hired" else "no-hire",
@@ -323,7 +397,8 @@ def seed():
                                              else "Assessment results and integrity flags do not support an offer.")})
         print(f"  {stage:<13} {name}")
 
-    print(f"\nSeeded {len(JOBS)} roles and {len(CANDIDATES)} candidates.")
+    people = len({name for name, *_rest in CANDIDATES})
+    print(f"\nSeeded {len(JOBS)} roles and {len(CANDIDATES)} applications from {people} people.")
     print("Open /login on a DEMO_MODE=true deployment and pick a role.")
 
 

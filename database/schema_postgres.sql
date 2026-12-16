@@ -1,13 +1,16 @@
 -- ============================================================================
 -- HireSense canonical database schema (PostgreSQL / Supabase)
 --
--- This file defines the schema for a fresh installation and is safe to run more
--- than once. Existing installations must run migrations in database/migrations;
--- 20260713_reconcile_canonical_schema.sql upgrades all known legacy variants.
+-- The complete current schema, for a fresh installation
+-- (python backend/scripts/run_migration.py --schema); safe to run more than
+-- once. It must always equal migrations/0001_baseline.sql plus every later
+-- numbered migration: CI builds the schema both ways and compares them.
+-- Existing installations upgrade with run_migration.py --upgrade.
 --
 -- Canonical names used by the application:
 --   job_descriptions.created_by   (not created_by_id)
---   candidates.best_match_job_id  (not candidates.job_id)
+--   candidates.applied_job_id     (the job an application is for)
+--   candidates.best_match_job_id  (the matcher's suggestion; not candidates.job_id)
 --   audit_log                     (not admin_audit_log)
 -- ============================================================================
 
@@ -48,7 +51,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower_unique
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 CREATE INDEX IF NOT EXISTS idx_users_sector ON users(sector_id);
 
--- Candidates: Resume data and match scores
+-- Candidates: one row per application, that is a person (identified by email)
+-- applying to one job, with its own resume, match scores, status and assessments
 CREATE TABLE IF NOT EXISTS candidates (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -67,6 +71,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     best_match_job_id INTEGER,              -- FK added after job_descriptions table
     sector_id INTEGER REFERENCES sectors(id) ON DELETE SET NULL,
+    applied_job_id INTEGER,                 -- FK added after job_descriptions table
     CONSTRAINT candidates_years_experience_check CHECK (
         years_experience IS NULL OR years_experience >= 0
     ),
@@ -84,12 +89,21 @@ CREATE TABLE IF NOT EXISTS candidates (
     )
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_email_lower_unique
-    ON candidates(LOWER(email));
+-- One application per person and job.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_email_job_unique
+    ON candidates(LOWER(email), applied_job_id);
 CREATE INDEX IF NOT EXISTS idx_candidates_status ON candidates(status);
 CREATE INDEX IF NOT EXISTS idx_candidates_shortlist_status ON candidates(shortlist_status);
 CREATE INDEX IF NOT EXISTS idx_candidates_best_job ON candidates(best_match_job_id);
 CREATE INDEX IF NOT EXISTS idx_candidates_sector ON candidates(sector_id);
+CREATE INDEX IF NOT EXISTS idx_candidates_applied_job ON candidates(applied_job_id);
+
+COMMENT ON TABLE candidates IS
+    'One row per application: a person, identified by email, applying to one job.';
+COMMENT ON COLUMN candidates.applied_job_id IS
+    'The job this application is for. Set when the application is stored and never changed.';
+COMMENT ON COLUMN candidates.best_match_job_id IS
+    'The open job the matcher currently ranks highest for this resume; a suggestion only.';
 
 -- Job Descriptions: Job postings with skills and requirements
 CREATE TABLE IF NOT EXISTS job_descriptions (
@@ -136,7 +150,7 @@ CREATE INDEX IF NOT EXISTS idx_job_descriptions_status ON job_descriptions(statu
 CREATE INDEX IF NOT EXISTS idx_job_descriptions_level ON job_descriptions(experience_level);
 CREATE INDEX IF NOT EXISTS idx_job_descriptions_created_by ON job_descriptions(created_by);
 
--- Add candidates FK to job_descriptions (after both tables exist)
+-- Add candidates FKs to job_descriptions (after both tables exist)
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -149,6 +163,50 @@ BEGIN
             ADD CONSTRAINT candidates_best_match_job_id_fkey
             FOREIGN KEY (best_match_job_id)
             REFERENCES job_descriptions(id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = 'candidates'::regclass
+          AND conname = 'candidates_applied_job_id_fkey'
+    ) THEN
+        ALTER TABLE candidates
+            ADD CONSTRAINT candidates_applied_job_id_fkey
+            FOREIGN KEY (applied_job_id)
+            REFERENCES job_descriptions(id) ON DELETE SET NULL;
+    END IF;
+END
+$$;
+
+-- Releases before migration 0002 store an application with only
+-- best_match_job_id; record that job as the one applied to.
+CREATE OR REPLACE FUNCTION candidates_default_applied_job()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+    NEW.applied_job_id := NEW.best_match_job_id;
+    RETURN NEW;
+END
+$$;
+
+COMMENT ON FUNCTION candidates_default_applied_job() IS
+    'Records the matched job as the job applied to when an insert names no applied job, as releases before migration 0002 do.';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger
+        WHERE tgrelid = 'candidates'::regclass
+          AND tgname = 'candidates_default_applied_job'
+    ) THEN
+        CREATE TRIGGER candidates_default_applied_job
+            BEFORE INSERT ON candidates
+            FOR EACH ROW
+            WHEN (NEW.applied_job_id IS NULL)
+            EXECUTE FUNCTION candidates_default_applied_job();
     END IF;
 END
 $$;
@@ -296,17 +354,24 @@ CREATE TABLE IF NOT EXISTS coding_submissions (
     test_cases_passed INTEGER NOT NULL DEFAULT 0,
     total_test_cases INTEGER NOT NULL DEFAULT 0,
     submitted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    test_results JSONB,                     -- Each scored case's result (#65)
     FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE,
     CONSTRAINT coding_submissions_counts_check CHECK (
         problem_id > 0
         AND test_cases_passed >= 0
         AND total_test_cases >= 0
         AND test_cases_passed <= total_test_cases
+    ),
+    CONSTRAINT coding_submissions_test_results_check CHECK (
+        test_results IS NULL OR jsonb_typeof(test_results) = 'object'
     )
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_coding_assessment_problem_unique
     ON coding_submissions(assessment_id, problem_id);
+
+COMMENT ON COLUMN coding_submissions.test_results IS
+    'Each scored test case''s result, in order, with the SHA-256 of the code it describes.';
 
 -- Psychometric Responses
 CREATE TABLE IF NOT EXISTS psychometric_responses (
@@ -319,7 +384,7 @@ CREATE TABLE IF NOT EXISTS psychometric_responses (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE,
     CONSTRAINT psychometric_responses_question_check CHECK (question_id > 0),
-    CONSTRAINT psychometric_responses_score_check CHECK (score BETWEEN 1 AND 10)
+    CONSTRAINT psychometric_responses_score_check CHECK (score IS NULL OR score BETWEEN 1 AND 10)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_psychometric_assessment_question_unique
@@ -346,6 +411,30 @@ CREATE TABLE IF NOT EXISTS proctoring_violations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_proctoring_violations_assessment ON proctoring_violations(assessment_id);
+
+-- Proctor Session Verdicts: the assigned proctor's conclusion, one per assessment (#66)
+CREATE TABLE IF NOT EXISTS proctoring_verdicts (
+    id SERIAL PRIMARY KEY,
+    assessment_id INTEGER NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+    verdict TEXT NOT NULL,                  -- 'clear', 'review_needed', 'integrity_concern'
+    notes TEXT,
+    proctor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT proctoring_verdicts_verdict_check CHECK (
+        verdict IN ('clear', 'review_needed', 'integrity_concern')
+    ),
+    CONSTRAINT proctoring_verdicts_notes_check CHECK (
+        notes IS NULL OR char_length(notes) BETWEEN 1 AND 2000
+    )
+);
+
+COMMENT ON TABLE proctoring_verdicts IS
+    'The assigned proctor''s conclusion about a session, shown to the hiring reviewer. Changes are in audit_log.';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_proctoring_verdicts_assessment_unique
+    ON proctoring_verdicts(assessment_id);
+CREATE INDEX IF NOT EXISTS idx_proctoring_verdicts_proctor ON proctoring_verdicts(proctor_id);
 
 
 -- ============================================================================
@@ -447,7 +536,73 @@ CREATE INDEX IF NOT EXISTS idx_custom_question_bank_uploaded_by
 
 
 -- ============================================================================
--- 8. SEED DATA
+-- 8. BACKGROUND TASKS
+-- ============================================================================
+
+-- Slow work queued by requests and run by the application worker
+-- (backend/background_tasks.py): document reading and AI calls.
+CREATE TABLE IF NOT EXISTS background_tasks (
+    id SERIAL PRIMARY KEY,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    priority INTEGER NOT NULL DEFAULT 5,
+    parent_id INTEGER REFERENCES background_tasks(id) ON DELETE CASCADE,
+    subject_type TEXT,
+    subject_id INTEGER,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result JSONB,
+    last_error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    run_after TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    locked_by TEXT,
+    heartbeat_at TIMESTAMPTZ,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT background_tasks_kind_check CHECK (kind ~ '^[a-z][a-z_]{0,39}$'),
+    CONSTRAINT background_tasks_status_check CHECK (
+        status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')
+    ),
+    CONSTRAINT background_tasks_priority_check CHECK (priority BETWEEN 0 AND 9),
+    CONSTRAINT background_tasks_attempts_check CHECK (
+        max_attempts BETWEEN 1 AND 10 AND attempts BETWEEN 0 AND max_attempts
+    ),
+    CONSTRAINT background_tasks_subject_check CHECK (
+        (subject_type IS NULL) = (subject_id IS NULL)
+    ),
+    CONSTRAINT background_tasks_finished_check CHECK (
+        (status IN ('succeeded', 'failed', 'cancelled')) = (finished_at IS NOT NULL)
+    )
+);
+
+COMMENT ON TABLE background_tasks IS
+    'Slow work queued by requests (document reading, AI calls) and run by the application worker.';
+COMMENT ON COLUMN background_tasks.priority IS
+    '0 runs first. Work someone is waiting on outranks bulk work.';
+COMMENT ON COLUMN background_tasks.run_after IS
+    'A queued task is not claimed before this time; retries push it back.';
+COMMENT ON COLUMN background_tasks.heartbeat_at IS
+    'Refreshed while a runner works on the task; a stale heartbeat means the runner stopped.';
+
+CREATE INDEX IF NOT EXISTS idx_background_tasks_due
+    ON background_tasks(priority, run_after, id) WHERE status = 'queued';
+CREATE INDEX IF NOT EXISTS idx_background_tasks_running
+    ON background_tasks(heartbeat_at) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_background_tasks_subject
+    ON background_tasks(subject_type, subject_id, id) WHERE subject_type IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_background_tasks_parent
+    ON background_tasks(parent_id) WHERE parent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_background_tasks_created_by
+    ON background_tasks(created_by);
+CREATE INDEX IF NOT EXISTS idx_background_tasks_status_created
+    ON background_tasks(status, created_at DESC);
+
+
+-- ============================================================================
+-- 9. SEED DATA
 -- ============================================================================
 
 INSERT INTO sectors (name, description, email_alias) VALUES
@@ -463,7 +618,7 @@ ON CONFLICT (name) DO NOTHING;
 
 
 -- ============================================================================
--- 9. SUPABASE DATA API HARDENING
+-- 10. SUPABASE DATA API HARDENING
 -- ============================================================================
 
 -- HireSense accesses PostgreSQL exclusively through the Flask backend. Supabase
@@ -520,7 +675,8 @@ BEGIN
         'scheduled_assessments', 'assessments', 'mcq_responses',
         'coding_submissions', 'psychometric_responses',
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
-        'audit_log', 'custom_question_bank'
+        'audit_log', 'custom_question_bank', 'background_tasks',
+        'proctoring_verdicts'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN

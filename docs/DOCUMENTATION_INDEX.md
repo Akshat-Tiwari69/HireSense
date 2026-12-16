@@ -238,7 +238,7 @@ GET /api/interviewer/candidates
 
 # Schedule assessment
 POST /api/interviewer/candidates/:id/schedule
-Body: {"scheduled_time": "2026-01-25T14:00:00"}
+Body: {"scheduled_time": "2026-01-25T08:30:00Z", "time_zone": "Asia/Kolkata"}
 
 # Make decision
 POST /api/interviewer/assessments/:id/final-decision

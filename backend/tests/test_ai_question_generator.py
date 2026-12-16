@@ -2,10 +2,12 @@
 
 import json
 import logging
+import random
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import ai_question_generator as generator_module
+import questions_bank
 from ai_question_generator import AIQuestionGenerator
 
 
@@ -67,15 +69,20 @@ def test_provider_request_bounds_parameters_and_rejects_empty_content():
         raise AssertionError("empty provider response was accepted")
 
 
-def test_fallbacks_are_deterministic_and_inputs_are_bounded():
+def test_fallbacks_have_exact_sizes_and_inputs_are_bounded():
     generator = _generator_without_provider()
 
-    first = generator.generate_mcq_questions(["Python"], count=999, difficulty="wrong")
-    second = generator.generate_mcq_questions(["Python"], count=999, difficulty="wrong")
+    with (
+        patch.object(generator, "_get_custom_questions", return_value=[]),
+        patch.object(questions_bank, "_RANDOM", random.Random(1)),
+    ):
+        first = generator.generate_mcq_questions(["Python"], count=999, difficulty="wrong")
+        second = generator.generate_mcq_questions(["Python"], count=999, difficulty="wrong")
 
-    assert first == second
-    assert len(first) == 10
+    assert len(first) == len(second) == 10
     assert [question["id"] for question in first] == list(range(1, 11))
+    # Each offline candidate gets their own sample of the bank.
+    assert [q["question"] for q in first] != [q["question"] for q in second]
     assert generator.generate_coding_problem(["Python"], difficulty="wrong")[
         "difficulty"
     ] == "medium"
@@ -124,6 +131,7 @@ def test_mcq_output_is_strictly_normalized_and_filled_from_fallback():
         "question": "Which option is valid?",
         "options": ["A", "B", "C", "D"],
         "correct_answer": "B",
+        "correct_index": 1,
         "category": "testing",
         "difficulty": "medium",
         "time_limit": 600,
@@ -201,7 +209,12 @@ def test_coding_problem_rejects_invalid_shape_and_normalizes_valid_shape():
     generator.client = MagicMock()
     with patch.object(generator, "_generate_problem_from_api", return_value={"title": "bad"}):
         fallback = generator.generate_coding_problem(["Python"], difficulty="hard")
-    assert fallback["title"] == "Merge K Sorted Lists"
+    assert fallback["difficulty"] == "hard"
+    assert fallback["title"] in {
+        problem["title"]
+        for problem in questions_bank.CODING_PROBLEMS
+        if problem["difficulty"] == "hard"
+    }
 
     raw_problem = {
         "title": "  Bounded problem  ",
@@ -363,6 +376,74 @@ def test_offline_questions_use_uploaded_bank_then_fit_the_role():
 
     assert sales[0]["question"] == "Best channel for an urgent client issue?"
     assert sales[0]["correct_answer"] == "Phone call"
+    assert sales[0]["correct_index"] == 1
     assert len(sales) == 10
-    assert not any("binary search" in q["question"] for q in sales)
-    assert "binary search" in backend[0]["question"]
+    general = {q["question"] for q in questions_bank.GENERAL_MCQS}
+    technical = {q["question"] for q in questions_bank.TECHNICAL_MCQS}
+    assert {q["question"] for q in sales[1:]} <= general
+    assert len(backend) == 3
+    assert {q["question"] for q in backend} <= technical
+
+
+def test_offline_track_follows_the_role_flag_when_given():
+    generator = _generator_without_provider()
+
+    with patch.object(generator, "_get_custom_questions", return_value=[]):
+        questions = generator.generate_mcq_questions(
+            [], count=10, job_title="Analyst", is_technical=True
+        )
+
+    assert {q["question"] for q in questions} <= {
+        q["question"] for q in questions_bank.TECHNICAL_MCQS
+    }
+
+
+def test_large_uploaded_banks_are_sampled_not_served_in_order():
+    generator = _generator_without_provider()
+    uploaded = [
+        {"question": f"Uploaded question {index}?",
+         "options": ["one", "two", "three", "four"], "correct_answer": "two"}
+        for index in range(40)
+    ]
+
+    with (
+        patch.object(generator, "_get_custom_questions", return_value=uploaded),
+        patch.object(questions_bank, "_RANDOM", random.Random(2)),
+    ):
+        first = generator.generate_mcq_questions([], count=10, job_title="Sales")
+        second = generator.generate_mcq_questions([], count=10, job_title="Sales")
+
+    assert len(first) == len(second) == 10
+    assert all(q["question"].startswith("Uploaded question") for q in first + second)
+    assert [q["question"] for q in first] != [q["question"] for q in second]
+
+
+def test_uploaded_bank_answer_named_like_a_letter_keeps_its_text():
+    generator = _generator_without_provider()
+    uploaded = [
+        {"question": "Which language is the Linux kernel mostly written in?",
+         "options": ["Python", "C", "Ruby", "PHP"], "correct_answer": "C"},
+    ]
+
+    with patch.object(generator, "_get_custom_questions", return_value=uploaded):
+        questions = generator.generate_mcq_questions(["Linux"], count=1, job_title="Kernel Engineer")
+
+    assert questions[0]["correct_answer"] == "C"
+    assert questions[0]["correct_index"] == 1
+
+
+def test_generated_expected_values_are_stored_as_compact_json():
+    generator = _generator_without_provider()
+    generator.client = MagicMock()
+    payload = json.dumps([
+        {"input": "[2, 7, 11, 15], 9", "expected": "[0, 1]", "is_hidden": False},
+        {"input": "\"()\"", "expected": "True", "is_hidden": False},
+        {"input": "[]", "expected": [], "is_hidden": True},
+        {"input": "0", "expected": None, "is_hidden": True},
+        {"input": "1", "expected": "plain\x00text", "is_hidden": True},
+    ])
+
+    with patch.object(generator, "_call_openai_api", return_value=payload):
+        cases = generator.generate_test_cases("Any problem", count=10)
+
+    assert [case["expected"] for case in cases] == ["[0,1]", "true", "[]", "null", "plain text"]

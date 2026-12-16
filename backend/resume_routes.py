@@ -1,6 +1,7 @@
 """
 Resume upload routes — candidate application entry point.
-Handles file upload, AI parsing, and candidate creation.
+Checks the upload, stores the application and queues its resume analysis
+(a resume_analysis background task reads the file and asks the AI provider).
 Registered in app.py at url_prefix='/api'.
 """
 
@@ -13,11 +14,15 @@ import zipfile
 from pathlib import PurePosixPath
 from flask import Blueprint, request, jsonify, current_app
 from werkzeug.utils import secure_filename
-from resume_parser import job_skill_list, parse_resume, read_resume_text
-from resume_analyzer import analyze_resume
-from candidate_db import get_candidate_by_email, insert_candidate_application
+from background_tasks import enqueue as enqueue_task, wake as wake_task_runner
+from resume_parser import job_skill_list
+from candidate_db import (
+    DuplicateApplicationError,
+    get_application_for_job,
+    insert_pending_application,
+)
 from db_config import db_connection
-from user_db import DatabaseError, DuplicateEmailError
+from user_db import DatabaseError
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +38,9 @@ MAX_NAME_LENGTH = 200
 MAX_EMAIL_LENGTH = 254
 MAX_PHONE_LENGTH = 32
 EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$'
-DUPLICATE_APPLICATION_MESSAGE = "An application already exists for this email address."
+DUPLICATE_APPLICATION_MESSAGE = (
+    "You have already applied for this role. You can still apply for other open roles."
+)
 
 
 class UploadValidationError(ValueError):
@@ -227,11 +234,20 @@ def upload_resume():
     except UploadValidationError as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
 
-    if manual_email and not _is_valid_email(manual_email):
+    # The application is stored before the resume is read, so the applicant
+    # gives the email address the team will use.
+    if not manual_email:
+        return jsonify({
+            "status": "error",
+            "message": "Please provide your email address.",
+        }), 400
+    if not _is_valid_email(manual_email):
         return jsonify({
             "status": "error",
             "message": "Please provide a valid email address.",
         }), 400
+    email = manual_email
+    name = manual_name or _name_from_email(email) or "Candidate"
 
     selected_job_id = request.form.get('job_id')
     if not selected_job_id:
@@ -254,139 +270,54 @@ def upload_resume():
         _delete_file(filepath)
         return jsonify({"status": "error", "message": str(exc)}), 400
 
-    if manual_email:
-        try:
-            existing_candidate = get_candidate_by_email(manual_email)
-        except DatabaseError as exc:
-            logger.error("[UPLOAD] Candidate lookup failed (%s)", type(exc).__name__)
-            _delete_file(filepath)
-            return jsonify({
-                "status": "error",
-                "message": "Application service is temporarily unavailable.",
-            }), 503
-        if existing_candidate:
-            _delete_file(filepath)
-            return _duplicate_application_response()
-
-    logger.info(f"[MATCH] Scoring against: {selected_job_info['title']} (ID: {selected_job_id})")
-
+    job_id = selected_job_info['id']
     try:
-        parsed_data = parse_resume(filepath, job_description)
-
-        resume_text = read_resume_text(filepath)
-
-        try:
-            from resume_analyzer import ResumeAnalyzer
-            analyzer = ResumeAnalyzer()
-            if ai_extracted_data := analyzer.extract_resume_data(
-                resume_text,
-                job_description["skills"] + job_description["preferred_skills"],
-            ):
-                for field in ('skills', 'education', 'name', 'email', 'phone'):
-                    if ai_extracted_data.get(field):
-                        parsed_data[field] = ai_extracted_data[field]
-                if ai_extracted_data.get('experience', 0) > 0:
-                    parsed_data['experience'] = ai_extracted_data['experience']
-                from resume_parser import calculate_match_score
-                parsed_data['match_score'] = calculate_match_score(
-                    parsed_data.get('skills', []), parsed_data.get('experience', 0),
-                    job_description.get('skills', []), job_description.get('min_experience', 0)
-                )
-        except Exception as e:
-            logger.warning("[UPLOAD] AI extraction failed (%s)", type(e).__name__)
-
-        ai_analysis = None
-        try:
-            ai_analysis = analyze_resume(
-                resume_text=resume_text, parsed_data=parsed_data,
-                job_requirements=job_description, enhance_score=True
-            )
-            if 'enhanced_match_score' in ai_analysis:
-                parsed_data['match_score'] = ai_analysis['enhanced_match_score']
-        except Exception as e:
-            logger.warning("[UPLOAD] AI analysis failed (%s)", type(e).__name__)
-            ai_analysis = {
-                "pros": ["Resume uploaded successfully"],
-                "cons": ["AI analysis unavailable - manual review recommended"],
-                "overall_assessment": "AI analysis failed. Manual review required.",
-                "recommendation": "Pending Review", "confidence_score": 0
-            }
-
-    except Exception as e:
-        logger.warning("[UPLOAD] Resume parsing failed (%s)", type(e).__name__)
+        existing_application = get_application_for_job(email, job_id)
+    except DatabaseError as exc:
+        logger.error("[UPLOAD] Candidate lookup failed (%s)", type(exc).__name__)
         _delete_file(filepath)
         return jsonify({
             "status": "error",
-            "message": "The resume could not be parsed as a valid PDF or DOCX file.",
-        }), 400
+            "message": "Application service is temporarily unavailable.",
+        }), 503
+    if existing_application:
+        _delete_file(filepath)
+        return _duplicate_application_response()
+
+    # Reading the resume and the AI analysis run in a background task, queued
+    # in the same transaction as the application, so the applicant gets an
+    # answer at once and the hiring team sees "analysing" until it finishes.
+    def queue_analysis(cursor, candidate_id):
+        enqueue_task(
+            'resume_analysis',
+            payload={'fill_name': not manual_name},
+            subject=('candidate', candidate_id),
+            cursor=cursor,
+        )
 
     try:
-        name = _clean_text_field(
-            manual_name or parsed_data.get('name'), "Name", MAX_NAME_LENGTH
+        candidate_id = insert_pending_application(
+            name=name, email=email, phone=manual_phone, resume_path=filepath,
+            job_id=job_id, on_created=queue_analysis,
         )
-        email = _clean_text_field(
-            manual_email or parsed_data.get('email'), "Email", MAX_EMAIL_LENGTH
-        ).lower()
-        phone = _clean_text_field(
-            manual_phone or parsed_data.get('phone'), "Phone", MAX_PHONE_LENGTH
-        )
-    except UploadValidationError as exc:
-        _delete_file(filepath)
-        return jsonify({"status": "error", "message": str(exc)}), 400
-
-    if not email or not _is_valid_email(email):
-        _delete_file(filepath)
-        return jsonify({"status": "error",
-                        "message": "Could not detect a valid email in the resume. Please ensure your resume contains a valid email address."}), 400
-
-    if not name:
-        name = _name_from_email(email) or "Candidate"
-
-    if not manual_email:
-        try:
-            existing_candidate = get_candidate_by_email(email)
-        except DatabaseError as exc:
-            logger.error("[UPLOAD] Candidate lookup failed (%s)", type(exc).__name__)
-            _delete_file(filepath)
-            return jsonify({
-                "status": "error",
-                "message": "Application service is temporarily unavailable.",
-            }), 503
-        if existing_candidate:
-            _delete_file(filepath)
-            return _duplicate_application_response()
-
-    candidate_id = None
-    try:
-        pros_text = "\n".join(ai_analysis.get('pros', [])) if ai_analysis else None
-        cons_text = "\n".join(ai_analysis.get('cons', [])) if ai_analysis else None
-        ai_reasoning = ai_analysis.get('overall_assessment', '') if ai_analysis else ''
-        candidate_id = insert_candidate_application(
-            name=name, email=email, phone=phone, resume_path=filepath,
-            parsed_data=parsed_data, job_id=int(selected_job_id), ai_reasoning=ai_reasoning,
-            pros=pros_text, cons=cons_text, status="applied"
-        )
-    except DuplicateEmailError:
+    except DuplicateApplicationError:
         _delete_file(filepath)
         return _duplicate_application_response()
     except Exception as e:
         logger.error("[UPLOAD] Candidate save failed (%s)", type(e).__name__)
         _delete_file(filepath)
         return jsonify({"status": "error", "message": "Failed to save application. Please try again."}), 500
-
-    if not candidate_id:
-        _delete_file(filepath)
-        return jsonify({"status": "error", "message": "Failed to save application. Please try again."}), 500
+    wake_task_runner()
 
     response_data = {
         "candidate_id": candidate_id,
         "application_status": "applied",
-    }
-    if selected_job_info:
-        response_data["selected_job"] = {
+        "analysis_status": "pending",
+        "selected_job": {
             "id": selected_job_info['id'],
             "title": selected_job_info['title'],
-        }
+        },
+    }
 
     logger.info("[UPLOAD] Candidate application stored: id=%s", candidate_id)
     return jsonify({"status": "success", "message": "Application submitted successfully",

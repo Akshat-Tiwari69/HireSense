@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  describeCameraError,
+  describeRulesAcceptance,
+  describeRunResult,
+  describeSectionScores,
   finalizeAssessmentSubmission,
   formatAssessmentTime,
+  formatWaitTime,
   getCodeLanguages,
   getStarterCode,
+  isRulesRequired,
   normalizeSavedMcqAnswers,
   normalizeSavedPsychometricAnswers,
   resolveCandidateStatus,
@@ -67,6 +73,11 @@ describe('assessment utilities', () => {
     expect(resolveCandidateStatus('under_review', 'completed')).toBe('Completed');
   });
 
+  it('shows a missed start window as expired until it is rescheduled', () => {
+    expect(resolveCandidateStatus('under_review', 'expired')).toBe('Expired');
+    expect(resolveCandidateStatus('rejected', 'expired')).toBe('Rejected');
+  });
+
   it('ignores cancelled assessments and falls back to candidate state', () => {
     expect(resolveCandidateStatus('under_review', 'cancelled')).toBe('Under Review');
     expect(resolveCandidateStatus(null, 'cancelled')).toBe('Pending');
@@ -100,5 +111,86 @@ describe('assessment utilities', () => {
     })).rejects.toThrow('runner unavailable');
 
     expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('describes the returned value separately from printed output', () => {
+    expect(describeRunResult({
+      output: '[0,1]', stdout: 'checking', stderr: '', expected: '[0,1]', passed: true,
+    })).toBe('Returned: [0,1]\nPrinted:\nchecking\nExpected: [0,1]\nResult: Passed');
+    expect(describeRunResult({ output: null, stderr: 'NameError', expected: '4', passed: false }))
+      .toBe('Error:\nNameError\nExpected: 4\nResult: Not passed');
+    expect(describeRunResult({})).toBe('(No output)\nExpected: —\nResult: Not passed');
+  });
+
+  it('explains a run the code runner stopped', () => {
+    expect(describeRunResult({
+      output: null,
+      stdout: 'starting',
+      message: 'Time limit exceeded (3000 ms)',
+      expected: '4',
+      passed: false,
+    })).toBe('Printed:\nstarting\nStopped: Time limit exceeded (3000 ms)\nExpected: 4\nResult: Not passed');
+  });
+
+  it('shows section scores over everything assigned, with how much was answered', () => {
+    expect(describeSectionScores({
+      mcq_score: 20,
+      mcq_answered: 2,
+      mcq_total: 10,
+      coding_score: 66.67,
+      coding_tests_passed: 2,
+      coding_tests_total: 3,
+      coding_submitted: true,
+    })).toEqual({
+      mcq: { value: '20%', detail: 'Answered 2 of 10' },
+      coding: { value: '67%', detail: '2 of 3 tests passed' },
+    });
+  });
+
+  it('separates unsubmitted code from a section that was never assigned', () => {
+    expect(describeSectionScores({
+      mcq_score: 0, mcq_answered: 0, mcq_total: 10, coding_score: 0, coding_submitted: false,
+    })).toEqual({
+      mcq: { value: '0%', detail: 'Answered 0 of 10' },
+      coding: { value: '0%', detail: 'Not submitted' },
+    });
+    expect(describeSectionScores({ mcq_score: null, coding_score: null, is_technical_role: false }))
+      .toEqual({
+        mcq: { value: '—', detail: 'Not scored' },
+        coding: { value: '—', detail: 'No coding section' },
+      });
+    expect(describeSectionScores({ coding_score: null, is_technical_role: true }).coding)
+      .toEqual({ value: '—', detail: 'Not scored' });
+  });
+
+  it('tells staff when the candidate accepted the rules, and when nothing was recorded', () => {
+    expect(describeRulesAcceptance({ accepted_at: '2026-12-14T04:32:00Z', rules_version: '2026-12-14' }))
+      .toMatch(/^Candidate accepted the assessment rules and monitoring on .+ \(rules version 2026-12-14\)\.$/);
+    expect(describeRulesAcceptance(null)).toBe('No rules acceptance was recorded for this assessment.');
+    expect(describeRulesAcceptance({ accepted_at: 'not a date' })).toBe('No rules acceptance was recorded for this assessment.');
+  });
+
+  it('gives recovery steps for each way the camera can fail', () => {
+    expect(describeCameraError({ name: 'NotAllowedError' }).title).toBe('Camera access is blocked');
+    expect(describeCameraError({ name: 'NotAllowedError' }).steps.join(' ')).toMatch(/address bar/);
+    expect(describeCameraError({ name: 'NotFoundError' }).title).toBe('No camera was found');
+    expect(describeCameraError({ name: 'NotReadableError' }).steps.join(' ')).toMatch(/video calls/);
+    expect(describeCameraError({ name: 'NotSupportedError' }).title).toMatch(/browser/);
+    expect(describeCameraError(new Error('odd')).title).toBe('The camera check failed');
+  });
+
+  it('formats a wait until the start window opens', () => {
+    expect(formatWaitTime(45)).toBe('45 sec');
+    expect(formatWaitTime(61)).toBe('2 min');
+    expect(formatWaitTime(15 * 60)).toBe('15 min');
+    expect(formatWaitTime(2 * 3600 + 5 * 60)).toBe('2 hr 5 min');
+    expect(formatWaitTime(3600)).toBe('1 hr');
+    expect(formatWaitTime(-5)).toBe('0 sec');
+  });
+
+  it('recognises a start that asks for the rules to be accepted first', () => {
+    expect(isRulesRequired({ response: { data: { data: { rules_required: true } } } })).toBe(true);
+    expect(isRulesRequired({ response: { status: 403, data: { message: 'Too early' } } })).toBe(false);
+    expect(isRulesRequired(new Error('offline'))).toBe(false);
   });
 });

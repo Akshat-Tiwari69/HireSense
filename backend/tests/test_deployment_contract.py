@@ -1,16 +1,103 @@
 """Static checks for production deployment invariants."""
 
+import ast
+import sys
 from pathlib import Path
+
+from code_runner_config import code_runner_endpoint
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_production_service_disables_unavailable_code_runner():
+def _directives(unit_text):
+    """Return a systemd unit's directives as {name: [values]}."""
+    directives = {}
+    for line in unit_text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";", "[")):
+            continue
+        name, _, value = line.partition("=")
+        directives.setdefault(name, []).append(value)
+    return directives
+
+
+def test_production_service_leaves_the_code_runner_switch_to_the_environment_file():
     service = (REPOSITORY_ROOT / "deploy" / "hiresense.service").read_text()
 
-    assert "ExecStart=/usr/bin/env CODE_RUNNER_ENABLED=false" in service
+    # CODE_RUNNER_ENABLED and CODE_RUNNER_URL come from /etc/hiresense/hiresense.env.
+    assert "CODE_RUNNER_ENABLED" not in service
     assert "UnsetEnvironment=DATABASE_ADMIN_URL" in service
+
+
+def test_code_runner_unit_confines_candidate_code():
+    unit = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-runner.service").read_text())
+
+    assert unit["User"] == ["hiresense-runner"]
+    assert unit["ExecStart"] == [
+        "/usr/bin/python3 -I /usr/local/lib/hiresense-runner/hiresense_runner.py"
+    ]
+    # Only the uid switch to the slots; no other privilege, and none can be gained.
+    assert unit["CapabilityBoundingSet"] == ["CAP_SETUID CAP_SETGID"]
+    assert unit["AmbientCapabilities"] == ["CAP_SETUID CAP_SETGID"]
+    assert unit["NoNewPrivileges"] == ["true"]
+    # No network.
+    assert unit["PrivateNetwork"] == ["true"]
+    assert unit["RestrictAddressFamilies"] == ["AF_UNIX"]
+    # No secrets, uploads or other homes; a read-only system.
+    assert unit["ProtectSystem"] == ["strict"]
+    assert unit["ProtectHome"] == ["true"]
+    hidden = unit["InaccessiblePaths"][0].split()
+    for path in ("-/etc/hiresense", "-/var/lib/hiresense", "-/opt/hiresense"):
+        assert path in hidden
+    assert all("noexec" in value for value in unit["TemporaryFileSystem"])
+    assert unit["ProtectProc"] == ["invisible"]
+    # Caps for everything it runs, so the API keeps CPU and memory.
+    assert unit["CPUQuota"] == ["50%"]
+    assert unit["MemorySwapMax"] == ["0"]
+    assert "MemoryMax" in unit and "TasksMax" in unit
+    # A host that fails the self-test is not restarted in a loop.
+    assert unit["RestartPreventExitStatus"] == ["78"]
+
+
+def test_code_runner_listens_only_on_the_loopback_port_the_backend_uses(monkeypatch):
+    socket_unit = _directives(
+        (REPOSITORY_ROOT / "deploy" / "hiresense-runner.socket").read_text()
+    )
+    readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text()
+    monkeypatch.delenv("CODE_RUNNER_URL", raising=False)
+
+    assert socket_unit["ListenStream"] == ["127.0.0.1:2000"]
+    assert code_runner_endpoint() == "http://127.0.0.1:2000/api/v2/execute"
+    assert "CODE_RUNNER_URL=http://127.0.0.1:2000/api/v2/execute" in readme
+
+
+def test_code_runner_needs_only_the_system_python():
+    for name in ("hiresense_runner.py", "runner_selftest.py"):
+        tree = ast.parse((REPOSITORY_ROOT / "deploy" / "runner" / name).read_text())
+        modules = {
+            alias.name.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        } | {
+            node.module.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module and node.level == 0
+        }
+        assert modules <= sys.stdlib_module_names | {"__future__"}, (name, modules)
+
+
+def test_abandoned_assessment_sweep_starts_in_the_worker():
+    service = (REPOSITORY_ROOT / "deploy" / "hiresense.service").read_text()
+    exec_start = next(
+        line for line in service.splitlines() if line.startswith("ExecStart=")
+    )
+
+    # The sweep starts when the worker imports the app. --preload would import
+    # the app in the gunicorn arbiter instead and start the sweep there.
+    assert "--worker-class eventlet" in exec_start
+    assert "--preload" not in exec_start
 
 
 def test_example_environment_fails_closed_without_code_runner():
@@ -52,3 +139,105 @@ def test_github_deploy_key_is_restricted_to_a_validated_sha():
     assert "SSH_ORIGINAL_COMMAND" in forced_command
     assert "^[0-9a-f]{40}$" in forced_command
     assert 'exec sudo /usr/local/sbin/deploy-hiresense "$release_sha"' in forced_command
+
+
+def test_ci_fails_on_known_vulnerable_dependencies():
+    workflow = (
+        REPOSITORY_ROOT / ".github" / "workflows" / "quality-and-deploy.yml"
+    ).read_text()
+    dev_requirements = (REPOSITORY_ROOT / "backend" / "requirements-dev.txt").read_text()
+
+    assert "pip-audit -r backend/requirements.txt" in workflow
+    assert "npm audit --omit=dev --audit-level=high" in workflow
+    assert "pip-audit==" in dev_requirements
+
+
+def test_monitor_runs_every_minute_with_no_privileges_or_app_secrets():
+    unit = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-monitor.service").read_text())
+    timer = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-monitor.timer").read_text())
+
+    assert unit["Type"] == ["oneshot"]
+    assert unit["DynamicUser"] == ["true"]
+    assert unit["CapabilityBoundingSet"] == [""]
+    assert unit["NoNewPrivileges"] == ["true"]
+    assert unit["ProtectSystem"] == ["strict"]
+    # Its own settings only; the application's secrets stay out of reach.
+    assert unit["EnvironmentFile"] == ["-/etc/hiresense/monitor.env"]
+    assert "-/etc/hiresense/hiresense.env" in unit["InaccessiblePaths"][0].split()
+    assert unit["ExecStart"] == [
+        "/usr/bin/python3 -I /usr/local/lib/hiresense-monitor/hiresense_monitor.py"
+    ]
+    # Finishes well inside the minute, so runs never queue up.
+    assert unit["TimeoutStartSec"] == ["50s"]
+    assert timer["OnUnitActiveSec"] == ["1min"]
+
+
+def test_journald_keeps_a_bounded_month_of_logs():
+    journald = _directives((REPOSITORY_ROOT / "deploy" / "journald-hiresense.conf").read_text())
+
+    assert journald["MaxRetentionSec"] == ["30day"]
+    assert journald["SystemMaxUse"] == ["1G"]
+
+
+def test_monitor_install_steps_match_the_unit():
+    readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text()
+    runbook = (REPOSITORY_ROOT / "deploy" / "RUNBOOK.md").read_text()
+
+    assert "/usr/local/lib/hiresense-monitor/hiresense_monitor.py" in readme
+    assert "deploy/monitor/monitor.env.example" in readme
+    assert "/etc/systemd/journald.conf.d/hiresense.conf" in readme
+    assert "--test-alert" in readme
+    # Alerts point at the runbook; it covers every check the monitor runs.
+    for heading in ("Backend", "Code runner", "Server errors", "Email delivery",
+                    "Background tasks", "Disk space", "Failed timer job", "Heartbeat"):
+        assert f"## {heading}" in runbook, heading
+
+
+def test_backups_run_nightly_with_their_own_account_and_only_the_access_they_need():
+    unit = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-backup.service").read_text())
+    timer = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-backup.timer").read_text())
+
+    assert unit["Type"] == ["oneshot"]
+    assert unit["User"] == ["hiresense-backup"]
+    # Missing settings fail the unit, and a failed unit alerts.
+    assert unit["EnvironmentFile"] == ["/etc/hiresense/backup.env"]
+    assert unit["ExecStart"] == [
+        "/usr/bin/python3 -I /usr/local/lib/hiresense-backup/hiresense_backup.py run"
+    ]
+    # It reads uploads the API wrote as 0600, and can do nothing else as root could.
+    assert unit["AmbientCapabilities"] == unit["CapabilityBoundingSet"] == ["CAP_DAC_READ_SEARCH"]
+    assert unit["NoNewPrivileges"] == ["true"]
+    assert unit["ProtectSystem"] == ["strict"]
+    hidden = unit["InaccessiblePaths"][0].split()
+    for secret in ("-/etc/hiresense/hiresense.env", "-/etc/hiresense/monitor.env", "-/etc/shadow"):
+        assert secret in hidden
+    # The monitor (another account) reads status.json there.
+    assert unit["StateDirectoryMode"] == ["0755"]
+    assert timer["OnCalendar"] == ["*-*-* 02:15:00 Asia/Kolkata"]
+    assert timer["Persistent"] == ["true"]
+
+
+def test_the_quarterly_restore_drill_never_touches_live_data():
+    unit = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-backup-drill.service").read_text())
+    timer = _directives((REPOSITORY_ROOT / "deploy" / "hiresense-backup-drill.timer").read_text())
+
+    assert unit["ExecStart"] == [
+        "/usr/bin/python3 -I /usr/local/lib/hiresense-backup/hiresense_backup.py drill"
+    ]
+    assert unit["CapabilityBoundingSet"] == [""]
+    assert unit["PrivateTmp"] == ["true"]  # the restored copy is deleted with the unit's /tmp
+    assert "-/var/lib/hiresense" in unit["InaccessiblePaths"][0].split()
+    assert timer["OnCalendar"] == ["*-01,04,07,10-08 04:15:00 Asia/Kolkata"]
+
+
+def test_backup_install_and_restore_steps_match_the_units():
+    readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text()
+    restore = (REPOSITORY_ROOT / "deploy" / "RESTORE.md").read_text()
+    runbook = (REPOSITORY_ROOT / "deploy" / "RUNBOOK.md").read_text()
+
+    assert "/usr/local/lib/hiresense-backup/hiresense_backup.py" in readme
+    assert "deploy/backup/backup.env.example" in readme
+    assert "useradd --system" in readme and "hiresense-backup" in readme
+    assert "restore-database" in restore and "run_migration.py --upgrade" in restore
+    assert "password manager" in restore
+    assert "## Backups" in runbook

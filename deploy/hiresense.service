@@ -12,7 +12,7 @@ EnvironmentFile=/etc/hiresense/hiresense.env
 UnsetEnvironment=DATABASE_ADMIN_URL
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/usr/bin/env CODE_RUNNER_ENABLED=false /opt/hiresense/current/.venv/bin/gunicorn --worker-class eventlet --workers 1 --worker-connections 512 --bind 127.0.0.1:5000 --timeout 90 --graceful-timeout 30 app:app_with_socketio
+ExecStart=/opt/hiresense/current/.venv/bin/gunicorn --worker-class eventlet --workers 1 --worker-connections 512 --bind 127.0.0.1:5000 --timeout 90 --graceful-timeout 30 app:app_with_socketio
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=120s

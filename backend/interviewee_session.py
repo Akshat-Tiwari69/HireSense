@@ -5,6 +5,7 @@ Interviewee session routes — verifying access, starting, and resuming assessme
 import logging
 import contextlib
 import json
+import math
 from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify
 
@@ -13,7 +14,10 @@ from datetime_utils import parse_client_datetime
 
 from candidate_db import get_candidate_by_id
 from assessment_db import (
+    START_WINDOW_MINUTES,
     ASSESSMENT_DURATION_SECONDS,
+    ASSESSMENT_RULES_VERSION,
+    AssessmentRulesNotAccepted,
     AssessmentStateError,
     finalize_assessment,
     get_assessment_by_id,
@@ -27,13 +31,8 @@ from assessment_db import (
     get_saved_coding_submission,
     verify_assessment_access_token,
 )
-from questions_bank import (
-    get_coding_problem,
-    get_mcq_questions,
-    get_psychometric_scenarios,
-    normalize_starter_code,
-)
-from ai_question_generator import get_ai_question_generator
+from assessment_questions import generate_assessment_questions, section_outline
+from questions_bank import normalize_starter_code
 
 
 def _check_assessment_token(assessment_id: int, *, allow_expired: bool = False):
@@ -104,6 +103,7 @@ def get_remaining_time(assessment_id):
             }
         }), 200
     except Exception:
+        logger.exception("Could not read the remaining time of assessment %s", assessment_id)
         return jsonify({'status': 'error', 'message': 'Failed to fetch remaining time'}), 500
 
 
@@ -132,21 +132,63 @@ def verify_assessment_token():
 
         scheduled_dt = parse_client_datetime(assessment['scheduled_time'])
         current_dt = datetime.now(timezone.utc)
-        minutes_until = int((scheduled_dt - current_dt).total_seconds() / 60)
+        seconds_until = (scheduled_dt - current_dt).total_seconds()
+        minutes_until = int(seconds_until / 60)
         # Allow starting from 30 min before to 30 min after scheduled time
-        can_start = -30 <= minutes_until <= 30
+        can_start = -START_WINDOW_MINUTES <= minutes_until <= START_WINDOW_MINUTES
+        window_passed = (
+            assessment['status'] == 'scheduled' and minutes_until < -START_WINDOW_MINUTES
+        )
+        already_started = assessment['status'] == 'in_progress'
 
-        return jsonify({'status': 'success', 'data': {
+        data = {
             'candidate_name': assessment['candidate_name'],
-            'scheduled_time': str(assessment['scheduled_time']),
+            'scheduled_time': _isoformat(assessment['scheduled_time']),
             'minutes_until_start': minutes_until,
             'can_start': can_start,
             'proctoring_enabled': assessment['proctoring_enabled'],
-            'assessment_status': assessment['status'],
-            'already_started': assessment['status'] == 'in_progress'
-        }}), 200
+            'assessment_status': 'expired' if window_passed else assessment['status'],
+            'already_started': already_started,
+            'duration_minutes': ASSESSMENT_DURATION_SECONDS // 60,
+            'start_window': _start_window(seconds_until),
+            'rules_version': ASSESSMENT_RULES_VERSION,
+        }
+        if not already_started and not window_passed:
+            # The lobby shows what the assessment holds before the candidate starts.
+            data['sections'] = _section_outline(assessment['id'])
+        return jsonify({'status': 'success', 'data': data}), 200
     except Exception:
+        logger.exception("Failed to verify the supplied assessment token")
         return jsonify({'status': 'error', 'message': 'Failed to verify assessment'}), 500
+
+
+def _isoformat(value):
+    return value.isoformat() if hasattr(value, 'isoformat') else str(value)
+
+
+def _start_window(seconds_until_start):
+    """Seconds until the start window opens and until it closes, never negative."""
+    window = START_WINDOW_MINUTES * 60
+    return {
+        'opens_in_seconds': max(0, math.ceil(seconds_until_start - window)),
+        'closes_in_seconds': max(0, math.floor(seconds_until_start + window)),
+    }
+
+
+def _section_outline(scheduled_assessment_id):
+    """The sections the candidate will see once started, with each one's item count."""
+    return section_outline(*_load_scheduled_configuration(scheduled_assessment_id))
+
+
+_RULES_REQUIRED_MESSAGE = 'Review and accept the assessment rules before you start.'
+
+
+def _rules_required(status_code, message=_RULES_REQUIRED_MESSAGE):
+    return jsonify({
+        'status': 'error',
+        'message': message,
+        'data': {'rules_required': True, 'rules_version': ASSESSMENT_RULES_VERSION},
+    }), status_code
 
 
 @interviewee_session_bp.route('/assessment/start', methods=['POST'])
@@ -154,6 +196,10 @@ def start_assessment_with_token():
     token = request.headers.get('X-Assessment-Token', '').strip()
     if not token:
         return jsonify({'status': 'error', 'message': 'Assessment token required'}), 403
+    payload = request.get_json(silent=True)
+    # The version of the rules the candidate accepted in the lobby. Resuming
+    # sends none: the acceptance was recorded when the assessment started.
+    rules_version = payload.get('rules_version') if isinstance(payload, dict) else None
     assessment = None
     try:
         assessment = get_assessment_by_token(token)
@@ -178,14 +224,36 @@ def start_assessment_with_token():
         current_dt = datetime.now(timezone.utc)
         minutes_diff = int((current_dt - scheduled_dt).total_seconds() / 60)
 
-        if abs(minutes_diff) > 30 and assessment['status'] != 'in_progress':
+        if minutes_diff > START_WINDOW_MINUTES and assessment['status'] != 'in_progress':
+            return jsonify({
+                'status': 'error',
+                'message': (
+                    'The time to start this assessment has passed. '
+                    'Please contact your recruiter to reschedule.'
+                ),
+                'data': {
+                    'scheduled_time': _isoformat(assessment['scheduled_time']),
+                    'minutes_away': abs(minutes_diff),
+                    'expired': True,
+                },
+            }), 403
+        if abs(minutes_diff) > START_WINDOW_MINUTES and assessment['status'] != 'in_progress':
             return jsonify({
                 'status': 'error',
                 'message': f'Assessment can only be started within ±30 minutes of scheduled time. Currently {abs(minutes_diff)} minutes away.',
-                'data': {'scheduled_time': str(assessment['scheduled_time']), 'minutes_away': abs(minutes_diff)}
+                'data': {'scheduled_time': _isoformat(assessment['scheduled_time']), 'minutes_away': abs(minutes_diff)}
             }), 403
 
-        start_result = start_assessment_by_token(token)
+        if rules_version is not None and rules_version != ASSESSMENT_RULES_VERSION:
+            return _rules_required(
+                409,
+                'The assessment rules have been updated. '
+                'Reload this page to review them before you start.',
+            )
+        if rules_version is None and assessment['status'] == 'scheduled':
+            return _rules_required(400)
+
+        start_result = start_assessment_by_token(token, rules_version=rules_version)
         if not start_result:
             return jsonify({
                 'status': 'error',
@@ -234,13 +302,19 @@ def start_assessment_with_token():
             applied_job_title, job_required_skills = _fetch_job_for_candidate(
                 assessment['candidate_id'], start_result.get('job_id')
             )
-            mcq_questions, coding_problem, psychometric_scenarios = _generate_questions(
-                candidate_skills, job_required_skills, applied_job_title, is_technical=is_technical_role
+            # The scheduled task has not stored its set yet. The candidate is
+            # waiting, so take the set from the bank instead of the AI provider.
+            generated = generate_assessment_questions(
+                candidate_skills=candidate_skills,
+                job_skills=job_required_skills,
+                job_title=applied_job_title,
+                is_technical_role=is_technical_role,
+                use_ai=False,
             )
-            save_assessment_questions(assessment_id, {
-                'mcq_questions': mcq_questions, 'coding_problem': coding_problem,
-                'psychometric_scenarios': psychometric_scenarios
-            })
+            mcq_questions = generated['mcq_questions']
+            coding_problem = generated['coding_problem']
+            psychometric_scenarios = generated['psychometric_scenarios']
+            save_assessment_questions(assessment_id, generated)
             logger.info(f"Stored questions for assessment {assessment_id}")
 
         mcq_for_frontend = _strip_answers(mcq_questions)
@@ -276,6 +350,8 @@ def start_assessment_with_token():
                             'saved_coding': saved_coding
                         }}), 200
 
+    except AssessmentRulesNotAccepted:
+        return _rules_required(400)
     except AssessmentStateError as exc:
         if (
             'time limit' in str(exc).lower()
@@ -331,7 +407,7 @@ def _fetch_job_for_candidate(candidate_id, job_id=None):
             """SELECT jd.title, jd.required_skills
                FROM candidates c
                JOIN job_descriptions jd
-                 ON jd.id = COALESCE(%s, c.best_match_job_id)
+                 ON jd.id = COALESCE(%s, c.applied_job_id, c.best_match_job_id)
                WHERE c.id = %s""",
             (job_id, candidate_id),
         )
@@ -366,36 +442,6 @@ def _fetch_job_for_candidate(candidate_id, job_id=None):
             with contextlib.suppress(Exception):
                 return_connection(jconn)
     return applied_job_title, job_required_skills
-
-
-def _generate_questions(candidate_skills, job_required_skills, job_title, is_technical=True):
-    try:
-        ai_generator = get_ai_question_generator()
-        if candidate_skills or job_required_skills:
-            mcq_questions = ai_generator.generate_mcq_questions(
-                candidate_skills, count=10, difficulty="mixed",
-                job_title=job_title, job_skills=job_required_skills
-            )
-            coding_problem = (
-                ai_generator.generate_coding_problem(
-                    candidate_skills, difficulty="medium", job_title=job_title,
-                    is_technical=True, job_skills=job_required_skills
-                ) if is_technical else None
-            )
-        else:
-            mcq_questions = ai_generator._get_fallback_mcq_questions(10)
-            coding_problem = ai_generator._get_fallback_coding_problem("medium") if is_technical else None
-        psychometric_scenarios = ai_generator.generate_psychometric_scenarios(
-            job_role=job_title or "Professional", count=3
-        )
-        return mcq_questions, coding_problem, psychometric_scenarios
-    except Exception as e:
-        logger.warning(f"AI question generation failed, using fallback: {str(e)}")
-        return (
-            get_mcq_questions(count=10),
-            get_coding_problem(difficulty="easy") if is_technical else None,
-            get_psychometric_scenarios(count=3)
-        )
 
 
 def _strip_optimal_choice(scenarios):

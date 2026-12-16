@@ -22,7 +22,8 @@ client -> CORS/security/rate-limit middleware -> JWT or assessment-token guard
 ```
 
 `GET /api/health` proves that the process can answer. `GET /api/health/ready`
-runs `SELECT 1` and returns 503 until PostgreSQL is available.
+runs `SELECT 1` and returns 503 until PostgreSQL is available and has every
+migration the release needs (`"schema": "behind"` otherwise).
 
 ## HTTP ownership
 
@@ -70,19 +71,26 @@ transaction and explicit row locks where concurrent requests can race.
    calls `candidate_db.py` to create the candidate and selected-job match in one
    transaction.
 2. **Review and schedule.** `interviewer_routes.py` validates ownership and
-   schedule input, generates a bounded question bundle, then
+   schedule input, builds the question set with
+   `assessment_questions.generate_assessment_questions()` (AI-written or sampled
+   from the offline bank, always full length, options shuffled per assessment), then
    `assessment_db.create_scheduled_assessment()` inserts the schedule and moves
    the candidate to `under_review` atomically. The invitation is best-effort
    after commit, so an email failure cannot erase the schedule.
 3. **Verify and start.** `interviewee_session.py` verifies the capability token,
-   allowed time window, and state. `assessment_db.start_assessment_by_token()`
+   allowed time window, and state. Opening the link only verifies: the candidate
+   sees a lobby with the rules, a camera check and a consent box, and the timer
+   starts when they select Start. A first start sends the accepted
+   `ASSESSMENT_RULES_VERSION`; `assessment_db.start_assessment_by_token()`
    locks the schedule, creates or reuses exactly one assessment, copies the job,
+   records the acceptance in `audit_log` (shown to interviewers and the proctor),
    and moves both records to `in_progress` atomically. Questions are snapshotted
    on the assessment so later question-bank changes cannot alter a live test.
 4. **Answer and monitor.** `interviewee_answers.py` validates every answer
    against the stored snapshot and scores it server-side. Response helpers lock
    the active assessment and upsert one logical response. Code runs use bounded
-   Piston requests and hidden tests. `interviewee_monitoring.py` validates time
+   requests to the code runner (`deploy/runner`, Piston's v2 API), one at a time
+   per candidate, and score hidden tests. `interviewee_monitoring.py` validates time
    and screenshots; `proctoring_db.py` writes the violation and synchronized
    counter in one transaction.
 5. **Complete.** `assessment_db.finalize_assessment()` locks the assessment,
@@ -126,18 +134,18 @@ active only where required for backward compatibility.
 | Dependency | Behavior |
 | --- | --- |
 | PostgreSQL | Startup remains alive for diagnostics; readiness is 503 and DB-backed endpoints return sanitized failures. Transactions roll back and close. |
-| OpenAI | Timeouts, bounded retries/prompts/responses, strict output validation, deterministic fallback, owned-client cleanup. |
+| OpenAI | Timeouts, bounded retries/prompts/responses, strict output validation, owned-client cleanup. Any part that fails or comes back short is filled from the offline bank in `questions_bank.py`. |
 | Email | Resend/SMTP timeout and fallback, duplicate-send protection, one final log record; business transaction remains committed if delivery fails. |
-| Piston | Language allowlist, input/output bounds, per-call timeout, hidden-test cap; provider failure cannot execute arbitrary local processes. |
+| Code runner | Language allowlist, input/output bounds, per-call timeout, hidden-test cap, one running program per candidate. A runner outage or busy runner is reported as unavailable (the answer is not saved), never as a failed test; a program stopped at a time, memory or output limit fails its test. Readiness probes it with a trivial program at most every 30 s. |
 | Filesystem/object volume | Upload root is configurable. Production must mount durable private storage and define backup/retention/deletion policy. |
 | Socket.IO/WebRTC | Candidate token and assigned-staff authorization before room join or relay. Room state is process-local, so multi-worker deployment requires an external Socket.IO manager. |
 
 ## Deployment order
 
 1. Back up the existing database.
-2. For a new database, apply `database/schema_postgres.sql`.
-3. For an existing database, apply
-   `database/migrations/20260713_reconcile_canonical_schema.sql` once.
+2. For a new database, run `backend/scripts/run_migration.py --schema`.
+3. For an existing database, run `backend/scripts/run_migration.py --upgrade`
+   (its first run on a database installed before tracking also reconciles it).
 4. Configure secrets and `UPLOAD_FOLDER`; never use the development JWT flag in
    production.
 5. Start `app:app_with_socketio` with an Eventlet-compatible worker.

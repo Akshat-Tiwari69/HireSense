@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 
 import psycopg2
+import pytest
 from flask_jwt_extended import create_access_token
 
 import job_matcher
@@ -363,7 +364,89 @@ def test_delete_physically_removes_only_unreferenced_draft(monkeypatch):
     assert not connection.cursor_instance.steps
 
 
-def test_matching_is_sector_scoped_and_refreshes_stale_automatic_rows(monkeypatch):
+def test_matching_request_queues_a_sector_scoped_task(monkeypatch):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
+            {
+                "contains": "SELECT id, sector_id FROM candidates WHERE id = %s",
+                "fetchone": {"id": 7, "sector_id": 2},
+            },
+            {
+                "contains": "AND sector_id = %s) AS any_open",
+                "fetchone": {"any_open": True},
+            },
+        ],
+    )
+    queued = []
+    monkeypatch.setattr(
+        job_routes,
+        "enqueue_task",
+        lambda kind, **kwargs: queued.append((kind, kwargs)) or 31,
+    )
+
+    response = app.test_client().post(
+        "/api/jobs/match-candidate",
+        headers=auth_headers("recruiter", sector_id=2),
+        json={"candidate_id": 7},
+        environ_base={"REMOTE_ADDR": "203.0.113.9"},
+    )
+
+    # Matching reads the resume and asks the AI provider, so it is queued.
+    assert response.status_code == 202
+    assert response.get_json()["data"]["task"] == {
+        "id": 31, "kind": "candidate_match", "state": "queued",
+    }
+    assert connection.cursor_instance.executions[1][1] == [2]
+    assert queued == [(
+        "candidate_match",
+        {
+            "payload": {"sector_id": 2, "ip": "203.0.113.9"},
+            "subject": ("candidate", 7),
+            "created_by": 5,
+        },
+    )]
+
+
+@pytest.mark.parametrize(
+    ("steps", "status"),
+    [
+        (
+            [{"contains": "FROM candidates WHERE id = %s", "fetchone": {"id": 7, "sector_id": 3}}],
+            403,
+        ),
+        (
+            [
+                {"contains": "FROM candidates WHERE id = %s", "fetchone": {"id": 7, "sector_id": 2}},
+                {"contains": "AS any_open", "fetchone": {"any_open": False}},
+            ],
+            404,
+        ),
+        (
+            [
+                {"contains": "FROM candidates WHERE id = %s", "fetchone": None},
+                {"contains": "AS any_open", "fetchone": {"any_open": True}},
+            ],
+            404,
+        ),
+    ],
+)
+def test_matching_request_queues_nothing_it_may_not_or_cannot_match(monkeypatch, steps, status):
+    install_connections(monkeypatch, steps)
+    monkeypatch.setattr(
+        job_routes, "enqueue_task", lambda *_a, **_k: pytest.fail("queued a match")
+    )
+
+    response = app.test_client().post(
+        "/api/jobs/match-candidate",
+        headers=auth_headers("recruiter", sector_id=2),
+        json={"candidate_id": 7},
+    )
+
+    assert response.status_code == status
+
+
+def test_matching_task_is_sector_scoped_and_refreshes_stale_automatic_rows(monkeypatch):
     first, second = install_connections(
         monkeypatch,
         [
@@ -415,17 +498,35 @@ def test_matching_is_sector_scoped_and_refreshes_stale_automatic_rows(monkeypatc
     )
     monkeypatch.setattr(job_routes, "_extract_resume_text", lambda *args: "")
 
-    response = app.test_client().post(
-        "/api/jobs/match-candidate",
-        headers=auth_headers("recruiter", sector_id=2),
-        json={"candidate_id": 7},
-    )
+    matches = job_routes.run_candidate_match(7, 2, 5, "203.0.113.9")
 
-    assert response.status_code == 200
+    assert matches[0]["job_title"] == "Engineer"
     assert "parsed_skills_json" not in first.cursor_instance.executions[0][0]
     assert first.cursor_instance.executions[1][1] == [2]
     assert "DELETE FROM candidate_job_matches" in second.cursor_instance.executions[2][0]
+    # Matches are suggestions: only the pointer to the best one changes.
+    update_sql, update_params = second.cursor_instance.executions[5]
+    assert "match_score" not in update_sql
+    assert update_params == (10, 7)
+    # The audit entry names the recruiter who asked, from the task.
+    audit_params = second.cursor_instance.executions[7][1]
+    assert audit_params[0] == 5 and audit_params[-1] == "203.0.113.9"
     assert second.commits == 1
+
+
+def test_matching_task_refuses_an_application_moved_to_another_sector(monkeypatch):
+    install_connections(
+        monkeypatch,
+        [
+            {
+                "contains": "FROM candidates WHERE id = %s",
+                "fetchone": {"id": 7, "sector_id": 3, "parsed_skills": "[]"},
+            },
+        ],
+    )
+
+    with pytest.raises(PermissionError):
+        job_routes.run_candidate_match(7, 2, 5)
 
 
 def test_candidate_match_read_rejects_cross_sector_access(monkeypatch):
@@ -447,24 +548,29 @@ def test_candidate_match_read_rejects_cross_sector_access(monkeypatch):
     assert response.status_code == 403
 
 
-def test_reviewer_confirmation_persists_review_fields_and_best_job(monkeypatch):
+def _match_row(**overrides):
+    row = {
+        "match_score": 91,
+        "status": "auto_matched",
+        "sector_id": 2,
+        "best_match_job_id": None,
+        "job_status": "active",
+        "closes_at": None,
+        "job_sector_id": 2,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_confirming_a_suggestion_adds_the_person_to_that_job_as_a_new_application(
+    monkeypatch,
+):
     (connection,) = install_connections(
         monkeypatch,
         [
-            {
-                "contains": "FROM candidate_job_matches m",
-                "fetchone": {
-                    "match_score": 91,
-                    "status": "auto_matched",
-                    "sector_id": 2,
-                    "best_match_job_id": None,
-                    "job_status": "active",
-                    "closes_at": None,
-                    "job_sector_id": 2,
-                },
-            },
+            {"contains": "FROM candidate_job_matches m", "fetchone": _match_row()},
             {"contains": "UPDATE candidate_job_matches"},
-            {"contains": "UPDATE candidates"},
+            {"contains": "INSERT INTO candidates", "fetchone": {"id": 42}},
             {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
@@ -477,30 +583,33 @@ def test_reviewer_confirmation_persists_review_fields_and_best_job(monkeypatch):
     )
 
     assert response.status_code == 200
+    body = response.get_json()
+    assert body["message"] == "Match confirmed and added to this role's pipeline"
+    assert body["data"]["application_id"] == 42
+    assert body["data"]["application_created"] is True
     review_params = connection.cursor_instance.executions[1][1]
     assert review_params == ("confirmed", 5, 7, 10)
-    assert connection.cursor_instance.executions[2][1] == (10, 91, 2, 7)
+    insert_sql, insert_params = connection.cursor_instance.executions[2]
+    # A copy of the person for job 10, in that job's sector; application 7 keeps its job.
+    assert "ON CONFLICT DO NOTHING" in insert_sql
+    assert "'applied'" in insert_sql
+    assert insert_params == (91, "High Match", 10, 10, 2, 7)
+    assert not any(
+        "UPDATE candidates" in sql for sql, _params in connection.cursor_instance.executions
+    )
     assert connection.commits == 1
 
 
-def test_reviewer_can_claim_legacy_unscoped_candidate_through_scoped_match(monkeypatch):
+def test_confirming_a_job_the_person_already_applied_for_keeps_that_application(
+    monkeypatch,
+):
     (connection,) = install_connections(
         monkeypatch,
         [
-            {
-                "contains": "FROM candidate_job_matches m",
-                "fetchone": {
-                    "match_score": 91,
-                    "status": "auto_matched",
-                    "sector_id": None,
-                    "best_match_job_id": None,
-                    "job_status": "active",
-                    "closes_at": None,
-                    "job_sector_id": 2,
-                },
-            },
+            {"contains": "FROM candidate_job_matches m", "fetchone": _match_row()},
             {"contains": "UPDATE candidate_job_matches"},
-            {"contains": "UPDATE candidates"},
+            {"contains": "INSERT INTO candidates", "fetchone": None},
+            {"contains": "JOIN candidates existing", "fetchone": {"id": 31}},
             {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
         ],
@@ -513,32 +622,54 @@ def test_reviewer_can_claim_legacy_unscoped_candidate_through_scoped_match(monke
     )
 
     assert response.status_code == 200
-    update_sql, update_params = connection.cursor_instance.executions[2]
-    assert "sector_id = %s" in update_sql
-    assert update_params == (10, 91, 2, 7)
+    body = response.get_json()
+    assert body["data"]["application_id"] == 31
+    assert body["data"]["application_created"] is False
+    assert body["message"] == "Match confirmed; this person already applied for this role"
+    assert connection.cursor_instance.executions[3][1] == (10, 7)
+    assert connection.commits == 1
 
 
-def test_rejecting_chosen_match_copies_replacement_job_sector(monkeypatch):
+def test_confirming_for_a_legacy_unscoped_candidate_creates_a_scoped_application(
+    monkeypatch,
+):
     (connection,) = install_connections(
         monkeypatch,
         [
             {
                 "contains": "FROM candidate_job_matches m",
-                "fetchone": {
-                    "match_score": 91,
-                    "status": "confirmed",
-                    "sector_id": 2,
-                    "best_match_job_id": 10,
-                    "job_status": "active",
-                    "closes_at": None,
-                    "job_sector_id": 2,
-                },
+                "fetchone": _match_row(sector_id=None),
             },
             {"contains": "UPDATE candidate_job_matches"},
+            {"contains": "INSERT INTO candidates", "fetchone": {"id": 42}},
+            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
+            {"contains": "INSERT INTO audit_log"},
+        ],
+    )
+
+    response = app.test_client().patch(
+        "/api/jobs/matches/7/10",
+        headers=auth_headers("recruiter", sector_id=2),
+        json={"status": "confirmed"},
+    )
+
+    assert response.status_code == 200
+    _insert_sql, insert_params = connection.cursor_instance.executions[2]
+    assert insert_params == (91, "High Match", 10, 10, 2, 7)
+
+
+def test_rejecting_the_top_suggestion_moves_it_on_without_touching_the_application(
+    monkeypatch,
+):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
             {
-                "contains": "SELECT m.job_id, m.match_score, j.sector_id",
-                "fetchone": {"job_id": 11, "match_score": 84, "sector_id": 2},
+                "contains": "FROM candidate_job_matches m",
+                "fetchone": _match_row(status="confirmed", best_match_job_id=10),
             },
+            {"contains": "UPDATE candidate_job_matches"},
+            {"contains": "SELECT m.job_id FROM candidate_job_matches m", "fetchone": {"job_id": 11}},
             {"contains": "UPDATE candidates"},
             {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
             {"contains": "INSERT INTO audit_log"},
@@ -552,12 +683,18 @@ def test_rejecting_chosen_match_copies_replacement_job_sector(monkeypatch):
     )
 
     assert response.status_code == 200
+    assert response.get_json()["message"] == "Match rejected"
     replacement_sql, replacement_params = connection.cursor_instance.executions[2]
     assert "AND j.sector_id = %s" in replacement_sql
     assert replacement_params == (7, 2)
     update_sql, update_params = connection.cursor_instance.executions[3]
-    assert "sector_id = COALESCE(%s, sector_id)" in update_sql
-    assert update_params == (11, 84, 2, 7)
+    assert "SET best_match_job_id = %s, updated_at = CURRENT_TIMESTAMP" in " ".join(
+        update_sql.split()
+    )
+    # The application's own score and sector stay as they were.
+    assert "match_score" not in update_sql
+    assert "sector_id" not in update_sql
+    assert update_params == (11, 7)
 
 
 def test_audit_log_limit_is_bounded_before_database_access():
@@ -567,3 +704,278 @@ def test_audit_log_limit_is_bounded_before_database_access():
     )
 
     assert response.status_code == 400
+
+
+def test_matching_reads_an_uploaded_resume_through_the_limited_reader(monkeypatch, tmp_path):
+    from docx import Document
+
+    document = Document()
+    for paragraph in ("Asha   Verma", "", "Python\tand PostgreSQL"):
+        document.add_paragraph(paragraph)
+    resume = tmp_path / "resume.docx"
+    document.save(resume)
+    monkeypatch.setattr(job_routes, "get_upload_root", lambda: tmp_path)
+
+    assert job_routes._extract_resume_text(str(resume), 7) == "Asha Verma Python and PostgreSQL"
+
+
+def test_matching_continues_without_text_when_the_reader_gives_up(monkeypatch, tmp_path):
+    from document_text import DocumentTextError
+
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"%PDF-1.7 fixture")
+    monkeypatch.setattr(job_routes, "get_upload_root", lambda: tmp_path)
+
+    def give_up(*_args, **_kwargs):
+        raise DocumentTextError("too_slow")
+
+    monkeypatch.setattr(job_routes, "read_document", give_up)
+
+    assert job_routes._extract_resume_text(str(resume), 7) == ""
+
+
+def test_matching_never_reads_a_file_outside_the_upload_folder(monkeypatch, tmp_path):
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    outside = tmp_path / "secret.docx"
+    outside.write_bytes(b"PK")
+    monkeypatch.setattr(job_routes, "get_upload_root", lambda: uploads)
+    monkeypatch.setattr(
+        job_routes, "read_document", lambda *_a, **_k: pytest.fail("read outside uploads")
+    )
+
+    assert job_routes._extract_resume_text(str(outside), 7) == ""
+
+
+# Recruiters and sector admins manage their own sector's jobs (#70).
+SECTOR_STAFF = ("recruiter", "sector_admin")
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+def test_sector_staff_list_every_status_of_their_own_sector_only(monkeypatch, role):
+    (connection,) = install_connections(
+        monkeypatch,
+        [{"contains": "FROM job_descriptions j LEFT JOIN sectors s", "fetchall": []}],
+    )
+
+    response = app.test_client().get(
+        "/api/jobs/postings?status=all", headers=auth_headers(role, sector_id=2),
+    )
+
+    assert response.status_code == 200
+    sql, params = connection.cursor_instance.executions[0]
+    assert "j.sector_id = %s" in sql
+    assert "j.status = %s" not in sql
+    assert params == [2]
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+def test_sector_staff_create_jobs_in_their_sector_without_naming_it(monkeypatch, role):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
+            {"contains": "SELECT 1 FROM sectors", "fetchone": (1,)},
+            {"contains": "INSERT INTO job_descriptions", "fetchone": (11,)},
+            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
+            {"contains": "INSERT INTO audit_log"},
+        ],
+    )
+    payload = valid_job_payload()
+    del payload["sector_id"]
+
+    response = app.test_client().post(
+        "/api/jobs/postings", headers=auth_headers(role, sector_id=2), json=payload,
+    )
+
+    assert response.status_code == 201
+    assert connection.cursor_instance.executions[0][1] == (2,)
+    assert connection.cursor_instance.executions[1][1][8] == 2
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+def test_sector_staff_cannot_create_a_job_in_another_sector(role):
+    response = app.test_client().post(
+        "/api/jobs/postings",
+        headers=auth_headers(role, sector_id=2),
+        json=valid_job_payload(sector_id=3),
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+def test_sector_staff_pause_their_own_job(monkeypatch, role):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
+            {
+                "contains": "SELECT * FROM job_descriptions",
+                "fetchone": {
+                    "id": 4, "sector_id": 2, "status": "active", "closes_at": None,
+                    "min_experience": 2, "max_experience": 5,
+                },
+            },
+            {"contains": "UPDATE job_descriptions SET", "fetchone": {"id": 4}},
+            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
+            {"contains": "INSERT INTO audit_log"},
+        ],
+    )
+
+    response = app.test_client().put(
+        "/api/jobs/postings/4",
+        headers=auth_headers(role, sector_id=2),
+        json={"status": "paused"},
+    )
+
+    assert response.status_code == 200
+    sql, params = connection.cursor_instance.executions[1]
+    assert "Identifier('status')" in sql
+    assert params == ["paused", 4]
+    assert connection.commits == 1
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+def test_sector_staff_close_their_own_job_and_keep_its_history(monkeypatch, role):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
+            {
+                "contains": "SELECT id, title, sector_id, status FROM job_descriptions",
+                "fetchone": {"id": 4, "title": "Backend Engineer", "sector_id": 2, "status": "active"},
+            },
+            {"contains": "SELECT EXISTS", "fetchone": {"is_referenced": True}},
+            {"contains": "SET status = 'closed'"},
+            {"contains": "SELECT email FROM users", "fetchone": ("user@example.test",)},
+            {"contains": "INSERT INTO audit_log"},
+        ],
+    )
+
+    response = app.test_client().delete(
+        "/api/jobs/postings/4", headers=auth_headers(role, sector_id=2),
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["data"]["action"] == "archived"
+    assert connection.commits == 1
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+@pytest.mark.parametrize(
+    ("method", "path", "lookup"),
+    [
+        ("put", "/api/jobs/postings/4", "SELECT * FROM job_descriptions"),
+        ("delete", "/api/jobs/postings/4", "SELECT id, title, sector_id, status FROM job_descriptions"),
+        ("get", "/api/jobs/postings/4/candidates", "SELECT sector_id FROM job_descriptions"),
+    ],
+)
+def test_sector_staff_cannot_change_or_inspect_another_sectors_job(
+    monkeypatch, role, method, path, lookup,
+):
+    (connection,) = install_connections(
+        monkeypatch,
+        [{
+            "contains": lookup,
+            "fetchone": {"id": 4, "title": "Analyst", "sector_id": 3, "status": "active",
+                         "min_experience": 0, "max_experience": None},
+        }],
+    )
+    kwargs = {"json": {"status": "paused"}} if method == "put" else {}
+
+    response = getattr(app.test_client(), method)(
+        path, headers=auth_headers(role, sector_id=2), **kwargs,
+    )
+
+    assert response.status_code == 403
+    assert "own sector" in response.get_json()["message"]
+    assert len(connection.cursor_instance.executions) == 1
+    assert connection.commits == 0
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+def test_sector_staff_see_only_their_sectors_roles_among_a_candidates_matches(monkeypatch, role):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
+            {"contains": "SELECT sector_id FROM candidates", "fetchone": {"sector_id": 2}},
+            {"contains": "FROM candidate_job_matches m", "fetchall": []},
+        ],
+    )
+
+    response = app.test_client().get(
+        "/api/jobs/matches/7", headers=auth_headers(role, sector_id=2),
+    )
+
+    assert response.status_code == 200
+    sql, params = connection.cursor_instance.executions[1]
+    assert "(%s IS NULL OR j.sector_id = %s)" in sql
+    assert params == (7, 2, 2)
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+def test_sector_staff_see_only_their_sectors_people_among_a_jobs_matches(monkeypatch, role):
+    (connection,) = install_connections(
+        monkeypatch,
+        [
+            {"contains": "SELECT sector_id FROM job_descriptions", "fetchone": {"sector_id": 2}},
+            {"contains": "FROM candidate_job_matches m", "fetchall": []},
+        ],
+    )
+
+    response = app.test_client().get(
+        "/api/jobs/postings/10/candidates", headers=auth_headers(role, sector_id=2),
+    )
+
+    assert response.status_code == 200
+    sql, params = connection.cursor_instance.executions[1]
+    # Unassigned people stay visible: sector staff may confirm their suggestions.
+    assert "(%s IS NULL OR c.sector_id = %s OR c.sector_id IS NULL)" in sql
+    assert params == (10, 2, 2)
+
+
+def test_admins_see_every_sector_in_match_lists(monkeypatch):
+    first, second = install_connections(
+        monkeypatch,
+        [
+            {"contains": "SELECT sector_id FROM candidates", "fetchone": {"sector_id": 3}},
+            {"contains": "FROM candidate_job_matches m", "fetchall": []},
+        ],
+        [
+            {"contains": "SELECT sector_id FROM job_descriptions", "fetchone": {"sector_id": 3}},
+            {"contains": "FROM candidate_job_matches m", "fetchall": []},
+        ],
+    )
+    client = app.test_client()
+
+    assert client.get("/api/jobs/matches/7", headers=auth_headers("admin")).status_code == 200
+    assert client.get(
+        "/api/jobs/postings/10/candidates", headers=auth_headers("super_admin"),
+    ).status_code == 200
+    assert first.cursor_instance.executions[1][1] == (7, None, None)
+    assert second.cursor_instance.executions[1][1] == (10, None, None)
+
+
+@pytest.mark.parametrize("role", SECTOR_STAFF)
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/api/jobs/postings?status=all"),
+        ("get", "/api/jobs/matches/7"),
+        ("get", "/api/jobs/postings/10/candidates"),
+    ],
+)
+def test_sector_staff_without_a_sector_are_refused(role, method, path):
+    response = getattr(app.test_client(), method)(path, headers=auth_headers(role))
+
+    assert response.status_code == 403
+    assert response.get_json()["message"] == "No sector assigned to your account"
+
+
+def test_interviewers_cannot_manage_jobs_or_matches():
+    client = app.test_client()
+    headers = auth_headers("interviewer")
+
+    assert client.post("/api/jobs/postings", headers=headers, json=valid_job_payload()).status_code == 403
+    assert client.put("/api/jobs/postings/4", headers=headers, json={"status": "paused"}).status_code == 403
+    assert client.delete("/api/jobs/postings/4", headers=headers).status_code == 403
+    assert client.get("/api/jobs/postings/4/candidates", headers=headers).status_code == 403
+    assert client.post("/api/jobs/match-candidate", headers=headers, json={"candidate_id": 7}).status_code == 403

@@ -67,6 +67,7 @@ def get_all_users():
 
         return jsonify({'status': 'success', 'data': users}), 200
     except Exception:
+        logger.exception("Could not list staff accounts")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
     finally:
         if conn:

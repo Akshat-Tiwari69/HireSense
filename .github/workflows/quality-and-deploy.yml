@@ -16,6 +16,19 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      # A disposable database for the schema, migration and upgrade checks.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,11 +39,58 @@ jobs:
             backend/requirements.txt
             backend/requirements-dev.txt
       - run: pip install -r backend/requirements-dev.txt
+      - name: Audit Python dependencies
+        run: pip-audit -r backend/requirements.txt --progress-spinner off
       - run: bash -n deploy/deploy-hiresense deploy/hiresense-deploy-ssh
-      - run: python database/validate_schema.py
+      - name: Prepare PostgreSQL with Supabase's API roles
+        shell: python
+        env:
+          POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: |
+          import os
+          import psycopg2
+
+          connection = psycopg2.connect(os.environ["POSTGRES_URL"])
+          connection.autocommit = True
+          with connection.cursor() as cursor:
+              cursor.execute("CREATE ROLE anon NOLOGIN")
+              cursor.execute("CREATE ROLE authenticated NOLOGIN")
+              cursor.execute("CREATE DATABASE hiresense_ci")
+          connection.close()
+      - name: Install, upgrade and inspect with the migration command
+        env:
+          APP_ENV: test
+          DATABASE_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/hiresense_ci
+          DATABASE_URL: postgresql://hiresense_app:ci-only-password@localhost:5432/hiresense_ci
+        run: |
+          python backend/scripts/run_migration.py --schema
+          python backend/scripts/run_migration.py --upgrade
+          python backend/scripts/run_migration.py --status
+      - name: Check the schema contract, and that a fresh install and upgrades match
+        run: >-
+          python database/validate_schema.py
+          --database-url postgresql://postgres:postgres@localhost:5432/postgres
+      - name: Install restic and PostgreSQL 16's client tools for the backup round-trip test
+        # restic: the version Ubuntu 24.04 packages, pinned to the release's published checksum.
+        # The client tools match the test database's major version, as a restore requires.
+        run: |
+          curl -fsSL -o /tmp/restic.bz2 \
+            https://github.com/restic/restic/releases/download/v0.16.4/restic_0.16.4_linux_amd64.bz2
+          echo "3d4d43c169a9e28ea76303b1e8b810f0dcede7478555fdaa8959971ad499e324  /tmp/restic.bz2" | sha256sum -c -
+          bunzip2 /tmp/restic.bz2
+          sudo install -m 0755 /tmp/restic /usr/local/bin/restic
+          restic version
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version
       - run: ruff check backend
       - run: pytest
         working-directory: backend
+        env:
+          # The background task queue and backup tests run against the database installed above.
+          HIRESENSE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hiresense_ci
+          HIRESENSE_TEST_APP_DATABASE_URL: postgresql://hiresense_app:ci-only-password@localhost:5432/hiresense_ci
 
   frontend:
     runs-on: ubuntu-latest
@@ -42,6 +102,9 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - name: Audit production npm dependencies
+        run: npm audit --omit=dev --audit-level=high
         working-directory: frontend
       - run: npm run check
         working-directory: frontend

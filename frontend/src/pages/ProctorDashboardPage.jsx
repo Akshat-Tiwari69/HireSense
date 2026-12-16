@@ -22,86 +22,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import LoadingScreen from '../components/common/LoadingScreen';
 import ProctorMonitor from '../components/ProctorMonitor';
+import EvidenceImage from '../components/proctoring/EvidenceImage';
+import SessionVerdictForm from '../components/proctoring/SessionVerdictForm';
 import MetricCard from '../components/workspace/MetricCard';
 import StatusBadge from '../components/workspace/StatusBadge';
 import WorkspaceShell from '../components/workspace/WorkspaceShell';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../hooks/use-toast';
+import { describeRulesAcceptance, describeSectionScores } from '../lib/assessment';
+import { formatEventType, verdictInfo } from '../lib/integrity';
 import { api } from '../services/api';
-
-const ViolationScreenshot = ({ screenshotUrl }) => {
-  const [requested, setRequested] = useState(false);
-  const [objectUrl, setObjectUrl] = useState(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    if (!requested) return undefined;
-
-    let active = true;
-    let createdUrl = null;
-    setFailed(false);
-    setObjectUrl(null);
-
-    api.get(screenshotUrl, { responseType: 'blob' })
-      .then((response) => {
-        if (!active) return;
-        createdUrl = URL.createObjectURL(response.data);
-        setObjectUrl(createdUrl);
-      })
-      .catch(() => {
-        if (active) setFailed(true);
-      });
-
-    return () => {
-      active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
-    };
-  }, [requested, screenshotUrl]);
-
-  if (!requested) {
-    return (
-      <Button type="button" size="sm" variant="outline" onClick={() => setRequested(true)}>
-        <Eye aria-hidden="true" />
-        Load evidence
-      </Button>
-    );
-  }
-
-  if (failed) {
-    return (
-      <div className="flex h-24 w-36 flex-col items-center justify-center rounded-lg border border-slate-200 bg-slate-50 px-3 text-center">
-        <p className="text-xs text-slate-500">Evidence unavailable</p>
-        <button
-          type="button"
-          className="mt-1 text-xs font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => setRequested(false)}
-        >
-          Try again
-        </button>
-      </div>
-    );
-  }
-
-  if (!objectUrl) {
-    return (
-      <div className="flex h-24 w-36 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-500" aria-live="polite">
-        <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-        Loading
-      </div>
-    );
-  }
-
-  return (
-    <button
-      type="button"
-      className="h-24 w-36 overflow-hidden rounded-lg border border-slate-300 bg-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-      onClick={() => window.open(objectUrl, '_blank', 'noopener,noreferrer')}
-      aria-label="Open violation evidence in a new tab"
-    >
-      <img src={objectUrl} alt="Captured integrity event" className="h-full w-full object-cover" />
-    </button>
-  );
-};
 
 const EmptyState = ({ icon: Icon, title, description }) => (
   <div className="flex flex-col items-center px-6 py-14 text-center">
@@ -124,13 +54,18 @@ const ScoreBadge = ({ score }) => {
   return <Badge variant="outline" className={tone}>{numericScore}%</Badge>;
 };
 
+const SectionScoreCell = ({ section }) => (
+  <TableCell className="text-sm text-slate-600">
+    <p className="tabular-nums">{section.value}</p>
+    <p className="mt-0.5 text-xs text-slate-500">{section.detail}</p>
+  </TableCell>
+);
+
 const formatDateTime = (value) => {
   if (!value) return 'Not available';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? 'Not available' : date.toLocaleString();
 };
-
-const formatEventType = (value) => String(value || 'integrity event').replaceAll('_', ' ');
 
 const severityClassName = (severity) => {
   const normalized = String(severity || '').toLowerCase();
@@ -160,6 +95,10 @@ const ProctorDashboardPage = () => {
   const [violationsModalOpen, setViolationsModalOpen] = useState(false);
   const [selectedViolations, setSelectedViolations] = useState([]);
   const [loadingViolations, setLoadingViolations] = useState(false);
+  // undefined until the event log loads; null when no acceptance was recorded.
+  const [selectedRulesAcceptance, setSelectedRulesAcceptance] = useState(undefined);
+  // The session whose event log is open: its status and verdict, once loaded.
+  const [selectedSession, setSelectedSession] = useState(null);
   const [monitoringAssessmentId, setMonitoringAssessmentId] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -309,15 +248,32 @@ const ProctorDashboardPage = () => {
     setLoadingViolations(true);
     setViolationsModalOpen(true);
     setSelectedViolations([]);
+    setSelectedRulesAcceptance(undefined);
+    setSelectedSession(null);
 
     try {
       const response = await api.get(`/api/proctor/assessments/${assessmentId}/violations`);
       setSelectedViolations(response.data.data || []);
+      setSelectedRulesAcceptance(response.data.rules_acceptance ?? null);
+      setSelectedSession({
+        id: assessmentId,
+        status: response.data.assessment_status,
+        decisionRecorded: Boolean(response.data.decision_recorded),
+        verdict: response.data.verdict ?? null,
+      });
     } catch {
       toast({ variant: 'destructive', title: 'Unable to load events', description: 'Please try again.' });
     } finally {
       setLoadingViolations(false);
     }
+  };
+
+  const handleVerdictSaved = (assessmentId, saved) => {
+    setCompletedAssessments((previous) => previous.map((assessment) => (
+      (assessment.id ?? assessment.assessment_id) === assessmentId
+        ? { ...assessment, verdict: saved?.verdict ?? null }
+        : assessment
+    )));
   };
 
   const handleStartMonitoring = (assessment) => {
@@ -591,7 +547,7 @@ const ProctorDashboardPage = () => {
                 />
               ) : (
                 <div className="overflow-x-auto">
-                  <Table className="min-w-[820px]">
+                  <Table className="min-w-[940px]">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Candidate</TableHead>
@@ -600,6 +556,7 @@ const ProctorDashboardPage = () => {
                         <TableHead>Coding</TableHead>
                         <TableHead>Overall</TableHead>
                         <TableHead>Integrity events</TableHead>
+                        <TableHead>Verdict</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -610,34 +567,44 @@ const ProctorDashboardPage = () => {
                             <p className="mt-0.5 text-xs text-slate-500">{assessment.candidate_email}</p>
                           </TableCell>
                           <TableCell className="text-sm text-slate-600">{formatDateTime(assessment.completed_at)}</TableCell>
-                          <TableCell className="text-sm text-slate-600">{Number(assessment.mcq_score) || 0}%</TableCell>
-                          <TableCell className="text-sm text-slate-600">{Number(assessment.coding_score) || 0}%</TableCell>
+                          <SectionScoreCell section={describeSectionScores(assessment).mcq} />
+                          <SectionScoreCell section={describeSectionScores(assessment).coding} />
                           <TableCell><ScoreBadge score={assessment.overall_score} /></TableCell>
                           <TableCell>
-                            {(assessment.proctoring_violations || 0) > 0 ? (
-                              <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2">
+                              {(assessment.proctoring_violations || 0) > 0 ? (
                                 <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-700">
                                   <AlertTriangle aria-hidden="true" />
                                   {assessment.proctoring_violations}
                                 </Badge>
-                                <Button
-                                  type="button"
-                                  size="icon"
-                                  variant="ghost"
-                                  className="h-8 w-8"
-                                  disabled={!isAssignedToCurrentProctor(assessment)}
-                                  title={isAssignedToCurrentProctor(assessment) ? 'Review integrity events' : 'Only the assigned proctor can review events'}
-                                  aria-label="Review integrity events"
-                                  onClick={() => handleViewViolations(assessment)}
-                                >
-                                  <Eye aria-hidden="true" />
-                                </Button>
-                              </div>
-                            ) : (
-                              <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">
-                                <Shield aria-hidden="true" />
-                                None recorded
+                              ) : (
+                                <Badge variant="outline" className="whitespace-nowrap border-emerald-200 bg-emerald-50 text-emerald-700">
+                                  <Shield aria-hidden="true" />
+                                  None recorded
+                                </Badge>
+                              )}
+                              {/* Open even without events: the proctor may still record a verdict. */}
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="h-8 w-8"
+                                disabled={!isAssignedToCurrentProctor(assessment)}
+                                title={isAssignedToCurrentProctor(assessment) ? 'Review integrity events and verdict' : 'Only the assigned proctor can review events'}
+                                aria-label={`Review integrity events and verdict for ${assessment.candidate_name}`}
+                                onClick={() => handleViewViolations(assessment)}
+                              >
+                                <Eye aria-hidden="true" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            {verdictInfo(assessment.verdict) ? (
+                              <Badge variant="outline" className={`whitespace-nowrap ${verdictInfo(assessment.verdict).className}`}>
+                                {verdictInfo(assessment.verdict).label}
                               </Badge>
+                            ) : (
+                              <span className="whitespace-nowrap text-sm text-slate-500">Not recorded</span>
                             )}
                           </TableCell>
                         </TableRow>
@@ -679,7 +646,7 @@ const ProctorDashboardPage = () => {
                       {shouldShowScreenshot ? (
                         <div className="shrink-0">
                           {violation.screenshot_url ? (
-                            <ViolationScreenshot screenshotUrl={violation.screenshot_url} />
+                            <EvidenceImage screenshotUrl={violation.screenshot_url} />
                           ) : (
                             <div className="flex h-24 w-36 items-center justify-center rounded-lg border border-slate-200 bg-slate-50">
                               <Eye className="h-5 w-5 text-slate-400" aria-hidden="true" />
@@ -690,7 +657,7 @@ const ProctorDashboardPage = () => {
                       ) : null}
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                          <h3 className="text-sm font-semibold capitalize text-slate-900">{formatEventType(violation.violation_type)}</h3>
+                          <h3 className="text-sm font-semibold text-slate-900">{formatEventType(violation.violation_type)}</h3>
                           <time className="shrink-0 text-xs text-slate-500" dateTime={violation.timestamp}>
                             {formatDateTime(violation.timestamp)}
                           </time>
@@ -708,6 +675,23 @@ const ProctorDashboardPage = () => {
               </div>
             )}
           </div>
+          {!loadingViolations && selectedRulesAcceptance !== undefined && (
+            <p className="border-t border-slate-200 pt-4 text-xs leading-5 text-slate-500">
+              {describeRulesAcceptance(selectedRulesAcceptance)}
+            </p>
+          )}
+          {!loadingViolations && selectedSession ? (
+            <div className="border-t border-slate-200 pt-4">
+              <SessionVerdictForm
+                key={selectedSession.id}
+                assessmentId={selectedSession.id}
+                verdict={selectedSession.verdict}
+                assessmentStatus={selectedSession.status}
+                decisionRecorded={selectedSession.decisionRecorded}
+                onSaved={(saved) => handleVerdictSaved(selectedSession.id, saved)}
+              />
+            </div>
+          ) : null}
         </DialogContent>
       </Dialog>
 

@@ -10,9 +10,10 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDemoMode } from '../hooks/useDemoMode';
 import { useToast } from '../hooks/use-toast';
 import { api } from '../services/api';
+import { ADMIN_ROLES } from '../services/session';
 
 const routeForRole = (role) => {
-  if (['admin', 'super_admin'].includes(role)) return '/admin';
+  if (ADMIN_ROLES.includes(role)) return '/admin';
   if (role === 'proctor') return '/proctor';
   return '/dashboard';
 };
@@ -20,6 +21,7 @@ const routeForRole = (role) => {
 const DEMO_ROLES = [
   { role: 'interviewer', label: 'Interviewer', hint: 'Screen applicants, schedule an assessment, and record the hiring decision.' },
   { role: 'admin', label: 'Admin', hint: 'Manage open roles, staff, resume imports, analytics, and the audit trail.' },
+  { role: 'recruiter', label: 'Recruiter', hint: "Post and edit Engineering's roles, and review that sector's candidates." },
   { role: 'proctor', label: 'Proctor', hint: 'Monitor assessment sessions and review integrity flags.' },
 ];
 

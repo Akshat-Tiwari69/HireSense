@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Loader2, Sparkles } from 'lucide-react';
 import { api } from '../../../services/api';
 import { useToast } from '../../../hooks/use-toast';
+import { runTask } from '../../../lib/tasks';
 
 const JobModal = ({
   jobModalOpen,
@@ -16,31 +17,32 @@ const JobModal = ({
   savingJob,
   enhancingJob,
   setEnhancingJob,
-  sectors,
+  sectors = [],
   handleSaveJob,
+  // AI writing help is an admin tool; other staff get the plain form.
+  canRefine = true,
+  // Staff limited to one sector see it instead of a choice; the server sets it.
+  fixedSectorName = null,
 }) => {
   const { toast } = useToast();
 
   const enhanceJob = async () => {
     setEnhancingJob(true);
     try {
-      const response = await api.post('/api/admin/ai-enhance', {
+      // The AI call runs as a background task; wait for its result.
+      const enhanced = await runTask(() => api.post('/api/admin/ai-enhance', {
         type: 'job',
         title: jobForm.title,
         description: jobForm.description,
-      });
-      if (response.data.status === 'success') {
-        setJobForm((current) => ({
-          ...current,
-          title: response.data.enhanced_title || current.title,
-          description: response.data.enhanced_description || current.description,
-          required_skills: response.data.required_skills || current.required_skills,
-          preferred_skills: response.data.preferred_skills || current.preferred_skills,
-        }));
-        toast({ title: 'Role refined', description: 'The title, description, and skills were updated.', duration: 3000 });
-      } else {
-        toast({ title: 'Enhancement failed', description: response.data.message, variant: 'destructive' });
-      }
+      }));
+      setJobForm((current) => ({
+        ...current,
+        title: enhanced.enhanced_title || current.title,
+        description: enhanced.enhanced_description || current.description,
+        required_skills: enhanced.required_skills || current.required_skills,
+        preferred_skills: enhanced.preferred_skills || current.preferred_skills,
+      }));
+      toast({ title: 'Role refined', description: 'The title, description, and skills were updated.', duration: 3000 });
     } catch (error) {
       toast({ title: 'Enhancement failed', description: error.response?.data?.message || error.message, variant: 'destructive' });
     } finally {
@@ -90,7 +92,7 @@ const JobModal = ({
                 placeholder="Describe the responsibilities and expected outcomes for this role."
               />
             </div>
-            {jobForm.title || jobForm.description ? (
+            {canRefine && (jobForm.title || jobForm.description) ? (
               <Button type="button" variant="outline" disabled={enhancingJob} onClick={enhanceJob}>
                 {enhancingJob ? <Loader2 className="animate-spin" /> : <Sparkles className="text-blue-700" />}
                 {enhancingJob ? 'Refining role' : 'Refine with AI'}
@@ -215,17 +217,30 @@ const JobModal = ({
               </div>
               <div className="space-y-2 sm:col-span-2 lg:col-span-1">
                 <Label htmlFor="job-sector">Sector</Label>
-                <Select value={jobForm.sector_id} onValueChange={(sector_id) => setJobForm({ ...jobForm, sector_id })}>
-                  <SelectTrigger id="job-sector">
-                    <SelectValue placeholder="Select sector" />
-                  </SelectTrigger>
-                  <SelectContent position="popper" sideOffset={4}>
-                    <SelectItem value="none">No sector</SelectItem>
-                    {sectors.map((sector) => (
-                      <SelectItem key={sector.id} value={String(sector.id)}>{sector.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {fixedSectorName ? (
+                  <>
+                    <Input
+                      id="job-sector"
+                      value={fixedSectorName}
+                      readOnly
+                      aria-describedby="job-sector-note"
+                      className="bg-muted/50 text-muted-foreground"
+                    />
+                    <p id="job-sector-note" className="text-xs text-muted-foreground">Your roles stay in your sector.</p>
+                  </>
+                ) : (
+                  <Select value={jobForm.sector_id} onValueChange={(sector_id) => setJobForm({ ...jobForm, sector_id })}>
+                    <SelectTrigger id="job-sector">
+                      <SelectValue placeholder="Select sector" />
+                    </SelectTrigger>
+                    <SelectContent position="popper" sideOffset={4}>
+                      <SelectItem value="none">No sector</SelectItem>
+                      {sectors.map((sector) => (
+                        <SelectItem key={sector.id} value={String(sector.id)}>{sector.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
               </div>
             </div>
 

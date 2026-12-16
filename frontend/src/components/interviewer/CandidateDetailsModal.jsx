@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Briefcase,
   Check,
   Download,
   FileText,
@@ -18,7 +19,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../ui/dialog';
+import ScreeningScore from '../workspace/ScreeningScore';
+import AssessmentReview from './AssessmentReview';
+import IntegritySummary from './IntegritySummary';
+import RoleSuggestions from './RoleSuggestions';
 import StatusBadge from '../workspace/StatusBadge';
+import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
+import { formatLocalDate } from '../../lib/datetime';
+import { integrityWarning } from '../../lib/integrity';
 
 const clampScore = (value) => Math.min(100, Math.max(0, Number(value) || 0));
 
@@ -66,6 +74,37 @@ const InsightList = ({ items, emptyLabel, tone }) => {
   );
 };
 
+// The person's other applications, each reviewed and assessed on its own.
+const OtherApplications = ({ applications }) => (
+  <section aria-labelledby="other-applications-heading">
+    <div className="mb-4 flex items-center gap-2">
+      <Briefcase className="h-4 w-4 text-slate-500" aria-hidden="true" />
+      <h3 id="other-applications-heading" className="text-sm font-semibold text-slate-950">
+        Other applications
+      </h3>
+    </div>
+    <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+      {applications.map((application) => {
+        const appliedOn = formatLocalDate(application.appliedAt);
+        return (
+          <li key={application.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium text-slate-950">
+                {application.jobTitle || 'Role not recorded'}
+              </p>
+              {appliedOn ? <p className="mt-0.5 text-xs text-slate-500">Applied {appliedOn}</p> : null}
+            </div>
+            <StatusBadge status={application.status} />
+          </li>
+        );
+      })}
+    </ul>
+    <p className="mt-2 text-xs leading-5 text-slate-500">
+      Each application has its own match, assessment and decision.
+    </p>
+  </section>
+);
+
 const CandidateDetailsModal = ({
   open,
   onOpenChange,
@@ -75,6 +114,8 @@ const CandidateDetailsModal = ({
   decisionLoading,
   onDownloadResume,
   onFinalDecision,
+  // Recruiters and sector admins can match the person to their sector's roles.
+  showRoleSuggestions = false,
 }) => {
   const [rationale, setRationale] = useState('');
   const [nextSteps, setNextSteps] = useState('');
@@ -94,6 +135,11 @@ const CandidateDetailsModal = ({
     .join('')
     .toUpperCase() || 'HC';
   const matchScore = clampScore(selectedCandidate?.aiMatchScore);
+  const otherApplications = Array.isArray(selectedCandidate?.otherApplications)
+    ? selectedCandidate.otherApplications
+    : [];
+  const sectionScores = describeSectionScores(assessmentDetails || {});
+  const warning = integrityWarning(assessmentDetails?.integrity);
   const canMakeDecision = selectedCandidate?.status === 'Completed'
     && assessmentDetails
     && !assessmentDetails.final_decision;
@@ -105,7 +151,7 @@ const CandidateDetailsModal = ({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-4xl p-0">
-        <DialogHeader className="border-b border-slate-200 px-6 py-5 pr-14 sm:px-8">
+        <DialogHeader className="min-w-0 border-b border-slate-200 px-6 py-5 pr-14 sm:px-8">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-3.5">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-slate-950 text-sm font-semibold text-white">
@@ -121,6 +167,11 @@ const CandidateDetailsModal = ({
                 <DialogDescription className="mt-1 truncate">
                   {selectedCandidate?.email || 'No email available'}
                 </DialogDescription>
+                {selectedCandidate?.jobTitle ? (
+                  <p className="mt-1 truncate text-sm text-slate-600">
+                    Applied for <span className="font-medium text-slate-950">{selectedCandidate.jobTitle}</span>
+                  </p>
+                ) : null}
               </div>
             </div>
             <Button
@@ -138,7 +189,9 @@ const CandidateDetailsModal = ({
         </DialogHeader>
 
         {selectedCandidate && (
-          <div className="space-y-8 px-6 py-6 sm:px-8">
+          // min-w-0 lets wide content, such as long lines of code, scroll inside
+          // its own box instead of widening the dialog.
+          <div className="min-w-0 space-y-8 px-6 py-6 sm:px-8">
             <section aria-labelledby="candidate-evidence-heading">
               <div className="mb-4 flex items-center gap-2">
                 <FileText className="h-4 w-4 text-slate-500" aria-hidden="true" />
@@ -149,12 +202,25 @@ const CandidateDetailsModal = ({
               <div className="grid gap-5 rounded-xl border border-slate-200 bg-white p-5 md:grid-cols-[12rem_1fr]">
                 <div className="border-b border-slate-200 pb-5 md:border-b-0 md:border-r md:pb-0 md:pr-5">
                   <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-500">Role match</p>
-                  <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-950 tabular-nums">
-                    {Math.round(matchScore)}%
-                  </p>
-                  <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
-                    <div className="h-full rounded-full bg-blue-600" style={{ width: `${matchScore}%` }} />
-                  </div>
+                  {selectedCandidate.analysisStatus === 'pending' || selectedCandidate.analysisStatus === 'failed' ? (
+                    <div className="mt-2">
+                      <ScreeningScore status={selectedCandidate.analysisStatus} error={selectedCandidate.analysisError} />
+                      <p className="mt-2 text-xs text-slate-500">
+                        {selectedCandidate.analysisStatus === 'pending'
+                          ? 'The resume is being screened. The score appears here in a minute or two.'
+                          : selectedCandidate.analysisError || 'The resume could not be screened.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-950 tabular-nums">
+                        {Math.round(matchScore)}%
+                      </p>
+                      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                        <div className="h-full rounded-full bg-blue-600" style={{ width: `${matchScore}%` }} />
+                      </div>
+                    </>
+                  )}
                   <div className="mt-4 border-t border-slate-200 pt-4">
                     <p className="text-xs text-slate-500">AI recommendation</p>
                     <p className="mt-1 text-sm font-semibold text-slate-950">
@@ -183,6 +249,21 @@ const CandidateDetailsModal = ({
               </div>
             </section>
 
+            {otherApplications.length > 0 ? (
+              <OtherApplications applications={otherApplications} />
+            ) : null}
+
+            {showRoleSuggestions ? (
+              <RoleSuggestions
+                key={selectedCandidate.id}
+                candidateId={selectedCandidate.id}
+                appliedJobIds={[
+                  selectedCandidate.appliedJobId,
+                  ...otherApplications.map((application) => application.jobId),
+                ]}
+              />
+            ) : null}
+
             <section aria-labelledby="assessment-evidence-heading">
               <div className="mb-4 flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-slate-500" aria-hidden="true" />
@@ -198,19 +279,20 @@ const CandidateDetailsModal = ({
                     <ScoreRow label="Technical" value={assessmentDetails.technical_score} />
                     <ScoreRow label="Psychometric" value={assessmentDetails.psychometric_score} />
                     <div className="grid grid-cols-2 gap-4 border-t border-slate-200 pt-4">
-                      <div>
-                        <p className="text-xs text-slate-500">MCQ</p>
-                        <p className="mt-1 font-semibold tabular-nums text-slate-950">
-                          {Math.round(clampScore(assessmentDetails.mcq_score))}%
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-slate-500">Coding</p>
-                        <p className="mt-1 font-semibold tabular-nums text-slate-950">
-                          {assessmentDetails.coding_score == null ? '—' : `${Math.round(clampScore(assessmentDetails.coding_score))}%`}
-                        </p>
-                      </div>
+                      {[
+                        ['MCQ', sectionScores.mcq],
+                        ['Coding', sectionScores.coding],
+                      ].map(([label, section]) => (
+                        <div key={label}>
+                          <p className="text-xs text-slate-500">{label}</p>
+                          <p className="mt-1 font-semibold tabular-nums text-slate-950">{section.value}</p>
+                          <p className="mt-0.5 text-xs text-slate-500">{section.detail}</p>
+                        </div>
+                      ))}
                     </div>
+                    <p className="border-t border-slate-200 pt-4 text-xs leading-5 text-slate-500">
+                      {describeRulesAcceptance(assessmentDetails.rules_acceptance)}
+                    </p>
                   </div>
 
                   <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-5">
@@ -225,6 +307,15 @@ const CandidateDetailsModal = ({
                     <p className="text-sm leading-6 text-slate-700">
                       {assessmentDetails.automated_rationale || 'No automated rationale is available.'}
                     </p>
+                    {warning ? (
+                      <div className="flex gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-900">
+                        <AlertTriangle className="mt-1 h-4 w-4 shrink-0" aria-hidden="true" />
+                        <p>
+                          <span className="font-semibold">Integrity flags. </span>
+                          {warning}
+                        </p>
+                      </div>
+                    ) : null}
                     {assessmentDetails.recommended_next_step && (
                       <div className="border-t border-slate-200 pt-4">
                         <p className="text-xs font-medium text-slate-500">Recommended next step</p>
@@ -253,6 +344,17 @@ const CandidateDetailsModal = ({
                 </div>
               )}
             </section>
+
+            {assessmentDetails?.integrity ? (
+              <IntegritySummary
+                integrity={assessmentDetails.integrity}
+                startedAt={assessmentDetails.started_at}
+              />
+            ) : null}
+
+            {assessmentDetails?.id ? (
+              <AssessmentReview key={assessmentDetails.id} assessmentId={assessmentDetails.id} />
+            ) : null}
 
             {assessmentDetails?.final_decision && (
               <section className="rounded-xl border border-slate-200 bg-slate-50 p-5" aria-labelledby="recorded-decision-heading">

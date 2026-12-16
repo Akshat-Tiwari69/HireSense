@@ -595,10 +595,14 @@ def send_rejection_email(candidate_email, candidate_name, reason=None):
     """Send rejection email"""
     ...
 
-def send_assessment_invitation(candidate_email, candidate_name, 
-                               assessment_link, scheduled_time, 
-                               interviewer_name=None):
-    """Send assessment invitation email"""
+def send_assessment_invitation(candidate_email, candidate_name,
+                               assessment_link, scheduled_time,
+                               interviewer_name=None, additional_info=None, *,
+                               time_zone=None, sections=None,
+                               job_title=None, schedule_id=None):
+    """Send the invitation: the time in time_zone and UTC, the start window,
+    the 60-minute limit, the sections and an assessment.ics calendar file.
+    scheduled_time is an aware datetime or an ISO string with an offset."""
     ...
 
 def send_final_decision_email(candidate_email, candidate_name, 
@@ -612,65 +616,28 @@ def send_final_decision_email(candidate_email, candidate_name,
 
 ## questions_bank.py
 
-Assessment questions storage.
+The one offline question bank, and the starter-code helpers the code harness uses.
 
-### Structure
-
-```python
-MCQ_QUESTIONS = [
-    {
-        "id": 1,
-        "question": "Question text",
-        "options": ["A", "B", "C", "D"],
-        "correct_answer": 0,  # Index of correct option
-        "category": "Category",
-        "difficulty": "easy|medium|hard"
-    },
-    ...
-]
-
-CODING_PROBLEMS = [
-    {
-        "id": 1,
-        "title": "Problem Title",
-        "description": "Problem description",
-        "example": "Example input/output",
-        "test_cases": [
-            {"input": "...", "expected": "..."},
-            ...
-        ],
-        "difficulty": "easy|medium|hard",
-        "time_limit": 30  # minutes
-    },
-    ...
-]
-
-PSYCHOMETRIC_SCENARIOS = [
-    {
-        "id": 1,
-        "scenario": "Scenario description",
-        "traits": ["trait1", "trait2"],
-        "expected_behaviors": ["behavior1", "behavior2"]
-    },
-    ...
-]
-```
+- `TECHNICAL_MCQS` (45) and `GENERAL_MCQS` (43): four-option questions with the answer stored as option text, grouped by category.
+- `PSYCHOMETRIC_SCENARIOS` (18): role-neutral workplace scenarios with an `optimal_choice` index and a trait.
+- `CODING_PROBLEMS` (8): easy, medium and hard problems with Python and JavaScript starter code and visible and hidden test cases.
 
 ### Functions
 
-```python
-def get_random_mcq_questions(count=10):
-    """Get random MCQ questions"""
-    return random.sample(MCQ_QUESTIONS, min(count, len(MCQ_QUESTIONS)))
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `sample_mcqs(count, technical=..., rng=None, exclude=())` | `list` | Questions from one track, one per category before any repeats, numbered from 1 |
+| `sample_psychometric_scenarios(count, rng=None, exclude=())` | `list` | Scenarios with different traits, numbered from 1 |
+| `pick_coding_problem(difficulty, rng=None)` | `dict` | A copy of a random problem of that difficulty (medium if unknown) |
+| `shuffle_mcq_options(questions, rng=None)` | `list` | Options in a new order per question, with `correct_index` and `correct_answer` moved to match |
+| `shuffle_scenario_options(scenarios, rng=None)` | `list` | Options in a new order, with `optimal_choice` moved to match |
+| `normalize_starter_code(starter_code)` / `get_starter_function_name(code, language)` | | Canonical starter code and the function the harness calls |
 
-def get_random_coding_problem():
-    """Get random coding problem"""
-    return random.choice(CODING_PROBLEMS)
+Randomness comes from `random.SystemRandom` and is never seeded. Tests pass their own `rng`.
 
-def get_psychometric_scenarios():
-    """Get all psychometric scenarios"""
-    return PSYCHOMETRIC_SCENARIOS
-```
+## assessment_questions.py
+
+`generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role)` builds the stored question set for one assessment: 10 MCQs, 3 psychometric scenarios and, for technical roles, one coding problem. It runs the AI generator's three parts concurrently; each part falls back to the bank on its own, and short results are filled from the bank. The MCQ and scenario options are then shuffled once for this assessment. Scheduling stores the set, and starting an assessment copies it, so the order never changes after a candidate has seen it.
 
 ---
 
@@ -748,9 +715,8 @@ Assessment lifecycle, response tracking, scoring, scheduling, and token access.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `get_mcq_score(assessment_id)` | `float` | Percentage correct (0-100) |
-| `get_coding_score(assessment_id)` | `float` | Test cases passed percentage |
-| `get_psychometric_scores(assessment_id)` | `dict` | `{trait: avg_score}` |
+| `section_scores(**counts)` | `dict` | MCQ and coding scores over what was assigned (unanswered counts as zero), with answered and test counts; the one rule used by `finalize_assessment` and every staff view |
+| `section_scores_for_display(row)` | `dict` | `section_scores` for a row that selected `SECTION_COUNT_COLUMNS`, rounded to two places |
 
 **Scheduling:**
 
@@ -768,7 +734,7 @@ Assessment lifecycle, response tracking, scoring, scheduling, and token access.
 | `generate_assessment_token()` | `str` | Secure random URL-safe token |
 | `set_assessment_token(scheduled_assessment_id, token)` | `bool` | Assign token to scheduled assessment |
 | `get_assessment_by_token(token)` | `dict \| None` | Fetch assessment and candidate info by token |
-| `start_assessment_by_token(token)` | `bool` | Mark as in_progress and record start time |
+| `start_assessment_by_token(token, rules_version=None)` | `dict \| None` | Create or resume the one assessment for a schedule. A new one needs the rules version the candidate accepted, recorded in `audit_log` in the same transaction |
 
 **Questions and time:**
 

@@ -9,8 +9,8 @@ from flask_jwt_extended import JWTManager
 
 import interviewee_monitoring
 import interviewer_routes
-import admin_content
 import admin_users
+import task_handlers
 import auth
 from request_logger import init_request_logging, redact_sensitive_path
 from storage_config import BACKEND_DIR, get_upload_root, get_upload_subdirectory
@@ -218,7 +218,8 @@ def test_authentication_logs_never_include_staff_email_or_password_outcomes():
 def test_candidate_workflows_do_not_log_candidate_pii():
     sources = "\n".join(
         [
-            inspect.getsource(admin_content._process_single_resume),
+            inspect.getsource(task_handlers.import_bulk_resume),
+            inspect.getsource(task_handlers.analyse_application),
             inspect.getsource(interviewer_routes.reject_candidate),
             inspect.getsource(interviewer_routes.schedule_assessment),
         ]

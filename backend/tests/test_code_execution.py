@@ -6,6 +6,7 @@ import pytest
 
 from app import app
 import interviewee_answers
+from code_harness import RESULT_MARKER
 from interviewee_session import _format_coding_problem
 
 
@@ -130,7 +131,7 @@ def test_code_execution_runs_only_assigned_visible_example(monkeypatch):
 
         def read(self, _limit):
             return json.dumps({
-                "run": {"stdout": "4\n", "stderr": "", "code": 0},
+                "run": {"stdout": f"doubling\n\n{RESULT_MARKER}4\n", "stderr": "", "code": 0},
             }).encode()
 
     def provider_call(request, timeout):
@@ -154,12 +155,15 @@ def test_code_execution_runs_only_assigned_visible_example(monkeypatch):
     assert response.get_json()["data"] == {
         "exit_code": 0,
         "expected": "4",
+        "message": None,
+        "output": "4",
         "passed": True,
         "stderr": "",
-        "stdout": "4",
+        "stdout": "doubling",
     }
     payload = captured["payload"]
-    assert "print(solve(2))" in payload["files"][0]["content"]
+    assert payload["files"][0]["name"] == "main.py"
+    assert "_hs_result = solve(2)" in payload["files"][0]["content"]
     assert "99" not in payload["files"][0]["content"]
     assert payload["version"] == "*"
     assert payload["run_timeout"] == 3_000
@@ -191,7 +195,7 @@ def test_code_execution_normalizes_legacy_function_signature(monkeypatch):
 
         def read(self, _limit):
             return json.dumps({
-                "run": {"stdout": "2\n", "stderr": "", "code": 0},
+                "run": {"stdout": f"\n{RESULT_MARKER}2\n", "stderr": "", "code": 0},
             }).encode()
 
     def provider_call(request, timeout):
@@ -213,7 +217,7 @@ def test_code_execution_normalizes_legacy_function_signature(monkeypatch):
 
     assert response.status_code == 200
     assert response.get_json()["data"]["passed"] is True
-    assert "print(count_distinct_elements([1, 1, 2]))" in captured["source"]
+    assert "_hs_result = count_distinct_elements([1, 1, 2])" in captured["source"]
 
 
 def test_code_execution_does_not_expose_hidden_case_by_index(monkeypatch):
@@ -255,7 +259,7 @@ def test_piston_transport_failure_is_not_treated_as_candidate_failure(monkeypatc
     )
 
     with pytest.raises(RuntimeError, match="evaluation service is unavailable"):
-        interviewee_answers._run_one_piston(
+        interviewee_answers._run_case(
             "def solve(value):\n    return value\nprint(solve(1))",
             "python",
         )
@@ -281,13 +285,16 @@ def test_piston_candidate_runtime_error_remains_a_failed_test(monkeypatch):
         lambda *_args, **_kwargs: ProviderResponse(),
     )
 
-    assert interviewee_answers._run_one_piston("print(missing)", "python") is None
+    result = interviewee_answers._run_case("print(missing)", "python")
+
+    assert result["finished"] is False
+    assert (result["exit_code"], result["stderr"]) == (1, "NameError")
 
 
 def test_server_evaluation_propagates_runner_outage(monkeypatch):
     monkeypatch.setattr(
         interviewee_answers,
-        "_run_one_piston",
+        "_call_runner",
         lambda *_args: (_ for _ in ()).throw(RuntimeError("runner offline")),
     )
 

@@ -1,10 +1,16 @@
-"""Apply the canonical HireSense schema or reconcile an existing database."""
+"""Install, upgrade or inspect the HireSense PostgreSQL schema.
+
+``--schema`` installs the current schema in an empty database. ``--upgrade``
+applies the numbered migrations in ``database/migrations`` that a database has
+not run yet, each once and in order, and records them with their checksums in
+``schema_migrations``. ``--status`` lists what is applied and pending. See
+``database/schema_migrations.py`` and ``database/README.md``.
+"""
 
 from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -30,6 +36,24 @@ from database.schema_contract import (  # noqa: E402
     TABLE_COLUMNS,
     TIMESTAMP_COLUMNS,
 )
+from database.schema_migrations import (  # noqa: E402
+    CANONICAL_SCHEMA,
+    HARDENING,
+    LEGACY_RECONCILIATION,
+    Migration,
+    MigrationError,
+    UpgradeResult,
+    database_state,
+    discover_migrations,
+    install_fresh,
+    legacy_reconciliation_sql,
+    plan,
+    read_history,
+    read_sql,
+    strip_outer_transaction,
+    upgrade,
+    verify_history,
+)
 from backend.db_config import (  # noqa: E402
     production_guards_required,
     validate_database_url,
@@ -38,20 +62,9 @@ from backend.db_config import (  # noqa: E402
 
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
 SQL_ARTIFACTS = {
-    "schema": REPOSITORY_ROOT / "database" / "schema_postgres.sql",
-    "reconcile": (
-        REPOSITORY_ROOT
-        / "database"
-        / "migrations"
-        / "20260713_reconcile_canonical_schema.sql"
-    ),
-}
-CORE_TABLES = {
-    "assessments",
-    "candidates",
-    "job_descriptions",
-    "scheduled_assessments",
-    "users",
+    "schema": CANONICAL_SCHEMA,
+    "reconcile": LEGACY_RECONCILIATION,
+    "hardening": HARDENING,
 }
 RLS_TABLES = APP_TABLES
 REQUIRED_COLUMNS = {
@@ -64,8 +77,9 @@ REQUIRED_COLUMNS = {
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Initialize a fresh HireSense PostgreSQL database or reconcile a "
-            "legacy installation with the canonical schema."
+            "Install, upgrade or inspect the HireSense PostgreSQL schema. "
+            "Migrations in database/migrations run once each, in order, and are "
+            "recorded in schema_migrations with their checksums."
         )
     )
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -74,17 +88,34 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="mode",
         action="store_const",
         const="schema",
-        help="initialize a fresh, empty database with database/schema_postgres.sql",
+        help=(
+            "install the current schema (database/schema_postgres.sql) in an "
+            "empty database and record every migration"
+        ),
+    )
+    mode.add_argument(
+        "--upgrade",
+        dest="mode",
+        action="store_const",
+        const="upgrade",
+        help=(
+            "apply pending migrations to an installed database; the first run on "
+            "a database installed before tracking reconciles it and records version 1"
+        ),
     )
     mode.add_argument(
         "--reconcile",
         dest="mode",
         action="store_const",
-        const="reconcile",
-        help=(
-            "upgrade an existing installation with the dated canonical "
-            "reconciliation migration"
-        ),
+        const="upgrade",
+        help="the same as --upgrade (kept for older instructions)",
+    )
+    mode.add_argument(
+        "--status",
+        dest="mode",
+        action="store_const",
+        const="status",
+        help="list applied and pending migrations without changing anything",
     )
     return parser
 
@@ -181,52 +212,8 @@ def _provision_runtime_role(cursor, password: str) -> None:
     cursor.execute("ALTER ROLE hiresense_app SET row_security = on")
 
 
-def _strip_outer_transaction(sql: str) -> str:
-    """Remove the reconciliation file's outer transaction wrapper.
-
-    The runner owns the transaction so it can perform preflight checks, apply the
-    SQL, verify the result, and roll everything back together on failure.
-    """
-    without_begin, begin_count = re.subn(
-        r"(?im)^\s*BEGIN;\s*", "", sql, count=1
-    )
-    without_commit, commit_count = re.subn(
-        r"(?im)\s*COMMIT;\s*$", "", without_begin, count=1
-    )
-    if begin_count != 1 or commit_count != 1:
-        raise ValueError("reconciliation SQL must have one outer BEGIN/COMMIT pair")
-    return without_commit
-
-
-def _existing_core_tables(cursor) -> set[str]:
-    cursor.execute(
-        """
-        SELECT table_name
-          FROM information_schema.tables
-         WHERE table_schema = 'public'
-           AND table_name = ANY(%s)
-        """,
-        (sorted(CORE_TABLES),),
-    )
-    return {row[0] for row in cursor.fetchall()}
-
-
-def _preflight(cursor, mode: str) -> None:
-    existing = _existing_core_tables(cursor)
-    if mode == "schema" and existing:
-        names = ", ".join(sorted(existing))
-        raise RuntimeError(
-            "fresh-schema mode refused because HireSense tables already exist "
-            f"({names}); use --reconcile for an existing database"
-        )
-    if mode == "reconcile":
-        missing = CORE_TABLES - existing
-        if missing:
-            names = ", ".join(sorted(missing))
-            raise RuntimeError(
-                "reconciliation requires an existing HireSense installation; "
-                f"missing core tables: {names}"
-            )
+# Kept under its old name for callers and tests of the reconciliation file.
+_strip_outer_transaction = strip_outer_transaction
 
 
 def _verify(cursor, *, require_runtime_role: bool = False) -> None:
@@ -547,12 +534,97 @@ def _safe_database_error(exc: psycopg2.Error) -> str:
     return primary or exc.__class__.__name__
 
 
+_APPLIED_HOW = {
+    "migration": "applied",
+    "fresh_install": "included in the fresh install",
+    "baseline": "recorded as the starting point",
+}
+
+
+def _connect(database_url: str, application_name: str):
+    return psycopg2.connect(
+        database_url,
+        application_name=application_name,
+        connect_timeout=10,
+    )
+
+
+def _show_status(database_url: str, migrations: tuple[Migration, ...]) -> int:
+    connection = None
+    try:
+        connection = _connect(database_url, "hiresense-migration-status")
+        connection.set_session(readonly=True)
+        with connection.cursor() as cursor:
+            state = database_state(cursor)
+            history = read_history(cursor)
+    except psycopg2.Error as exc:
+        print(f"Status check failed: {_safe_database_error(exc)}")
+        return 1
+    finally:
+        if connection is not None:
+            connection.close()
+
+    if state == "empty":
+        print("The database is empty. Install it with --schema.")
+        return 1
+    if state == "partial":
+        print(
+            "The database has only some HireSense tables, so it can be neither "
+            "installed nor upgraded automatically."
+        )
+        return 1
+    if state == "untracked":
+        print(
+            "This database was installed before migrations were tracked. Run "
+            "--upgrade once: it reconciles the database with the baseline "
+            "(version 1), records it, and applies the later migrations."
+        )
+        return 1
+
+    for migration in migrations:
+        applied = history.get(migration.version)
+        if applied is None:
+            print(f"  {migration.label}  pending")
+        else:
+            when = applied.applied_at.isoformat(sep=" ", timespec="minutes")
+            print(f"  {migration.label}  {_APPLIED_HOW[applied.method]} {when}")
+    try:
+        pending = plan(history, migrations)
+    except MigrationError as exc:
+        print(f"Cannot upgrade: {exc}")
+        return 1
+    if pending:
+        print(f"{len(pending)} pending. Apply them with --upgrade.")
+        return 1
+    print(f"Up to date at version {max(history)}.")
+    return 0
+
+
+def _describe_upgrade(result: UpgradeResult) -> str:
+    lines = []
+    if result.started_tracking:
+        lines.append(
+            "Started tracking migrations: reconciled the database with the "
+            "baseline and recorded version 1."
+        )
+    if result.applied:
+        lines.append(
+            "Applied " + ", ".join(migration.label for migration in result.applied) + "."
+        )
+    elif not result.started_tracking:
+        lines.append("Nothing to apply.")
+    lines.append(f"The database is at version {result.version}.")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     _load_environment()
     try:
         database_url = _database_url()
-        runtime_password = _runtime_database_password()
+        runtime_password = (
+            None if args.mode == "status" else _runtime_database_password()
+        )
     except RuntimeError as exc:
         print(f"Migration configuration is invalid: {exc}")
         return 2
@@ -560,27 +632,23 @@ def main(argv: list[str] | None = None) -> int:
         print("DATABASE_URL is not set; configure backend/.env or the process environment.")
         return 2
 
-    sql_path = SQL_ARTIFACTS[args.mode]
-    if not sql_path.is_file():
-        print(f"Canonical SQL artifact is missing: {sql_path}")
+    try:
+        migrations = discover_migrations()
+        if args.mode == "schema":
+            schema_sql = read_sql(SQL_ARTIFACTS["schema"])
+        elif args.mode == "upgrade":
+            reconciliation_sql = legacy_reconciliation_sql()
+            hardening_sql = read_sql(SQL_ARTIFACTS["hardening"])
+    except (OSError, UnicodeError, ValueError, MigrationError) as exc:
+        print(f"Unable to load the migrations: {exc}")
         return 2
 
-    try:
-        sql = sql_path.read_text(encoding="utf-8")
-        if args.mode == "reconcile":
-            sql = _strip_outer_transaction(sql)
-    except (OSError, UnicodeError, ValueError) as exc:
-        print(f"Unable to load canonical SQL: {exc}")
-        return 2
+    if args.mode == "status":
+        return _show_status(database_url, migrations)
 
     connection = None
     try:
-        print(f"Applying {sql_path.relative_to(REPOSITORY_ROOT)} ...")
-        connection = psycopg2.connect(
-            database_url,
-            application_name="hiresense-migration",
-            connect_timeout=10,
-        )
+        connection = _connect(database_url, "hiresense-migration")
         connection.autocommit = False
         with connection.cursor() as cursor:
             cursor.execute(
@@ -589,19 +657,33 @@ def main(argv: list[str] | None = None) -> int:
             )
             if runtime_password:
                 _provision_runtime_role(cursor, runtime_password)
-            _preflight(cursor, args.mode)
-            cursor.execute(sql)
+            if args.mode == "schema":
+                print("Installing database/schema_postgres.sql ...")
+                install_fresh(cursor, migrations, schema_sql)
+                summary = (
+                    "Installed the current schema and recorded it as version "
+                    f"{migrations[-1].version}."
+                )
+            else:
+                print("Checking for pending migrations ...")
+                summary = _describe_upgrade(upgrade(
+                    cursor,
+                    migrations,
+                    reconciliation_sql=reconciliation_sql,
+                    hardening_sql=hardening_sql,
+                ))
             _verify(
                 cursor,
                 require_runtime_role=production_guards_required(),
             )
+            verify_history(cursor, migrations)
         connection.commit()
     except psycopg2.Error as exc:
         if connection is not None:
             connection.rollback()
         print(f"Migration failed: {_safe_database_error(exc)}")
         return 1
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (MigrationError, OSError, RuntimeError, ValueError) as exc:
         if connection is not None:
             connection.rollback()
         print(f"Migration failed: {exc}")
@@ -610,7 +692,8 @@ def main(argv: list[str] | None = None) -> int:
         if connection is not None:
             connection.close()
 
-    print("Migration completed and canonical schema checks passed.")
+    print(summary)
+    print("Committed; the canonical schema checks passed.")
     return 0
 
 

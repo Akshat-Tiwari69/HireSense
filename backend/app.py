@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager
 from dotenv import load_dotenv
@@ -8,8 +8,9 @@ import logging
 from pathlib import Path
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from storage_config import get_upload_root
-from code_runner_config import code_runner_enabled
+from code_runner_config import code_runner_status
 from demo_mode import demo_mode_enabled
+from document_text import parse_limits
 
 # Load environment variables
 # Priority: local.env (for local development) > .env (for production)
@@ -43,18 +44,23 @@ from proctor_routes import proctor_bp
 from job_routes import jobs_bp
 from resume_routes import resume_bp
 from db_config import get_connection, return_connection
+from json_provider import IsoJSONProvider
+from schema_version import schema_readiness
 from user_db import get_user_by_id, user_auth_version
+from log_setup import configure_logging
+from error_tracking import init_error_tracking
+
+# JSON lines in production (LOG_FORMAT=text for plain text), each with its
+# request's id; then Sentry, when SENTRY_DSN is set.
+configure_logging()
+init_error_tracking()
 
 # Initialize Flask app
 app = Flask(__name__)
+# Every API date is ISO 8601 with its offset, not Flask's default HTTP date.
+app.json = IsoJSONProvider(app)
 configure_proxy_headers(app)
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
 logger = logging.getLogger(__name__)
 logger.info("HireSense backend starting; configuration source=%s", loaded_env_file)
 
@@ -95,6 +101,8 @@ def _get_jwt_access_token_expires():
 
 app.config['JWT_SECRET_KEY'] = _get_jwt_secret()
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = _get_jwt_access_token_expires()
+# Refuse to start with an invalid DOCUMENT_PARSE_* limit rather than fail uploads.
+parse_limits()
 app.config['JWT_ALGORITHM'] = 'HS256'
 # The frontend uses Authorization: Bearer. Keeping a second cookie-based JWT
 # path would require CSRF tokens on every mutation and creates inconsistent auth.
@@ -176,6 +184,16 @@ init_websocket_server(app)  # give websocket server access to app context for JW
 app_with_socketio = socketio.WSGIApp(sio, app)
 logger.info("[PROCTORING] Socket.IO initialized for live video streaming")
 
+# Close assessments abandoned mid-way (runs only inside the gunicorn worker).
+from assessment_sweeper import start_sweeper
+start_sweeper(sio)
+
+# Run queued slow work: document reading and AI calls (only inside the gunicorn
+# worker; scripts drain the queue with background_tasks.run_pending_tasks()).
+from background_tasks import start_runner, task_concurrency
+task_concurrency()  # fail fast on a bad BACKGROUND_TASK_CONCURRENCY
+start_runner(sio)
+
 # Initialize request logging middleware
 app = init_request_logging(app)
 
@@ -202,6 +220,15 @@ app.register_blueprint(jobs_bp, url_prefix='/api/jobs')
 
 # Register resume upload blueprint
 app.register_blueprint(resume_bp, url_prefix='/api')
+
+# Register background task status blueprints
+from task_routes import admin_tasks_bp, tasks_bp
+app.register_blueprint(tasks_bp, url_prefix='/api/tasks')
+app.register_blueprint(admin_tasks_bp, url_prefix='/api/admin')
+
+# The on-host monitor's facts and browser error reports
+from ops_routes import ops_bp
+app.register_blueprint(ops_bp, url_prefix='/api')
 
 # Initialize rate limiting after blueprint registration
 from rate_limiter import init_rate_limiting
@@ -249,11 +276,16 @@ def handle_http_error(error):
 
 @app.errorhandler(Exception)
 def handle_unexpected_error(error):
-    """Return a safe response while retaining the full exception in server logs."""
+    """Return a safe response while retaining the full exception in server logs.
+
+    The request id lets someone who reports the failure point at its log lines
+    and its error-tracking event.
+    """
     logger.exception("Unhandled request error", exc_info=error)
     return jsonify({
         'status': 'error',
         'message': 'Internal server error',
+        'request_id': g.get('request_id'),
     }), 500
 
 
@@ -280,25 +312,31 @@ def health_check():
 
 @app.route('/api/health/ready', methods=['GET'])
 def readiness_check():
-    """Readiness check: verifies that the required PostgreSQL dependency is reachable."""
+    """Readiness: PostgreSQL is reachable and has the migrations this release needs.
+
+    A failed check makes the deploy script roll the release back.
+    """
     conn = None
     try:
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT 1")
         cursor.fetchone()
-        return jsonify({
-            'status': 'ready',
-            'database': 'ok',
-            'code_runner': 'enabled' if code_runner_enabled() else 'disabled',
-        }), 200
+        schema, schema_ready = schema_readiness(cursor)
     except Exception:
         logger.warning("Readiness check failed: database unavailable", exc_info=True)
         return jsonify({
             'status': 'not_ready',
             'database': 'unavailable',
-            'code_runner': 'enabled' if code_runner_enabled() else 'disabled',
+            'schema': 'unknown',
+            'code_runner': code_runner_status(),
         }), 503
     finally:
         if conn:
             return_connection(conn)
+    return jsonify({
+        'status': 'ready' if schema_ready else 'not_ready',
+        'database': 'ok',
+        'schema': schema,
+        'code_runner': code_runner_status(),
+    }), 200 if schema_ready else 503
