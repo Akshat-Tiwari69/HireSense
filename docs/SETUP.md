@@ -7,8 +7,8 @@ environment on your local machine.
 
 Before you begin, make sure you have the following installed:
 
-- **Python** 3.9 or higher
-- **Node.js** 16.0 or higher
+- **Python** 3.12 (CI and production use 3.12; 3.10 is the minimum)
+- **Node.js** 20–24 with npm 10 or newer
 - **PostgreSQL** 15 or higher (local instance or Supabase)
 - **Git** for version control
 
@@ -50,6 +50,9 @@ Optional (for AI features):
 
    The backend reads the names in `backend/.env.example`. At minimum, set
    `DATABASE_URL` and a random `JWT_SECRET_KEY` of at least 32 characters.
+   Keep `APP_ENV=development` from the template: when `APP_ENV` is unset the
+   backend assumes production and applies the strict production checks (for
+   example, it requires `sslmode=verify-full` on `DATABASE_URL`).
    `OPENAI_API_KEY` enables AI-backed features, while email can use either
    `RESEND_API_KEY` or the `SMTP_*` variables in the template.
 
@@ -63,16 +66,14 @@ Optional (for AI features):
    python scripts/run_migration.py --schema
    ```
 
-   If the database already contains an older HireSense installation, do not
-   re-run the fresh schema. Reconcile it instead:
+   This installs the current schema and records every migration as applied.
+   For a database that already holds HireSense, apply only what it has not run
+   yet instead, and use `--status` to see what is applied and pending:
 
    ```bash
-   python scripts/run_migration.py --reconcile
+   python scripts/run_migration.py --upgrade
+   python scripts/run_migration.py --status
    ```
-
-   Both commands use the canonical `database/schema_postgres.sql` and
-   `database/migrations/20260713_reconcile_canonical_schema.sql` artifacts and
-   verify required runtime columns before committing.
 
 6. Start the backend server:
 
@@ -81,6 +82,18 @@ Optional (for AI features):
    ```
 
    The API is now available at `http://localhost:5000`.
+
+7. Create the first staff accounts (run from the repository root):
+
+   ```bash
+   python database/seed_users.py
+   ```
+
+   This creates `admin@hiresense.com`, `interviewer@hiresense.com`, and
+   `proctor@hiresense.com`. Set `SEED_ADMIN_PASSWORD`,
+   `SEED_INTERVIEWER_PASSWORD`, and `SEED_PROCTOR_PASSWORD` to choose the
+   passwords; any you leave out are generated and printed once. Create further
+   users from the Admin Dashboard's **Users** tab.
 
 ## Frontend setup
 
@@ -125,56 +138,75 @@ cd backend && python run.py
 cd frontend && npm run dev
 ```
 
-The frontend auto-detects the backend URL. If you access the app from a
-network IP (for example, testing on another device), the frontend falls
-back to `http://<your-ip>:5000` automatically.
+In development the frontend calls the API on its own origin, and the Vite dev
+server proxies `/api` and `/socket.io` (including WebSockets) to
+`http://127.0.0.1:5000`. Leave `VITE_API_BASE_URL` empty unless the API is
+served from a different origin.
 
 ## Database migrations
 
-Use `python backend/scripts/run_migration.py --schema` once for a fresh
-database. Use `--reconcile` for an existing installation. Historical files in
-`database/migrations/` are records of past changes and are not an ordered setup
-sequence; the dated `20260713` reconciliation migration is the supported legacy
-upgrade path.
+Schema changes are numbered files in `database/migrations/` (`0002_...sql`,
+`0003_...sql`, and so on), recorded in the `schema_migrations` table. Use
+`--schema` once for a fresh database and `--upgrade` afterwards; `--reconcile`
+is the old name for `--upgrade`. Each release names the newest migration it
+needs, and `/api/health/ready` answers 503 with `"schema": "behind"` until the
+database has it. How to add a migration is in
+[database/README.md](../database/README.md).
 
-## Default user roles
+## Settings
 
-After database initialization, register users through the
-`POST /api/auth/register` endpoint. Available roles:
+`backend/.env.example` lists every setting with a comment. Beyond the database,
+JWT and email settings above, the main groups are:
+
+| Settings | Purpose |
+|----------|---------|
+| `CODE_RUNNER_ENABLED`, `CODE_RUNNER_URL` | Running candidate code for coding questions |
+| `FRONTEND_URL`, `CORS_ORIGINS`, `DEFAULT_TIME_ZONE` | Links in emails, allowed browser origins, the fallback time zone for invitations |
+| `OPENAI_*` | AI resume analysis, matching and question generation (optional) |
+| `BACKGROUND_TASKS_ENABLED`, `BACKGROUND_TASK_CONCURRENCY`, `DOCUMENT_PARSE_*` | Slow AI and document work, and limits for reading uploaded documents |
+| `PROCTORING_STUN_URLS`, `PROCTORING_TURN_*`, `PROCTORING_ICE_TRANSPORT_POLICY` | Live proctoring video, and a TURN relay for strict networks |
+| `RETENTION_EVIDENCE_DAYS`, `RETENTION_RESUME_DAYS` | How long proctoring screenshots and resume files are kept |
+| `LOG_FORMAT`, `LOG_LEVEL`, `SENTRY_*` | JSON logs and optional error tracking without personal data |
+| `DEMO_MODE` | The public demo: one-click staff sign-in, no real email |
+
+## Tests
+
+The commands are in the README's [Quality Checks](../README.md#quality-checks).
+The PostgreSQL-backed backend tests run when `HIRESENSE_TEST_DATABASE_URL` and
+`HIRESENSE_TEST_APP_DATABASE_URL` point at a throwaway database, and the
+browser tests are described in [e2e/README.md](../e2e/README.md).
+
+## User roles
+
+There is no public registration endpoint. Staff accounts come from
+`database/seed_users.py` or the Admin Dashboard. Available roles:
 
 | Role | Description |
 |------|------------|
-| `admin` | Full system access (maps to super_admin internally) |
-| `interviewer` | Candidate management and assessment scheduling |
-| `proctor` | Live session monitoring and violation tracking |
-| `sector_admin` | Sector-scoped job and candidate management |
-| `recruiter` | Job postings and candidate matching |
+| `super_admin` | Full system access, including managing admin accounts |
+| `admin` | Full system access (treated as `super_admin` for job and sector rules) |
+| `sector_admin` | Hiring review and job management within one sector (requires `sector_id`) |
+| `recruiter` | Hiring review and job postings within one sector (requires `sector_id`) |
+| `interviewer` | Review assigned candidates, schedule assessments, record decisions |
+| `proctor` | Live session monitoring and violation review |
+
+Candidates never get an account; they use the emailed assessment link.
+See [ROLES.md](ROLES.md) for details.
 
 ## Production deployment
 
-The project includes configuration for cloud platforms such as Railway,
-Render, and Heroku.
+Production runs on a single VPS with Caddy and one Gunicorn/eventlet worker,
+deployed from `main` by GitHub Actions. See [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)
+and [deploy/README.md](../deploy/README.md).
 
-### Backend
-
-The backend uses Gunicorn as the production WSGI server. Deployment
-configuration:
-
-- `Procfile` — Gunicorn process definition
-- `nixpacks.toml` — Nixpacks build configuration
-- `runtime.txt` — Python version specification
-
-### Frontend
-
-Build the production bundle:
+To build the frontend locally:
 
 ```bash
 cd frontend
 npm run build
 ```
 
-The optimized output is generated in `frontend/dist/`. Deploy this
-directory to any static hosting provider.
+The output is written to `frontend/dist/`.
 
 ## Troubleshooting
 
@@ -187,4 +219,14 @@ directory to any static hosting provider.
 - **CORS errors** — Set `CORS_ORIGINS` to a comma-separated list of exact
   frontend origins. Do not use wildcard origins in production.
 - **WebSocket connection issues** — The Socket.IO server runs on the same
-  port as the Flask API (5000). Verify that eventlet is installed correctly.
+  port as the Flask API (5000). Verify that eventlet is installed correctly
+  and that you opened the app through the Vite dev server so `/socket.io`
+  is proxied.
+- **Coding questions fail to run** — Code execution needs a runner that speaks
+  Piston's v2 API. In development the runner is enabled by default and expects
+  one at `http://127.0.0.1:2000/api/v2/execute` (Piston itself works); set
+  `CODE_RUNNER_URL` to use another. Production uses the repository's sandboxed
+  runner, `deploy/runner/hiresense_runner.py` (see
+  [Code runner](../deploy/README.md#code-runner)). With
+  `CODE_RUNNER_ENABLED=false`, technical assessments cannot be scheduled and
+  only non-technical ones are available.

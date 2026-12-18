@@ -62,6 +62,9 @@ closes.
   ([#62](https://github.com/Akshat-Tiwari69/HireSense/issues/62)).
 - Fuller, shuffled fallback question sets
   ([#63](https://github.com/Akshat-Tiwari69/HireSense/issues/63)).
+- The README and the guides in `docs/` describe the code as it is: every API
+  route, the deployment and migration steps, each role's work, and the backend
+  modules ([#55](https://github.com/Akshat-Tiwari69/HireSense/pull/55)).
 
 ### Fixed
 
