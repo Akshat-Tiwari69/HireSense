@@ -16,7 +16,7 @@ from pathlib import Path
 
 from psycopg2.extras import RealDictCursor
 
-from assessment_db import _record_audit
+import audit_trail
 from db_config import db_connection
 from storage_config import get_upload_root, is_within_upload_root
 from user_db import DatabaseError
@@ -275,19 +275,20 @@ def record_verdict(assessment_id, proctor_id, verdict, notes, ip_address=None):
                     """,
                     (assessment_id, verdict, notes, proctor_id),
                 )
-                _record_audit(
+                audit_trail.record(
                     cursor,
-                    proctor_id,
                     VERDICT_AUDIT_ACTION,
-                    "assessment",
-                    assessment_id,
-                    {
-                        "verdict": verdict,
-                        "notes": notes,
-                        "previous_verdict": previous["verdict"] if previous else None,
-                        "previous_notes": previous["notes"] if previous else None,
-                    },
-                    ip_address,
+                    entity_type="assessment",
+                    entity_id=assessment_id,
+                    actor_id=proctor_id,
+                    changes=audit_trail.changes(
+                        {
+                            "verdict": previous["verdict"] if previous else None,
+                            "notes": previous["notes"] if previous else None,
+                        },
+                        {"verdict": verdict, "notes": notes},
+                    ),
+                    ip_address=ip_address,
                 )
             current = _load_verdict(cursor, assessment_id)
             conn.commit()

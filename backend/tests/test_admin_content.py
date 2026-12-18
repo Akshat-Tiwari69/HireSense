@@ -1,7 +1,9 @@
 """Safety and validation contracts for admin content ingestion."""
 
 import io
+import json
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,50 @@ from admin_content import (
     inspect_resume_zip,
 )
 from app import app
+
+
+class _AuditedQueue:
+    """Stands in for the database while an upload is queued and audited."""
+
+    def __init__(self, monkeypatch, task_id):
+        self.task_id = task_id
+        self.queued = []
+        self.audits = []
+        self.commits = 0
+        self.woken = 0
+        queue = self
+
+        class Cursor:
+            @staticmethod
+            def execute(query, params=None):
+                if "INSERT INTO audit_log" in query:
+                    queue.audits.append(params)
+
+        class Connection:
+            cursor_instance = Cursor()
+
+            def cursor(self):
+                return self.cursor_instance
+
+            @staticmethod
+            def commit():
+                queue.commits += 1
+
+        @contextmanager
+        def connection():
+            yield Connection()
+
+        def enqueue(kind, **kwargs):
+            assert kwargs.pop("cursor") is Connection.cursor_instance
+            self.queued.append((kind, kwargs))
+            return self.task_id
+
+        monkeypatch.setattr(admin_content, "db_connection", connection)
+        monkeypatch.setattr(admin_content, "enqueue_task", enqueue)
+        monkeypatch.setattr(admin_content, "wake_tasks", self._wake)
+
+    def _wake(self):
+        self.woken += 1
 
 
 def _admin_headers():
@@ -177,12 +223,8 @@ def _bulk_target(monkeypatch, tmp_path):
 
 def test_bulk_upload_queues_the_archive_and_answers_at_once(monkeypatch, tmp_path):
     _bulk_target(monkeypatch, tmp_path)
-    queued = []
-    monkeypatch.setattr(
-        admin_content,
-        "enqueue_task",
-        lambda kind, **kwargs: queued.append((kind, kwargs)) or 40,
-    )
+    queue = _AuditedQueue(monkeypatch, 40)
+    queued = queue.queued
 
     response = app.test_client().post(
         "/api/admin/bulk-upload",
@@ -208,6 +250,14 @@ def test_bulk_upload_queues_the_archive_and_answers_at_once(monkeypatch, tmp_pat
     (stored,) = tmp_path.iterdir()
     assert kwargs["payload"]["archive"] == str(stored)
     assert zipfile.is_zipfile(stored)
+    # The upload is audited in the task's transaction, then the runner is woken.
+    (audit,) = queue.audits
+    assert audit[0] == 1 and audit[2:5] == ("bulk_upload", "background_task", 40)
+    details = json.loads(audit[5])
+    assert {key: details[key] for key in ("job_id", "resume_files", "upload_name")} == {
+        "job_id": 3, "resume_files": 2, "upload_name": "Batch_1.zip",
+    }
+    assert (queue.commits, queue.woken) == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -242,12 +292,8 @@ def test_question_bank_upload_saves_the_file_and_queues_its_parsing(monkeypatch,
     monkeypatch.setattr(
         admin_content, "get_upload_subdirectory", lambda *args, **kwargs: tmp_path
     )
-    queued = []
-    monkeypatch.setattr(
-        admin_content,
-        "enqueue_task",
-        lambda kind, **kwargs: queued.append((kind, kwargs)) or 8,
-    )
+    queue = _AuditedQueue(monkeypatch, 8)
+    queued = queue.queued
 
     response = app.test_client().post(
         "/api/admin/question-bank/upload",
@@ -275,6 +321,9 @@ def test_question_bank_upload_saves_the_file_and_queues_its_parsing(monkeypatch,
         "created_by": 1,
     }
     assert stored.read_bytes() == b"question bank"
+    (audit,) = queue.audits
+    assert audit[2:5] == ("upload_question_bank", "background_task", 8)
+    assert json.loads(audit[5])["filename"] == "Java_Questions.pdf"
 
 
 def test_question_bank_upload_removes_the_file_when_it_cannot_be_queued(monkeypatch, tmp_path):
@@ -285,6 +334,7 @@ def test_question_bank_upload_removes_the_file_when_it_cannot_be_queued(monkeypa
     def unavailable(*_args, **_kwargs):
         raise RuntimeError("database down")
 
+    queue = _AuditedQueue(monkeypatch, 8)
     monkeypatch.setattr(admin_content, "enqueue_task", unavailable)
 
     response = app.test_client().post(
@@ -296,6 +346,7 @@ def test_question_bank_upload_removes_the_file_when_it_cannot_be_queued(monkeypa
 
     assert response.status_code == 500
     assert list(tmp_path.iterdir()) == []
+    assert (queue.audits, queue.commits) == ([], 0)
 
 
 def test_question_bank_mcqs_parse_without_an_ai_provider():

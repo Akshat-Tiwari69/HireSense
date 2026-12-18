@@ -6,6 +6,7 @@ import {
   formatLocalDate,
   isoToLocalInputValue,
   localDateTimeToIso,
+  localDayBoundsToIso,
   localInputValueToIso,
 } from './datetime';
 
@@ -92,5 +93,31 @@ describe('formatLocalDate', () => {
     expect(formatLocalDate(null)).toBeNull();
     expect(formatLocalDate('')).toBeNull();
     expect(formatLocalDate('not a date')).toBeNull();
+  });
+});
+
+describe('localDayBoundsToIso', () => {
+  it('gives the instants where a local day starts and ends', () => {
+    useTimeZone('Asia/Kolkata');
+    expect(localDayBoundsToIso('2026-12-15')).toEqual({
+      start: '2026-12-14T18:30:00.000Z',
+      end: '2026-12-15T18:30:00.000Z',
+    });
+  });
+
+  it('keeps a day with a clock change to its real length', () => {
+    useTimeZone('Europe/London');
+    // The clocks go forward at 01:00 on 29 March 2026, so that day has 23 hours.
+    expect(localDayBoundsToIso('2026-03-29')).toEqual({
+      start: '2026-03-29T00:00:00.000Z',
+      end: '2026-03-29T23:00:00.000Z',
+    });
+  });
+
+  it('turns missing, malformed or impossible days into null', () => {
+    expect(localDayBoundsToIso('')).toBeNull();
+    expect(localDayBoundsToIso(undefined)).toBeNull();
+    expect(localDayBoundsToIso('15/12/2026')).toBeNull();
+    expect(localDayBoundsToIso('2026-02-30')).toBeNull();
   });
 });

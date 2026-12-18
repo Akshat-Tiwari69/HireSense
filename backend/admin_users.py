@@ -6,6 +6,7 @@ import logging
 import psycopg2
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
+import audit_trail
 from db_config import get_connection, return_connection
 from auth import VALID_ROLES, hash_password, validate_email
 from admin_middleware import require_admin_role
@@ -132,6 +133,10 @@ def create_user():
         )
         result = cursor.fetchone()
         user_id = result[0] if result else None
+        audit_trail.record(
+            cursor, 'create_user', entity_type='user', entity_id=user_id, actor_id=actor_id,
+            details={'name': name, 'email': email, 'role': role, 'sector_id': sector_id},
+        )
         conn.commit()
 
         logger.info("[ADMIN ACTION] user %s created user %s", actor_id, user_id)
@@ -187,7 +192,10 @@ def update_user(user_id):
 
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT role, sector_id FROM users WHERE id = %s", (user_id,))
+        cursor.execute(
+            "SELECT role, sector_id, name, email FROM users WHERE id = %s FOR UPDATE",
+            (user_id,),
+        )
         target = cursor.fetchone()
         if not target:
             return jsonify({'status': 'error', 'message': 'User not found'}), 404
@@ -250,6 +258,18 @@ def update_user(user_id):
         )
         query = psql.SQL("UPDATE users SET {}, updated_at = CURRENT_TIMESTAMP WHERE id = %s").format(set_clause)
         cursor.execute(query, values)
+        updated = dict(zip(field_names, values))
+        user_changes = audit_trail.changes(
+            {'role': target[0], 'sector_id': target[1], 'name': target[2], 'email': target[3]},
+            {field: value for field, value in updated.items() if field != 'password_hash'},
+        )
+        if 'password_hash' in updated:
+            user_changes['password'] = audit_trail.CHANGED
+        if user_changes:
+            audit_trail.record(
+                cursor, 'change_user_role' if 'role' in user_changes else 'update_user',
+                entity_type='user', entity_id=user_id, actor_id=actor_id, changes=user_changes,
+            )
         conn.commit()
 
         logger.info("[ADMIN ACTION] user %s updated user %s", actor_id, user_id)
@@ -289,7 +309,9 @@ def delete_user(user_id):
         conn = get_connection()
         cursor = conn.cursor()
 
-        cursor.execute("SELECT role FROM users WHERE id = %s", (user_id,))
+        cursor.execute(
+            "SELECT role, name, email FROM users WHERE id = %s FOR UPDATE", (user_id,)
+        )
         user = cursor.fetchone()
 
         if not user:
@@ -310,6 +332,10 @@ def delete_user(user_id):
         )
 
         cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
+        audit_trail.record(
+            cursor, 'delete_user', entity_type='user', entity_id=user_id, actor_id=actor_id,
+            details={'name': user[1], 'email': user[2], 'role': user_role},
+        )
         conn.commit()
 
         logger.info("[ADMIN ACTION] user %s deleted user %s", actor_id, user_id)

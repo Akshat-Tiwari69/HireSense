@@ -39,6 +39,7 @@ from typing import Callable, Optional
 
 from psycopg2.extras import Json
 
+import audit_trail
 from db_config import db_connection
 
 logger = logging.getLogger(__name__)
@@ -576,8 +577,11 @@ def release_tasks(worker: str) -> int:
     return released
 
 
-def retry_task(task_id: int) -> bool:
-    """Queue a failed task again with a fresh set of attempts (see can_retry)."""
+def retry_task(task_id: int, actor_id: Optional[int] = None) -> bool:
+    """Queue a failed task again with a fresh set of attempts (see can_retry).
+
+    The retry is written to the audit trail as ``retry_task`` by ``actor_id``.
+    """
     kinds = sorted(kind for kind, spec in TASK_KINDS.items() if spec.admin_retry)
     with db_connection() as conn:
         cursor = conn.cursor()
@@ -595,6 +599,11 @@ def retry_task(task_id: int) -> bool:
             (task_id, kinds),
         )
         retried = cursor.rowcount == 1
+        if retried:
+            audit_trail.record(
+                cursor, "retry_task", entity_type="background_task", entity_id=task_id,
+                actor_id=actor_id,
+            )
         conn.commit()
     if retried:
         wake()

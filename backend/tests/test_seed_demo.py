@@ -121,3 +121,48 @@ def test_demo_staff_need_their_sector(seed_demo, monkeypatch):
 
     with pytest.raises(SystemExit, match="Engineering"):
         seed_demo.create_staff()
+
+
+def test_a_reset_empties_the_trail_and_records_one_entry_saying_so(seed_demo, monkeypatch):
+    from contextlib import contextmanager
+
+    executed = []
+
+    class Cursor:
+        rowcount = 0
+
+        def execute(self, query, params=None):
+            executed.append((" ".join(str(query).split()), params))
+            self.rowcount = 2 if query.startswith("DELETE") else 0
+
+        @staticmethod
+        def fetchall():
+            return []
+
+    class Connection:
+        cursor_instance = Cursor()
+        commits = 0
+
+        def cursor(self):
+            return self.cursor_instance
+
+        def commit(self):
+            Connection.commits += 1
+
+    @contextmanager
+    def connection():
+        yield Connection()
+
+    monkeypatch.setattr(seed_demo, "db_connection", connection)
+
+    seed_demo.reset()
+
+    deletes = [sql for sql, _params in executed if sql.startswith("DELETE")]
+    assert "DELETE FROM audit_log" in deletes
+    (entry,) = [params for sql, params in executed if "INSERT INTO audit_log" in sql]
+    # Made by the system (no staff user), after every delete, in the same commit.
+    assert entry[0] is None and entry[2] == "demo_reset"
+    assert [sql for sql, _params in executed][-1].startswith("INSERT INTO audit_log")
+    deleted = __import__("json").loads(entry[5])["deleted_rows"]
+    assert deleted["audit_log"] == 2 and deleted["demo_accounts"] == 2
+    assert Connection.commits == 1

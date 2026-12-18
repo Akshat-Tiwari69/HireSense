@@ -90,10 +90,13 @@ def test_sector_scoped_staff_requires_sector_id(monkeypatch, role):
 def test_staff_provisioning_persists_and_returns_sector_id(monkeypatch):
     class Cursor:
         insert_params = None
+        audit_params = None
 
         def execute(self, query, params=None):
-            if str(query).lstrip().startswith("INSERT"):
+            if "INSERT INTO users" in str(query):
                 self.insert_params = params
+            elif "INSERT INTO audit_log" in str(query):
+                self.audit_params = params
 
         @staticmethod
         def fetchone():
@@ -135,6 +138,10 @@ def test_staff_provisioning_persists_and_returns_sector_id(monkeypatch):
     assert response.status_code == 201
     assert response.get_json()["data"]["sector_id"] == 12
     assert connection.cursor_instance.insert_params[-1] == 12
+    # The same transaction audits the new account, without its password.
+    audit = connection.cursor_instance.audit_params
+    assert audit[0] == 7 and audit[2:5] == ("create_user", "user", 23)
+    assert "password" not in audit[5]
 
 
 def test_staff_listing_returns_sector_id(monkeypatch):

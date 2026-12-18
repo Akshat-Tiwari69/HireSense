@@ -89,3 +89,16 @@ export const formatLocalDate = (value) => {
   if (!date) return null;
   return date.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 };
+
+// A local calendar day ("2026-12-15") as the instants, in ISO 8601 UTC, where
+// it starts and where the next day starts. The next day is counted on the
+// calendar, because a day with a clock change is not 24 hours long.
+export const localDayBoundsToIso = (day) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || '');
+  if (!match) return null;
+  const [year, month, date] = match.slice(1).map(Number);
+  const start = new Date(year, month - 1, date);
+  if (start.getMonth() !== month - 1 || start.getDate() !== date) return null;
+  const end = new Date(year, month - 1, date + 1);
+  return { start: start.toISOString(), end: end.toISOString() };
+};

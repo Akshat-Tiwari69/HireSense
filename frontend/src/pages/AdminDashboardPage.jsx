@@ -57,7 +57,6 @@ const AdminDashboardPage = () => {
   const [sectorModalOpen, setSectorModalOpen] = useState(false);
   const [sectorForm, setSectorForm] = useState({ name: '', description: '', email_alias: '' });
   const [matchingCandidate, setMatchingCandidate] = useState(null);
-  const [auditLogs, setAuditLogs] = useState([]);
   const [analytics, setAnalytics] = useState({ candidates: {}, assessments: {} });
   const [loading, setLoading] = useState(true);
   const fetchAllDataRef = useRef(null);
@@ -468,15 +467,6 @@ const AdminDashboardPage = () => {
     }
   };
 
-  const fetchAuditLog = async () => {
-    try {
-      const res = await api.get('/api/jobs/audit-log?limit=50');
-      setAuditLogs(res.data.data || []);
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Error', description: 'Failed to load audit log' });
-    }
-  };
-
   const fetchAnalytics = async () => {
     try {
       const res = await api.get('/api/admin/analytics');
@@ -551,7 +541,7 @@ const AdminDashboardPage = () => {
               <ListChecks className="mr-2 h-4 w-4" />
               Tasks
             </TabsTrigger>
-            <TabsTrigger value="audit-log" onClick={fetchAuditLog}>
+            <TabsTrigger value="audit-log">
               <Shield className="mr-2 h-4 w-4" />
               Audit trail
             </TabsTrigger>
@@ -658,9 +648,7 @@ const AdminDashboardPage = () => {
 
           <TasksTab />
 
-          <AuditLogTab
-            auditLogs={auditLogs}
-          />
+          <AuditLogTab />
 
         </Tabs>
 

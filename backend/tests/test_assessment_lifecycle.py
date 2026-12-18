@@ -307,6 +307,7 @@ def test_schedule_creation_persists_job_token_and_candidate_state(monkeypatch):
             },
             {"contains": "INSERT INTO scheduled_assessments", "fetchone": (7,)},
             {"contains": "UPDATE candidates", "rowcount": 1},
+            {"contains": "INSERT INTO audit_log"},
         ],
     )
 
@@ -330,6 +331,13 @@ def test_schedule_creation_persists_job_token_and_candidate_state(monkeypatch):
     assert insert_params[-1] == hashlib.sha256(b"secure-token").hexdigest()
     assert "secure-token" not in insert_params
     assert connection.cursor_instance.executions[4][1] == (3,)
+    # The scheduling interviewer is audited in the same commit, without the token.
+    audit = connection.cursor_instance.executions[5][1]
+    assert audit[0] == 5 and audit[2:5] == ("schedule_assessment", "scheduled_assessment", 7)
+    assert json.loads(audit[5])["changes"] == {
+        "candidate_status": {"from": "applied", "to": "under_review"}
+    }
+    assert "secure-token" not in audit[5]
     assert connection.commits == 1
     assert not connection.cursor_instance.steps
 
@@ -349,6 +357,7 @@ def test_failed_invitation_cancels_schedule_and_invalidates_token(monkeypatch):
             },
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
+            {"contains": "INSERT INTO audit_log", "rowcount": 1},
         ],
     )
 
@@ -364,6 +373,11 @@ def test_failed_invitation_cancels_schedule_and_invalidates_token(monkeypatch):
     candidate_sql, candidate_params = connection.cursor_instance.executions[2]
     assert "status = 'applied'" in candidate_sql
     assert candidate_params == (3,)
+    # The undone schedule is in the trail, under the interviewer who made it.
+    audit = connection.cursor_instance.executions[3][1]
+    assert audit[0] == 5 and audit[2:5] == ("cancel_assessment", "scheduled_assessment", 7)
+    assert json.loads(audit[5])["reason"] == "invitation_not_delivered"
+    assert "discarded-replacement-token" not in audit[5]
     assert connection.commits == 1
     assert not connection.cursor_instance.steps
 
@@ -491,6 +505,7 @@ def test_prestart_rejection_cancels_schedule_and_candidate_atomically(monkeypatc
             },
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
+            {"contains": "INSERT INTO audit_log"},
         ],
     )
 
@@ -505,6 +520,12 @@ def test_prestart_rejection_cancels_schedule_and_candidate_atomically(monkeypatc
     assert connection.cursor_instance.executions[0][1] == (3, 5)
     assert connection.cursor_instance.executions[1][1] == (7,)
     assert connection.cursor_instance.executions[2][1] == (3,)
+    audit = connection.cursor_instance.executions[3][1]
+    assert audit[0] == 5 and audit[2:5] == ("reject_candidate", "candidate", 3)
+    assert json.loads(audit[5]) == {
+        "cancelled_scheduled_assessment_id": 7,
+        "changes": {"status": {"from": "under_review", "to": "rejected"}},
+    }
     assert connection.commits == 1
     assert not connection.cursor_instance.steps
 
@@ -559,6 +580,7 @@ def test_applicant_with_no_active_schedule_can_be_rejected(monkeypatch, schedule
                 "contains": "UPDATE candidates c SET status = 'rejected'",
                 "rowcount": 1,
             },
+            {"contains": "INSERT INTO audit_log"},
         ],
     )
 
@@ -710,10 +732,11 @@ def test_final_decision_updates_assessment_and_candidate_in_one_commit(monkeypat
             },
             {"contains": "UPDATE assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
+            {"contains": "INSERT INTO audit_log"},
         ],
     )
 
-    result = assessment_db.record_final_decision(9, "hire", "Approved")
+    result = assessment_db.record_final_decision(9, "hire", "Approved", actor_id=5)
 
     assert result == {
         "assessment_id": 9,
@@ -735,6 +758,17 @@ def test_final_decision_updates_assessment_and_candidate_in_one_commit(monkeypat
         9,
     )
     assert connection.cursor_instance.executions[2][1] == ("hired", 3)
+    audit = connection.cursor_instance.executions[3][1]
+    assert audit[0] == 5 and audit[2:5] == ("final_decision", "assessment", 9)
+    assert json.loads(audit[5]) == {
+        "candidate_id": 3,
+        "decision": "Hire",
+        "changes": {
+            "final_decision": {"from": "Recommend for Hire", "to": "Hire"},
+            "final_rationale": "changed",
+            "candidate_status": {"from": "completed", "to": "hired"},
+        },
+    }
     assert connection.commits == 1
     assert not connection.cursor_instance.steps
 

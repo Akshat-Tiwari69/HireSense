@@ -10,6 +10,7 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from db_config import db_connection, get_connection, return_connection
 from admin_middleware import require_admin_role
+import audit_trail
 from assessment_db import (
     START_WINDOW_MINUTES,
     generate_assessment_token,
@@ -28,6 +29,11 @@ _CANDIDATE_STATUSES = {
     'rejected', 'completed', 'hired',
 }
 _SHORTLIST_STATUSES = {'High Match', 'Potential', 'Reject'}
+_AUDITED_CANDIDATE_FIELDS = (
+    'name', 'email', 'phone', 'status', 'shortlist_status', 'match_score',
+)
+# The audit trail says that contact details changed, never what they were.
+_CONTACT_FIELDS = ('name', 'email', 'phone')
 
 
 def _remove_upload_file(stored_path):
@@ -226,6 +232,16 @@ def update_candidate(candidate_id):
 
         conn = get_connection()
         cursor = conn.cursor()
+        cursor.execute(
+            f"SELECT {', '.join(_AUDITED_CANDIDATE_FIELDS)} FROM candidates "  # noqa: S608
+            "WHERE id = %s FOR UPDATE",
+            (candidate_id,),
+        )
+        before = cursor.fetchone()
+        if before is None:
+            conn.rollback()
+            return jsonify({'status': 'error', 'message': 'Candidate not found'}), 404
+        updated = dict(zip(field_names, values))
         values.append(candidate_id)
         set_clause = psql.SQL(', ').join(
             [psql.SQL("{} = %s").format(psql.Identifier(f)) for f in field_names]
@@ -237,6 +253,15 @@ def update_candidate(candidate_id):
         if cursor.rowcount == 0:
             conn.rollback()
             return jsonify({'status': 'error', 'message': 'Candidate not found'}), 404
+        candidate_changes = audit_trail.changes(
+            dict(zip(_AUDITED_CANDIDATE_FIELDS, before)), updated,
+            hidden=_CONTACT_FIELDS,
+        )
+        if candidate_changes:
+            audit_trail.record(
+                cursor, 'update_candidate', entity_type='candidate', entity_id=candidate_id,
+                actor_id=get_jwt_identity(), changes=candidate_changes,
+            )
         conn.commit()
 
         logger.info(f"[ADMIN ACTION] {admin_email} successfully updated candidate ID: {candidate_id}")
@@ -267,7 +292,8 @@ def delete_candidate(candidate_id):
         with db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT resume_path FROM candidates WHERE id = %s FOR UPDATE",
+                "SELECT resume_path, status, applied_job_id FROM candidates "
+                "WHERE id = %s FOR UPDATE",
                 (candidate_id,),
             )
             candidate = cursor.fetchone()
@@ -291,6 +317,16 @@ def delete_candidate(candidate_id):
                 admin_id, candidate_id,
             )
             cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate_id,))
+            # Who deleted which application, but nothing that identifies the person.
+            audit_trail.record(
+                cursor, 'delete_candidate', entity_type='candidate', entity_id=candidate_id,
+                actor_id=admin_id,
+                details={
+                    'status': candidate[1],
+                    'applied_job_id': candidate[2],
+                    'evidence_files': len(evidence_paths),
+                },
+            )
             # An application created from a confirmed match shares its resume file.
             cursor.execute(
                 "SELECT EXISTS (SELECT 1 FROM candidates WHERE resume_path = %s)",
@@ -321,7 +357,7 @@ def reset_candidate_status(candidate_id):
         with db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT name FROM candidates WHERE id = %s FOR UPDATE",
+                "SELECT name, status FROM candidates WHERE id = %s FOR UPDATE",
                 (candidate_id,),
             )
             candidate = cursor.fetchone()
@@ -376,14 +412,22 @@ def reset_candidate_status(candidate_id):
                 SET status = 'cancelled', access_token_hash = %s,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE candidate_id = %s AND status = 'scheduled'
+                RETURNING id
                 """,
                 (hash_assessment_token(generate_assessment_token()), candidate_id),
             )
+            cancelled = sorted(row[0] for row in cursor.fetchall())
             cursor.execute("""
                 UPDATE candidates
                 SET status = 'applied', updated_at = CURRENT_TIMESTAMP
                 WHERE id = %s
             """, (candidate_id,))
+            audit_trail.record(
+                cursor, 'reset_candidate', entity_type='candidate', entity_id=candidate_id,
+                actor_id=admin_id,
+                details={'cancelled_scheduled_assessment_ids': cancelled} if cancelled else None,
+                changes=audit_trail.changes({'status': candidate[1]}, {'status': 'applied'}),
+            )
             conn.commit()
 
         logger.info("[ADMIN ACTION] %s reset candidate ID %s to applied", admin_id, candidate_id)
