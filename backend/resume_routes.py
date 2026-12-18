@@ -14,7 +14,9 @@ import zipfile
 from pathlib import PurePosixPath
 from flask import Blueprint, request, jsonify, current_app
 from werkzeug.utils import secure_filename
+import audit_trail
 from background_tasks import enqueue as enqueue_task, wake as wake_task_runner
+from privacy_settings import APPLICATION_CONSENT_PURPOSES, PRIVACY_NOTICE_VERSION
 from resume_parser import job_skill_list
 from candidate_db import (
     DuplicateApplicationError,
@@ -249,6 +251,20 @@ def upload_resume():
     email = manual_email
     name = manual_name or _name_from_email(email) or "Candidate"
 
+    # Applying records consent to the notice the applicant read (#81).
+    notice_version = (request.form.get('privacy_notice_version') or '').strip()
+    if not notice_version:
+        return jsonify({
+            "status": "error",
+            "message": "Please read and agree to the candidate privacy notice before applying.",
+        }), 400
+    if notice_version != PRIVACY_NOTICE_VERSION:
+        return jsonify({
+            "status": "error",
+            "message": "The candidate privacy notice has changed. Reload the page, "
+                       "read it, and agree again.",
+        }), 409
+
     selected_job_id = request.form.get('job_id')
     if not selected_job_id:
         return jsonify({"status": "error", "message": "Please select a job position to apply for."}), 400
@@ -288,6 +304,15 @@ def upload_resume():
     # in the same transaction as the application, so the applicant gets an
     # answer at once and the hiring team sees "analysing" until it finishes.
     def queue_analysis(cursor, candidate_id):
+        # The consent record is saved with the application, or not at all.
+        audit_trail.record(
+            cursor, 'give_consent', entity_type='candidate', entity_id=candidate_id,
+            details={
+                'actor': 'candidate',
+                'notice_version': PRIVACY_NOTICE_VERSION,
+                'purposes': list(APPLICATION_CONSENT_PURPOSES),
+            },
+        )
         enqueue_task(
             'resume_analysis',
             payload={'fill_name': not manual_name},

@@ -14,6 +14,8 @@ Sub-module responsibilities:
   admin_content.py     — POST /bulk-upload, POST /ai-enhance,
                          question bank CRUD (/question-bank/*)
   admin_audit.py       — GET /audit-log (the audit trail, read-only)
+  admin_privacy.py     — a candidate's data summary, export and erase
+                         (/candidates/<id>/privacy, /export, /erase)
 """
 
 from flask import Blueprint
@@ -25,9 +27,11 @@ from admin_candidates import admin_candidates_bp
 from admin_analytics import admin_analytics_bp
 from admin_content import admin_content_bp
 from admin_audit import admin_audit_bp
+from admin_privacy import admin_privacy_bp
 
 admin_bp.register_blueprint(admin_users_bp)
 admin_bp.register_blueprint(admin_candidates_bp)
 admin_bp.register_blueprint(admin_analytics_bp)
 admin_bp.register_blueprint(admin_content_bp)
 admin_bp.register_blueprint(admin_audit_bp)
+admin_bp.register_blueprint(admin_privacy_bp)

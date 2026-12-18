@@ -43,6 +43,7 @@ from background_tasks import run_pending_tasks  # noqa: E402
 from db_config import db_connection  # noqa: E402
 from demo_mode import DEMO_ACCOUNTS  # noqa: E402
 from interviewee_answers import _resolve_correct_answer  # noqa: E402
+from privacy_settings import PRIVACY_NOTICE_VERSION  # noqa: E402
 from storage_config import get_upload_root, get_upload_subdirectory  # noqa: E402
 
 DEMO_EMAIL_SUFFIX = "@hiresense.demo"
@@ -369,6 +370,7 @@ def seed():
             candidate_id = api.call("post", "/api/resume/upload", data={
                 "file": (resume, f"{name.replace(' ', '_')}_Resume.docx"),
                 "job_id": str(job_ids[job_index]), "name": name, "email": email,
+                "privacy_notice_version": PRIVACY_NOTICE_VERSION,
             }, content_type="multipart/form-data")["candidate_id"]
         settle_tasks()  # the resume analysis
 

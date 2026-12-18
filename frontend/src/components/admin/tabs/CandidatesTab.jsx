@@ -6,7 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { TabsContent } from '../../ui/tabs';
 import ScreeningScore from '../../workspace/ScreeningScore';
 import StatusBadge from '../../workspace/StatusBadge';
-import { Briefcase, Edit, Loader2, RotateCcw, Search, Trash2, UserPlus } from 'lucide-react';
+import { Briefcase, Edit, FileArchive, Loader2, RotateCcw, Search, Trash2, UserPlus } from 'lucide-react';
 
 const scoreClassName = (score) => {
   if (score >= 75) return 'text-emerald-700';
@@ -28,6 +28,7 @@ const CandidatesTab = ({
   handleResetCandidateStatus,
   handleMatchCandidate,
   handleDeleteCandidate,
+  openCandidatePrivacy,
 }) => (
   <TabsContent value="candidates">
     <Card>
@@ -143,6 +144,16 @@ const CandidatesTab = ({
                           title="Match to open roles"
                         >
                           {matchingCandidate === candidate.id ? <Loader2 className="animate-spin" /> : <Briefcase />}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => openCandidatePrivacy(candidate)}
+                          aria-label={`Copy or erase ${candidateName}'s data`}
+                          title="Copy or erase this person's data"
+                        >
+                          <FileArchive />
                         </Button>
                         <Button
                           type="button"

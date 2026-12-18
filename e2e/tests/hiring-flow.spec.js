@@ -71,6 +71,7 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
         'B.Tech in Computer Science',
       ]),
     });
+    await page.getByRole('checkbox', { name: /candidate privacy notice/ }).check();
     await page.getByRole('button', { name: 'Submit application' }).click();
     await expect(page.getByText('Application received')).toBeVisible();
     await expect(page.getByRole('heading', { name: `Thank you, ${candidate.name}.` })).toBeVisible();
@@ -174,11 +175,32 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
     await expect(decision).toContainText('final rationale changed');
     await expect(decision).toContainText('Mozilla/5.0');
 
+    await expect(latest('give consent')).toContainText('Candidate');
+
     await admin.getByRole('combobox', { name: 'Action' }).click();
     await admin.getByRole('option', { name: 'final decision' }).click();
     await admin.getByRole('button', { name: 'Apply filters' }).click();
     await expect(trail.getByRole('row').filter({ hasText: 'claim assessment' })).toHaveCount(0);
     await expect(latest('final decision')).toContainText(STAFF.interviewer.email);
+  });
+
+  await test.step('the admin gives the candidate a copy of their data, then erases it', async () => {
+    await admin.getByRole('tab', { name: 'Candidates' }).click();
+    await admin.getByRole('button', { name: `Copy or erase ${candidate.name}'s data` }).click();
+    const dialog = admin.getByRole('dialog', { name: 'Candidate data' });
+    await expect(dialog).toContainText(candidate.email);
+    await expect(dialog).toContainText('1 assessment');
+    await expect(dialog).toContainText('Agreed to the privacy notice version');
+
+    const download = admin.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Download a copy' }).click();
+    expect((await download).suggestedFilename()).toMatch(/^hiresense-candidate-\d+-export\.zip$/);
+
+    await dialog.getByLabel(`Type ${candidate.email} to confirm`).fill(candidate.email);
+    await dialog.getByRole('button', { name: /Erase all of this person/ }).click();
+    await expect(dialog).toBeHidden();
+    await expect(admin.getByText('Candidate data erased')).toBeVisible();
+    await expect(admin.getByRole('button', { name: `Copy or erase ${candidate.name}'s data` })).toHaveCount(0);
   });
 
   for (const check of errorChecks) check();

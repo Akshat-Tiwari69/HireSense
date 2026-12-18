@@ -284,6 +284,32 @@ loop nothing, and documents are still read at most
 default, while other requests kept answering in a few milliseconds (median
 3 ms, 95th percentile 15 ms). The demo seeder runs due tasks itself.
 
+## Candidate data
+
+Candidates agree to the privacy notice (`/privacy`) when they apply, and each
+application stores that agreement in the audit trail with the notice's version
+(`backend/privacy_settings.py`; a test keeps the frontend's copy equal). Change
+the version whenever the notice's text changes.
+
+Every hour the background runner deletes candidate files whose time is up, and
+writes each purge to the audit trail. Both settings in
+`/etc/hiresense/hiresense.env` are optional; 0 keeps the files until an admin
+erases them, and the backend refuses to start with a value outside 0-3650:
+
+| Setting | Default | Deleted |
+| --- | --- | --- |
+| `RETENTION_EVIDENCE_DAYS` | 90 | Proctoring screenshots, that many days after the application closed (hired or rejected); the integrity events stay |
+| `RETENTION_RESUME_DAYS` | 365 | Resume files, that many days after the application last changed; the application and its screening stay |
+
+The notice shows the periods in force. To answer a candidate's request, an
+admin opens **Candidates**, finds an application from them and uses the
+archive button: it covers every application from that email address. **Download
+a copy** gives a ZIP of data.json with their files; **Erase** needs the email
+typed back, deletes the applications with everything linked to them and the
+emails logged to that address, and clears the IP address and browser from the
+candidate's own audit entries. Backups still hold erased data until they
+expire (see [Backups](#backups)).
+
 ## Code runner
 
 Coding questions run candidate code in `deploy/runner/hiresense_runner.py`, a

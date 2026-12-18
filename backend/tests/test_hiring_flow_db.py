@@ -28,6 +28,8 @@ import pytest
 from docx import Document
 from werkzeug.security import generate_password_hash
 
+from privacy_settings import PRIVACY_NOTICE_VERSION
+
 OWNER_URL = os.environ.get("HIRESENSE_TEST_DATABASE_URL", "")
 APP_URL = os.environ.get("HIRESENSE_TEST_APP_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(
@@ -170,6 +172,7 @@ def test_a_candidate_goes_from_application_to_hire(flow):
     response = client.post("/api/resume/upload", data={
         "file": (_resume("Meera Iyer", email), "Meera_Iyer_Resume.docx"),
         "job_id": str(flow["job_id"]), "name": "Meera Iyer", "email": email,
+        "privacy_notice_version": PRIVACY_NOTICE_VERSION,
     }, content_type="multipart/form-data")
     assert response.status_code == 200, response.get_json()
     candidate_id = response.get_json()["data"]["candidate_id"]
@@ -178,6 +181,10 @@ def test_a_candidate_goes_from_application_to_hire(flow):
     assert candidate["applied_job_id"] == flow["job_id"]
     assert candidate["sector_id"] == flow["sector_a"]  # the role's sector decides who reviews it
     assert os.path.isfile(candidate["resume_path"])
+    # Applying recorded consent to the notice the applicant read.
+    consent = _one("SELECT details FROM audit_log WHERE action = 'give_consent' AND entity_id = %s",
+                   (candidate_id,))
+    assert consent["details"]["notice_version"] == PRIVACY_NOTICE_VERSION
     drain("resume_analysis")
     assert _one("SELECT status FROM background_tasks WHERE kind = 'resume_analysis' AND subject_id = %s",
                 (candidate_id,))[0] == "succeeded"
@@ -185,6 +192,7 @@ def test_a_candidate_goes_from_application_to_hire(flow):
     duplicate = client.post("/api/resume/upload", data={
         "file": (_resume("Meera Iyer", email), "again.docx"),
         "job_id": str(flow["job_id"]), "name": "Meera Iyer", "email": email,
+        "privacy_notice_version": PRIVACY_NOTICE_VERSION,
     }, content_type="multipart/form-data")
     assert duplicate.status_code == 409
 

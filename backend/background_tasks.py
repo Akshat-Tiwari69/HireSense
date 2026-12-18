@@ -58,6 +58,8 @@ POLL_SECONDS = 5
 HEARTBEAT_SECONDS = 20
 STALE_AFTER_SECONDS = 120
 MAINTENANCE_SECONDS = 60
+# How often expired candidate data is purged (data_retention.py, #81).
+RETENTION_SWEEP_SECONDS = 3600
 RETENTION_DAYS = 30
 BACKOFF_BASE_SECONDS = 30
 BACKOFF_MAX_SECONDS = 3600
@@ -653,6 +655,7 @@ class TaskRunner:
         # so it can be smaller than either interval on a fresh machine.
         self._last_heartbeat = float("-inf")
         self._last_maintenance = float("-inf")
+        self._last_retention = float("-inf")
 
     def wake(self) -> None:
         self._wake.set()
@@ -670,7 +673,21 @@ class TaskRunner:
         if now - self._last_maintenance >= MAINTENANCE_SECONDS:
             self._last_maintenance = now
             run_maintenance()
+        if now - self._last_retention >= RETENTION_SWEEP_SECONDS:
+            self._last_retention = now
+            self.purge_expired_data()
         self.fill_slots()
+
+    @staticmethod
+    def purge_expired_data() -> None:
+        """Delete candidate data past its retention period (data_retention.py)."""
+        from data_retention import run_retention
+
+        try:
+            run_retention()
+        except Exception:
+            # The next sweep tries again; queued work must not wait for it.
+            logger.exception("[RETENTION] Could not purge expired candidate data")
 
     def fill_slots(self) -> None:
         while not self._stopping:

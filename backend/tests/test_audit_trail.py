@@ -104,16 +104,36 @@ def _sql_statements_in(path):
     return " ".join(path.read_text().split())
 
 
+_CHANGES_AN_ENTRY = re.compile(
+    r"\b(UPDATE\s+audit_log|DELETE\s+FROM\s+audit_log|TRUNCATE\s+(TABLE\s+)?audit_log)\b", re.IGNORECASE
+)
+
+
 def test_no_backend_code_changes_or_removes_an_audit_entry():
     offenders = []
     for path in sorted(BACKEND.rglob("*.py")):
         if "tests" in path.parts or "__pycache__" in path.parts:
             continue
-        text = _sql_statements_in(path)
-        if re.search(r"\b(UPDATE\s+audit_log|DELETE\s+FROM\s+audit_log|TRUNCATE\s+(TABLE\s+)?audit_log)\b",
-                     text, re.IGNORECASE):
+        if path == BACKEND / "audit_trail.py":
+            continue  # its one UPDATE is checked below
+        if _CHANGES_AN_ENTRY.search(_sql_statements_in(path)):
             offenders.append(path.name)
     assert offenders == []
+
+
+def test_erasing_a_candidate_clears_only_the_network_details_of_their_own_entries():
+    text = _sql_statements_in(BACKEND / "audit_trail.py")
+    assert [match.group(0) for match in _CHANGES_AN_ENTRY.finditer(text)] == ["UPDATE audit_log"]
+    (assignments,) = re.findall(r"UPDATE audit_log SET (.*?) WHERE", text)
+    assert assignments == "ip_address = NULL, details = details - 'user_agent'"
+    assert "WHERE details->>'actor' = 'candidate'" in text
+
+    cursor = RecordingCursor()
+    cursor.rowcount = 2
+    assert audit_trail.forget_candidate_network_details(
+        cursor, candidate_ids=(3, 4), assessment_ids=()
+    ) == 2
+    assert cursor.executions[0][1] == ([3, 4], [])
 
 
 def test_the_audit_routes_only_read():

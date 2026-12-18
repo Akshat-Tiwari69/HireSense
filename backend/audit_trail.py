@@ -15,9 +15,11 @@ hash are dropped from the details at any depth, and fields passed as
 ``hidden`` to changes() show only that they changed.
 
 Entries are only ever inserted. GET /api/admin/audit-log reads them, and no
-code updates or deletes them (tests/test_audit_trail.py checks this). Deleting
-a staff account keeps its entries: they keep the email, and only the link to
-the account is cleared.
+code deletes them or changes what they say (tests/test_audit_trail.py checks
+this). The one exception is forget_candidate_network_details(): erasing a
+candidate's data (#81) clears the IP address and browser from the entries the
+candidate made, and keeps what they did. Deleting a staff account keeps its
+entries: they keep the email, and only the link to the account is cleared.
 """
 
 from __future__ import annotations
@@ -130,3 +132,24 @@ def record(
             ip_address or request_ip,
         ),
     )
+
+
+def forget_candidate_network_details(cursor, *, candidate_ids, assessment_ids) -> int:
+    """Clear the IP address and browser from a candidate's own entries.
+
+    Used only when an admin erases the candidate's data, in that transaction:
+    the entries still show what the candidate agreed to, and when, but no
+    longer where from. Returns how many entries changed.
+    """
+    cursor.execute(
+        """
+        UPDATE audit_log
+        SET ip_address = NULL, details = details - 'user_agent'
+        WHERE details->>'actor' = 'candidate'
+          AND ((entity_type = 'candidate' AND entity_id = ANY(%s::int[]))
+            OR (entity_type = 'assessment' AND entity_id = ANY(%s::int[])))
+          AND (ip_address IS NOT NULL OR details ? 'user_agent')
+        """,
+        (list(candidate_ids), list(assessment_ids)),
+    )
+    return cursor.rowcount
