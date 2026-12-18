@@ -51,6 +51,9 @@ closes.
   ([#69](https://github.com/Akshat-Tiwari69/HireSense/issues/69)).
 - A license file, security policy, contributing guide, issue and pull request
   templates and this changelog ([#80](https://github.com/Akshat-Tiwari69/HireSense/issues/80)).
+- Face checks in the candidate's browser (no face, more than one face), and
+  copy, cut, paste and window focus events, named in the assessment rules
+  ([#54](https://github.com/Akshat-Tiwari69/HireSense/pull/54)).
 
 ### Changed
 

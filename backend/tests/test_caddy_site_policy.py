@@ -193,7 +193,7 @@ def _replace(old, new):
 
 ALLOWED = {
     "unchanged": BASE,
-    "CSP for WebAssembly": _replace("script-src 'self';", "script-src 'self' 'wasm-unsafe-eval';"),
+    "a CSP change": _replace("script-src 'self' 'wasm-unsafe-eval';", "script-src 'self';"),
     "another header": _replace('X-Frame-Options "DENY"',
                                'X-Frame-Options "DENY"\n\t\tCross-Origin-Opener-Policy "same-origin"'),
     "a redirect from http": BASE + f"\nhttp://{HOST} {{\n\tredir https://{HOST}{{uri}}\n}}\n",
@@ -281,5 +281,5 @@ def test_real_caddy_names_the_installed_host(installed, capsys):
 def test_as_root_caddy_reads_the_files_as_nobody(installed):
     # A pipe that root makes cannot be reopened through /dev/stdin by another user.
     candidate = installed.parent / "candidate.caddy"
-    candidate.write_text(ALLOWED["CSP for WebAssembly"])
+    candidate.write_text(ALLOWED["a CSP change"])
     assert policy.check(installed, candidate, caddy=CADDY, run_as="nobody") == []

@@ -41,7 +41,7 @@ MAX_SCORED_TEST_CASES = 10
 # The rules are worded in frontend/src/components/assessment/AssessmentLobby.jsx:
 # change this version whenever that wording changes, so each recorded acceptance
 # names the text the candidate saw.
-ASSESSMENT_RULES_VERSION = '2026-12-14'
+ASSESSMENT_RULES_VERSION = '2026-12-19'
 RULES_ACCEPTANCE_ACTION = 'accept_assessment_rules'
 
 

@@ -1,9 +1,11 @@
 import {
-  fireEvent, render, screen, waitFor, within,
+  act, fireEvent, render, screen, waitFor, within,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { EditorView } from '@codemirror/view';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach, beforeEach, describe, expect, it, onTestFinished, vi,
+} from 'vitest';
 
 import AssessmentPage from './AssessmentPage';
 import { loadCodeDraft, saveCodeDraft } from '../lib/codeDrafts';
@@ -27,6 +29,27 @@ vi.mock('../hooks/useProctorStream', () => ({
     ...proctorStream.current,
   }),
 }));
+
+// The detector has its own tests; the page decides when it runs and what an
+// event becomes.
+const faceDetection = vi.hoisted(() => ({ status: 'idle', calls: [] }));
+
+vi.mock('../hooks/useFaceDetection', () => ({
+  useFaceDetection: (videoRef, enabled, onEvent) => {
+    faceDetection.calls.push({ videoRef, enabled, onEvent });
+    return faceDetection.status;
+  },
+}));
+
+// A stand-in for the browser's clipboard data in a copy, cut or paste event.
+const clipboardData = (text = '') => {
+  const data = new Map(text ? [['text/plain', text]] : []);
+  return {
+    getData: (type) => data.get(type) || '',
+    setData: (type, value) => data.set(type, value),
+    clearData: () => data.clear(),
+  };
+};
 
 const START_URL = '/api/interviewee/assessment/start';
 
@@ -99,6 +122,8 @@ describe('AssessmentPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     proctorStream.current = {};
+    faceDetection.status = 'idle';
+    faceDetection.calls = [];
     window.sessionStorage.setItem('assessmentToken', 'candidate-token');
     window.localStorage.clear();
   });
@@ -116,6 +141,117 @@ describe('AssessmentPage', () => {
       '/api/interviewee/assessment/99/violation',
       expect.objectContaining({ violation_type: 'camera_interrupted', severity: 'high' }),
     ]);
+  });
+
+  it('runs face checks only while a proctored camera is live, and records what they find', async () => {
+    vi.spyOn(window.HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    vi.spyOn(window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() });
+    vi.spyOn(window.HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,c25hcHNob3Q=');
+    proctorStream.current = { mediaStream: { id: 'camera' }, isStreaming: true };
+    resumeWith(session({ is_resume: true, proctoring_enabled: true }));
+    renderPage();
+
+    const preview = await screen.findByLabelText('Your camera preview');
+    Object.defineProperties(preview, { videoWidth: { value: 640 }, videoHeight: { value: 480 } });
+    await waitFor(() => expect(faceDetection.calls.at(-1).enabled).toBe(true));
+    expect(faceDetection.calls.at(-1).videoRef.current).toBe(preview);
+    expect(screen.getByText(/face presence, tab and window focus, and copy or paste actions are monitored/)).toBeInTheDocument();
+
+    const { onEvent } = faceDetection.calls.at(-1);
+    await act(async () => onEvent({ type: 'no_face', severity: 'high', description: 'No face was visible.' }));
+    await act(async () => onEvent({ type: 'face_detection_unavailable', severity: 'low', description: 'Could not start.' }));
+
+    await waitFor(() => expect(violationPosts()).toHaveLength(2));
+    expect(violationPosts()[0][1]).toEqual({
+      violation_type: 'no_face',
+      description: 'No face was visible.',
+      severity: 'high',
+      screenshot: 'data:image/jpeg;base64,c25hcHNob3Q=',
+    });
+    // Nothing on camera explains a detector that cannot start, so no snapshot.
+    expect(violationPosts()[1][1]).toMatchObject({ violation_type: 'face_detection_unavailable', screenshot: null });
+    vi.restoreAllMocks();
+  });
+
+  it('tells the candidate when face checks cannot run', async () => {
+    faceDetection.status = 'unavailable';
+    resumeWith(session({ is_resume: true, proctoring_enabled: true }));
+    renderPage();
+
+    expect(await screen.findByText(/Face checks are unavailable in this browser/)).toBeInTheDocument();
+    // Without a live camera the detector is never switched on.
+    expect(faceDetection.calls.every(({ enabled }) => enabled === false)).toBe(true);
+  });
+
+  it('records copy and paste without their text, and tells a paste from the page from one from elsewhere', async () => {
+    // jsdom has no layout, and the code editor measures text after a paste.
+    window.Range.prototype.getClientRects = () => Object.assign([], { item: () => null });
+    onTestFinished(() => { delete window.Range.prototype.getClientRects; });
+    resumeWith(codingSession());
+    renderPage();
+
+    const editor = await screen.findByRole('textbox', { name: 'Code solution' });
+    const view = EditorView.findFromDOM(editor);
+    act(() => {
+      view.focus();
+      view.dispatch({ selection: { anchor: 0, head: 3 } });
+    });
+    fireEvent.copy(editor, { clipboardData: clipboardData() });
+    fireEvent.paste(editor, { clipboardData: clipboardData('def') });
+    fireEvent.paste(editor, { clipboardData: clipboardData('print(secret_answer)') });
+    // A second paste from elsewhere inside ten seconds is not recorded again.
+    fireEvent.paste(editor, { clipboardData: clipboardData('another_answer = 1') });
+
+    await waitFor(() => expect(violationPosts()).toHaveLength(3));
+    expect(violationPosts().map(([, body]) => [body.severity, body.description])).toEqual([
+      ['low', 'Copied text from the code editor (3 characters).'],
+      ['low', 'Pasted text into the code editor (3 characters) that was copied on the assessment page.'],
+      ['medium', 'Pasted text into the code editor (20 characters) that was not copied on the assessment page.'],
+    ]);
+    expect(violationPosts().every(([, body]) => body.violation_type === 'copy_paste' && body.screenshot === null)).toBe(true);
+    expect(JSON.stringify(violationPosts())).not.toMatch(/secret_answer|another_answer/);
+  });
+
+  it('records copying from the page outside the code editor', async () => {
+    resumeWith(session({ is_resume: true }));
+    renderPage();
+
+    const question = await screen.findByText('Which structure is first in, first out?');
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'first in, first out' });
+    fireEvent.copy(question, { clipboardData: clipboardData() });
+    vi.restoreAllMocks();
+
+    await waitFor(() => expect(violationPosts()).toHaveLength(1));
+    expect(violationPosts()[0][1]).toMatchObject({
+      violation_type: 'copy_paste',
+      severity: 'low',
+      description: 'Copied text from the assessment page (19 characters).',
+    });
+  });
+
+  it('records the window losing focus while the assessment stays visible, but not a tab switch', async () => {
+    resumeWith(session({ is_resume: true }));
+    renderPage();
+    await screen.findByText('Which structure is first in, first out?');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+
+    // Switching tabs hides the page; that is recorded as tab_hidden instead.
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    fireEvent.blur(window);
+    await new Promise((resolve) => { setTimeout(resolve, 300); });
+    expect(violationPosts()).toEqual([]);
+    visibility.mockRestore();
+
+    fireEvent.blur(window);
+    await waitFor(() => expect(violationPosts()).toHaveLength(1));
+    expect(violationPosts()[0][1]).toMatchObject({ violation_type: 'focus_lost', severity: 'low', screenshot: null });
+
+    // Focus that came back before the check is not a loss.
+    hasFocus.mockReturnValue(true);
+    fireEvent.blur(window);
+    await new Promise((resolve) => { setTimeout(resolve, 300); });
+    expect(violationPosts()).toHaveLength(1);
+    hasFocus.mockRestore();
   });
 
   it('shows a failed video connection without recording it against the candidate', async () => {
