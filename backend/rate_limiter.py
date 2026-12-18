@@ -35,6 +35,14 @@ def _assessment_submission_key():
     return f"assessment:{assessment_id}:{token_key}"
 
 
+def _password_reset_address_key():
+    """Count reset emails per address, without keeping the address in the limiter."""
+    payload = request.get_json(silent=True)
+    email = payload.get('email') if isinstance(payload, dict) else None
+    address = email.strip().lower() if isinstance(email, str) else ''
+    return f"password-reset:{hashlib.sha256(address.encode('utf-8')).hexdigest()}"
+
+
 def _not_a_coding_submission():
     """Keep ordinary assessment autosaves outside the expensive-code quota."""
     payload = request.get_json(silent=True)
@@ -69,6 +77,18 @@ def init_rate_limiting(app):
     # Auth endpoints - stricter limits
     _limit_if_present(limiter, app, 'auth.login', "10 per minute")
     _limit_if_present(limiter, app, 'auth.demo_login', "20 per minute")
+    _limit_if_present(limiter, app, 'password.forgot_password', "5 per minute; 20 per hour")
+    # Whoever asks, one address gets at most 3 reset emails in 15 minutes, 6 a day.
+    _limit_if_present(
+        limiter,
+        app,
+        'password.forgot_password',
+        "3 per 15 minutes; 6 per day",
+        key_func=_password_reset_address_key,
+        override_defaults=False,
+    )
+    _limit_if_present(limiter, app, 'password.reset_password', "10 per minute")
+    _limit_if_present(limiter, app, 'password.change_password', "10 per minute; 30 per hour")
 
     # File upload - limited
     _limit_if_present(limiter, app, 'resume.upload_resume', "10 per hour")

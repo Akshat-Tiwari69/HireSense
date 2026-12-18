@@ -88,6 +88,10 @@ describe('AuditLogTab', () => {
         user_id: null, user_email: null, entity_type: null, entity_id: null, ip_address: null,
         details: { deleted_rows: { candidates: 12 } },
       }),
+      entry(0, 'request_password_reset', {
+        user_id: null, user_email: null, entity_type: 'user', entity_id: 5,
+        details: { actor: 'visitor', delivered: true },
+      }),
     ]));
     renderTab();
 
@@ -112,6 +116,10 @@ describe('AuditLogTab', () => {
 
     expect(rows[2]).toHaveTextContent('System');
     expect(rows[2]).toHaveTextContent('deleted rows: {"candidates":12}');
+
+    expect(rows[3]).toHaveTextContent('Signed-out visitor');
+    expect(rows[3]).toHaveTextContent('request password reset');
+    expect(rows[3]).toHaveTextContent('delivered: yes');
   });
 
   it('sends the chosen filters, with dates as whole days in the admin’s time zone', async () => {

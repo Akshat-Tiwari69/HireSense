@@ -206,6 +206,9 @@ app = add_security_headers(app)
 
 # Register authentication blueprint
 app.register_blueprint(auth_bp, url_prefix='/api/auth')
+# Forgotten and changed staff passwords (#69)
+from password_routes import password_bp
+app.register_blueprint(password_bp, url_prefix='/api/auth')
 
 # Register interviewer routes blueprint
 app.register_blueprint(interviewer_bp, url_prefix='/api/interviewer')

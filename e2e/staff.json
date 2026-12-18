@@ -1,5 +1,6 @@
 {
   "admin": { "email": "e2e.admin@hiresense.test", "name": "Esha Admin", "home": "/admin" },
   "interviewer": { "email": "e2e.interviewer@hiresense.test", "name": "Ishaan Interviewer", "home": "/dashboard" },
-  "proctor": { "email": "e2e.proctor@hiresense.test", "name": "Prisha Proctor", "home": "/proctor" }
+  "proctor": { "email": "e2e.proctor@hiresense.test", "name": "Prisha Proctor", "home": "/proctor" },
+  "super_admin": { "email": "e2e.owner@hiresense.test", "name": "Sana Owner", "home": "/admin" }
 }

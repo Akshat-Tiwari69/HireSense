@@ -629,6 +629,75 @@ This is an automated message. Please do not reply to this email.
             email_type="assessment_cancellation",
         )
 
+    def send_password_reset(
+        self,
+        staff_email: str,
+        staff_name: str,
+        reset_link: str,
+        valid_minutes: int,
+    ) -> bool:
+        """Send a staff member the link that sets a new password (#69).
+
+        The link carries a secret: it is never logged, and email_logs keeps
+        only the subject.
+        """
+        if not self._is_valid_http_url(reset_link):
+            self._safe_log_email(
+                staff_email, staff_name, "password_reset", "Reset your HireSense password",
+                "failed", "invalid reset link",
+            )
+            return False
+        staff_name = self._safe_display_name(staff_name)
+        link_html = escape(reset_link, quote=True)
+        html_body = f"""
+<!DOCTYPE html>
+<html>
+<body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
+    <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
+        <h2>Hello {escape(staff_name)},</h2>
+        <p>Someone asked to reset the password of your HireSense staff account.
+        To choose a new password, open this link within {valid_minutes} minutes:</p>
+        <p style="margin: 24px 0;">
+            <a href="{link_html}" style="background: #2563eb; color: #fff; padding: 12px 20px;
+               border-radius: 6px; text-decoration: none; display: inline-block;">Choose a new password</a>
+        </p>
+        <p>The link works once. Choosing a new password signs your account out
+        everywhere else.</p>
+        <p>If you did not ask for this, ignore this email: your password stays
+        the same.</p>
+        <p style="color: #777; font-size: 12px;">If the button does not work, copy
+        this address into your browser:<br>{link_html}</p>
+        <p style="color: #777; font-size: 12px;">This is an automated message.
+        Please do not reply to this email.</p>
+    </div>
+</body>
+</html>
+"""
+        text_body = f"""
+Hello {staff_name},
+
+Someone asked to reset the password of your HireSense staff account. To choose
+a new password, open this link within {valid_minutes} minutes:
+
+{reset_link}
+
+The link works once. Choosing a new password signs your account out everywhere
+else.
+
+If you did not ask for this, ignore this email: your password stays the same.
+
+---
+This is an automated message. Please do not reply to this email.
+"""
+        return self._send_email(
+            recipient_email=staff_email,
+            recipient_name=staff_name,
+            subject="Reset your HireSense password",
+            html_body=html_body,
+            text_body=text_body,
+            email_type="password_reset",
+        )
+
     def send_assessment_invitation(
         self,
         candidate_email: str,
@@ -1127,6 +1196,15 @@ def send_assessment_cancellation(
     """Send assessment cancellation notice - convenience function"""
     return get_email_service().send_assessment_cancellation(
         candidate_email, candidate_name, job_title=job_title
+    )
+
+
+def send_password_reset(
+    staff_email: str, staff_name: str, reset_link: str, valid_minutes: int
+) -> bool:
+    """Send a staff password reset link - convenience function"""
+    return get_email_service().send_password_reset(
+        staff_email, staff_name, reset_link, valid_minutes
     )
 
 

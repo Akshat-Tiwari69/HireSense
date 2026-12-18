@@ -121,6 +121,11 @@ active only where required for backward compatibility.
 - Staff JWTs are header-only. Each token carries the user's database update
   version; protected requests fail closed after account deletion, password
   change, or role change.
+- Staff reset a forgotten password from an emailed link (`password_reset.py`):
+  signed, valid for 30 minutes and once, and never stored. Asking for one gets
+  the same answer for every address, and the account is looked up only after
+  that answer. Changing a password needs the current one and ends every other
+  session. Demo mode sends no email, so reset is off there.
 - Assessment access tokens are capability secrets. Token-bearing path segments
   and invitation links are redacted from logs.
 - Resume and screenshot files live below `UPLOAD_FOLDER`, are path-contained,

@@ -78,8 +78,12 @@ def _record_login_timing(request_started, lookup_seconds, verify_seconds):
         )
 
 
-def _session_response(user):
-    """Issue a staff JWT carrying the role/sector claims used for RBAC."""
+def issue_session(user):
+    """A staff JWT carrying the role/sector claims used for RBAC, and the user it names.
+
+    The token is only valid while users.updated_at is unchanged, so any later
+    change to the account (a new password, a new role) ends it.
+    """
     access_token = create_access_token(
         identity=str(user['id']),  # JWT requires a string identity
         additional_claims={
@@ -89,19 +93,23 @@ def _session_response(user):
             'user_auth_version': user_auth_version(user),
         },
     )
+    return {
+        'access_token': access_token,
+        'user': {
+            'id': user['id'],
+            'email': user['email'],
+            'role': user['role'],
+            'name': user['name'],
+            'sector_id': user.get('sector_id')
+        }
+    }
+
+
+def _session_response(user):
     return jsonify({
         'status': 'success',
         'message': 'Login successful',
-        'data': {
-            'access_token': access_token,
-            'user': {
-                'id': user['id'],
-                'email': user['email'],
-                'role': user['role'],
-                'name': user['name'],
-                'sector_id': user.get('sector_id')
-            }
-        }
+        'data': issue_session(user),
     }), 200
 
 

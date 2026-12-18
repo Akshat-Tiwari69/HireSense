@@ -7,6 +7,8 @@ import { ADMIN_ROLES, HIRING_REVIEW_ROLES } from './services/session';
 
 const LandingPage = lazy(() => import("./pages/LandingPage"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
+const ForgotPasswordPage = lazy(() => import("./pages/ForgotPasswordPage"));
+const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
 const ApplyPage = lazy(() => import("./pages/ApplyPage"));
 const InterviewerDashboardPage = lazy(() => import("./pages/InterviewerDashboardPage"));
 const AssessmentPage = lazy(() => import("./pages/AssessmentPage"));
@@ -24,6 +26,8 @@ function App() {
             {/* Public routes */}
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route path="/jobs" element={<JobListingsPage />} />
             <Route path="/careers" element={<Navigate to="/jobs" replace />} />
             <Route path="/apply" element={<ApplyPage />} />

@@ -19,7 +19,10 @@ const NO_FILTERS = { actor: '', action: ANY, entityType: ANY, entityId: '', from
 const words = (value) => String(value || 'unknown').replace(/_/g, ' ');
 
 // Entries without a staff user come from the system, or from a candidate when they say so.
-const formatActor = (entry) => entry.user_email || (entry.details?.actor === 'candidate' ? 'Candidate' : 'System');
+// Entries without a staff member: a candidate's own actions, a signed-out visitor
+// asking for a password reset link, or the system.
+const ACTORS = { candidate: 'Candidate', visitor: 'Signed-out visitor' };
+const formatActor = (entry) => entry.user_email || ACTORS[entry.details?.actor] || 'System';
 
 // A long email breaks after its @ rather than anywhere.
 const Actor = ({ entry }) => {
