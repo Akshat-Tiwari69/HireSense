@@ -218,6 +218,8 @@ const AssessmentLobby = ({ verification, onStart, starting = false, startError =
             {proctored ? (
               <Rule icon={Video} title="Camera proctoring">
                 Your camera is shared live with a proctor from the hiring team for the whole assessment. Your microphone is not used.
+                Your browser also checks that your face is in view: no face for a few seconds, or more than one face, is
+                recorded with a snapshot from your camera.
               </Rule>
             ) : (
               <Rule icon={VideoOff} title="No camera">
@@ -225,8 +227,10 @@ const AssessmentLobby = ({ verification, onStart, starting = false, startError =
               </Rule>
             )}
             <Rule icon={MonitorSmartphone} title="Stay on this tab">
-              Leaving this tab is recorded{proctored ? ' with a snapshot from your camera' : ''}, and so are camera interruptions.
-              The hiring team reviews these events; they do not end your assessment.
+              Leaving this tab is recorded{proctored ? ' with a snapshot from your camera' : ''}, and so are switching to another
+              window, copying, cutting or pasting text, and camera interruptions. For copy and paste, only the action, where it
+              happened and the length of the text are recorded, never the text itself. The hiring team reviews these events;
+              they do not end your assessment.
             </Rule>
             <Rule icon={ShieldCheck} title="Work on your own">
               Answer without help from anyone else, and do not share the questions.

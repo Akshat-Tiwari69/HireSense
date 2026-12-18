@@ -189,6 +189,9 @@ def test_the_expected_headers_come_from_the_caddy_site_file():
     assert expected["Strict-Transport-Security"] == "max-age=31536000; includeSubDomains"
     csp = expected["Content-Security-Policy"]
     assert csp.startswith("default-src 'self';") and "frame-ancestors 'none'" in csp
+    # The face detector's WebAssembly needs 'wasm-unsafe-eval'; eval() stays blocked.
+    assert "script-src 'self' 'wasm-unsafe-eval';" in csp
+    assert "'unsafe-eval'" not in csp.replace("'wasm-unsafe-eval'", "")
 
 
 @pytest.mark.parametrize(

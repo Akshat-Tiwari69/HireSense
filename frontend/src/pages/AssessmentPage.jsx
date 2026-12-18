@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from '../components/ui/dialog';
 import { useToast } from '../hooks/use-toast';
+import { useFaceDetection } from '../hooks/useFaceDetection';
 import { useProctorStream } from '../hooks/useProctorStream';
 import {
   describeRunResult,
@@ -41,6 +42,13 @@ import {
 } from '../lib/assessment';
 import { api } from '../services/api';
 import { clearCodeDraft, loadCodeDraft, saveCodeDraft } from '../lib/codeDrafts';
+import {
+  copiedTextOf,
+  createClipboardTracker,
+  createKeyedThrottle,
+  describeClipboardEvent,
+  pastedTextOf,
+} from '../lib/proctoring';
 import { candidateVideoText } from '../lib/proctoringVideo';
 
 const SECTION_META = {
@@ -48,6 +56,13 @@ const SECTION_META = {
   coding: { label: 'Practical exercise', icon: Code2 },
   workstyle: { label: 'Work style', icon: ShieldCheck },
 };
+
+// Browser activity can fire in bursts (several pastes, focus flapping), so
+// each kind is reported at most once in this window.
+const ACTIVITY_REPORT_INTERVAL_MS = 10000;
+const FOCUS_LOSS_CHECK_DELAY_MS = 250;
+// Both code editors (CodeMirror and its plain fallback) carry this marker.
+const CODE_EDITOR_SELECTOR = '[data-code-editor="true"]';
 
 const getErrorMessage = (error, fallback) => error?.response?.data?.message || fallback;
 
@@ -62,6 +77,7 @@ const AssessmentPage = () => {
   const answerVersionRef = useRef(new Map());
   const questionStartedAtRef = useRef(new Map());
   const cameraErrorReportedRef = useRef('');
+  const activityThrottleRef = useRef(createKeyedThrottle(ACTIVITY_REPORT_INTERVAL_MS));
 
   const [accessToken] = useState(() => {
     const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
@@ -289,6 +305,71 @@ const AssessmentPage = () => {
     cameraErrorReportedRef.current = cameraError;
     reportViolation('camera_interrupted', cameraError, 'high');
   }, [assessmentId, reportViolation, cameraError]);
+
+  // Face checks run in the browser on the camera preview; only an event and
+  // its snapshot are sent. A detector that cannot start is noted, without one.
+  const handleFaceEvent = useCallback((event) => {
+    reportViolation(event.type, event.description, event.severity, event.type !== 'face_detection_unavailable');
+  }, [reportViolation]);
+
+  const faceDetectionStatus = useFaceDetection(
+    videoRef,
+    Boolean(proctoringActive && mediaStream && assessmentId && !submitted),
+    handleFaceEvent,
+  );
+
+  // Copy, cut and paste are recorded with where they happened and the text's
+  // length, never the text. The page remembers its own last copy in memory so
+  // a paste can say whether it came from the assessment page.
+  useEffect(() => {
+    if (!assessmentId || submitted) return undefined;
+    const clipboard = createClipboardTracker();
+    const onClipboard = (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const location = target?.closest(CODE_EDITOR_SELECTOR) ? 'code editor' : 'assessment page';
+      const isPaste = event.type === 'paste';
+      const text = isPaste ? pastedTextOf(event) : copiedTextOf(event, window.getSelection()?.toString());
+      const fromPage = isPaste && clipboard.cameFromPage(text);
+      if (!isPaste) clipboard.remember(text);
+      const key = isPaste ? `clipboard:paste:${fromPage ? 'page' : 'outside'}` : `clipboard:${event.type}`;
+      if (!activityThrottleRef.current(key, Date.now())) return;
+      const violation = describeClipboardEvent(event.type, text.length, location, { fromPage });
+      reportViolation(violation.type, violation.description, violation.severity);
+    };
+    document.addEventListener('copy', onClipboard);
+    document.addEventListener('cut', onClipboard);
+    document.addEventListener('paste', onClipboard);
+    return () => {
+      document.removeEventListener('copy', onClipboard);
+      document.removeEventListener('cut', onClipboard);
+      document.removeEventListener('paste', onClipboard);
+    };
+  }, [assessmentId, reportViolation, submitted]);
+
+  useEffect(() => {
+    if (!assessmentId || submitted) return undefined;
+    let pending = null;
+    const onBlur = () => {
+      window.clearTimeout(pending);
+      // Switching tabs also blurs the window; that is already reported as
+      // tab_hidden, so only report focus moving to another window or app
+      // while the assessment stays visible.
+      pending = window.setTimeout(() => {
+        if (document.visibilityState !== 'visible' || document.hasFocus()) return;
+        if (!activityThrottleRef.current('focus_lost', Date.now())) return;
+        reportViolation(
+          'focus_lost',
+          'The assessment window lost focus to another window or application while still visible.',
+          'low',
+        );
+      }, FOCUS_LOSS_CHECK_DELAY_MS);
+    };
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.clearTimeout(pending);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [assessmentId, reportViolation, submitted]);
 
   useEffect(() => {
     if (!assessmentId || submitted) return undefined;
@@ -685,7 +766,10 @@ const AssessmentPage = () => {
                   <span className={`h-2 w-2 rounded-full ${isStreaming ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                   {isStreaming ? 'Proctoring connected' : 'Connecting camera'}
                 </div>
-                <p className="mt-1 text-xs leading-5 text-slate-500">Camera video and tab visibility are monitored during this session.</p>
+                <p className="mt-1 text-xs leading-5 text-slate-500">Camera video, face presence, tab and window focus, and copy or paste actions are monitored during this session.</p>
+                {faceDetectionStatus === 'unavailable' && (
+                  <p className="mt-2 text-xs leading-5 text-amber-700">Face checks are unavailable in this browser. Your camera is still shared with the proctor.</p>
+                )}
                 {candidateVideoText(liveVideo) && <p className="mt-2 text-xs leading-5 text-slate-600">{candidateVideoText(liveVideo)}</p>}
                 {cameraError && <p className="mt-2 text-xs leading-5 text-red-700">{cameraError}</p>}
                 {!cameraError && connectionError && <p className="mt-2 text-xs leading-5 text-amber-700">{connectionError}</p>}
@@ -697,7 +781,7 @@ const AssessmentPage = () => {
           {!session?.proctoring_enabled && (
             <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600 shadow-sm">
               <div className="flex items-center gap-2 font-medium text-slate-900"><Video className="h-4 w-4" /> Camera not required</div>
-              <p className="mt-1 text-xs leading-5">This assessment does not use live video proctoring.</p>
+              <p className="mt-1 text-xs leading-5">This assessment does not use live video proctoring. Tab and window focus, and copy or paste actions, are still recorded.</p>
             </div>
           )}
         </aside>

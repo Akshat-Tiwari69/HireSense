@@ -58,6 +58,12 @@ describe('AssessmentLobby', () => {
     expect(sections).toHaveTextContent('Work style: 3 scenarios');
     expect(screen.getByText(/Your microphone is not used/)).toBeInTheDocument();
     expect(screen.getByText(/Leaving this tab is recorded with a snapshot from your camera/)).toBeInTheDocument();
+    // Every check the page runs is named before the candidate agrees (#54).
+    expect(screen.getByText(/checks that your face is in view: no face for a few seconds, or more than one face/))
+      .toBeInTheDocument();
+    expect(screen.getByText(/switching to another\s+window, copying, cutting or pasting text, and camera interruptions/))
+      .toBeInTheDocument();
+    expect(screen.getByText(/never the text itself/)).toBeInTheDocument();
     expect(screen.getByText('Rules version 2026-12-14')).toBeInTheDocument();
     expect(startButton()).toBeDisabled();
     expect(screen.getByText('Check your camera to continue.')).toBeInTheDocument();
@@ -132,6 +138,8 @@ describe('AssessmentLobby', () => {
     );
 
     expect(screen.getByText('This assessment does not use your camera.')).toBeInTheDocument();
+    expect(screen.queryByText(/checks that your face is in view/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Leaving this tab is recorded, and so are switching to another/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Check camera' })).not.toBeInTheDocument();
     acceptRules();
     expect(startButton()).toBeDisabled();
