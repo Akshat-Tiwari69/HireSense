@@ -20,7 +20,7 @@ graph TD
         Router[React Router DOM]
         Pages[Page Components]
         UI[shadcn/ui + Radix UI]
-        Monaco[Monaco Editor]
+        Editor[Code Editor]
         WebRTC[simple-peer WebRTC]
         SIO_Client[Socket.IO Client]
     end
@@ -34,23 +34,26 @@ graph TD
         Email[Email Service]
         Proctor[Proctoring Engine]
         WS[Socket.IO Server]
+        Tasks[Background Task Runner]
     end
 
     subgraph "Data Layer"
         DB[(PostgreSQL)]
         Pool[Connection Pool]
-        Cache[LRU Cache]
+        Uploads[Private Upload Folder]
     end
 
-    subgraph "External Services"
+    subgraph "Services"
         OpenAI[OpenAI GPT-4o-mini]
         SMTP[SMTP / Resend]
+        Runner[Sandboxed Code Runner]
+        TURN[TURN Relay, optional]
     end
 
     Browser --> Router
     Router --> Pages
     Pages --> UI
-    Pages --> Monaco
+    Pages --> Editor
     Pages --> WebRTC
     Pages --> SIO_Client
 
@@ -58,20 +61,23 @@ graph TD
     SIO_Client -->|WebSocket| WS
 
     API --> Auth
-    API --> Resume
-    API --> Matcher
-    API --> QGen
+    API --> Tasks
     API --> Email
     API --> Proctor
+    Tasks --> Resume
+    Tasks --> Matcher
+    Tasks --> QGen
 
     Resume --> OpenAI
     Matcher --> OpenAI
     QGen --> OpenAI
     Email --> SMTP
+    API --> Runner
+    WebRTC -.->|strict networks| TURN
 
     API --> Pool
     Pool --> DB
-    API --> Cache
+    API --> Uploads
 ```
 
 ## Backend architecture
@@ -84,13 +90,29 @@ application.
 
 | Module | Responsibility |
 |--------|---------------|
-| `app.py` | Application entry point, blueprint registration, global error handling, root routes |
-| `auth.py` | User registration, login, JWT token management |
-| `admin_routes.py` | Admin dashboard API — user/candidate management, analytics, bulk operations |
-| `interviewer_routes.py` | Interviewer dashboard API — candidate review, scheduling, decisions |
-| `interviewee_routes.py` | Candidate assessment API — token access, answer submission, scoring |
-| `proctor_routes.py` | Proctoring API — session monitoring, violation tracking |
+| `app.py` | Application setup, JWT configuration, blueprint registration, error handling, health routes |
+| `run.py` | Development server entry point |
+| `auth.py` | Login, demo login, current user, JWT verification |
+| `password_routes.py`, `password_reset.py`, `frontend_url.py` | Forgotten-password links by email and changing your own password |
+| `admin_routes.py` | Composes the admin blueprint from `admin_users.py`, `admin_candidates.py`, `admin_content.py` (bulk upload, AI enhance, question banks), and `admin_analytics.py` |
+| `admin_middleware.py` | Admin and super admin role decorators |
+| `interviewer_routes.py` | Hiring review API — candidate review, scheduling, results, decisions |
+| `interviewee_routes.py` | Composes the candidate blueprint from `interviewee_session.py` (token verify/start, remaining time), `interviewee_answers.py` (answers, code runs, completion), and `interviewee_monitoring.py` (violations, time sync) |
+| `resume_routes.py` | Public application upload (`/api/resume/upload`) |
+| `proctor_routes.py` | Proctoring API — session lists, claiming, violations, evidence, statistics |
 | `job_routes.py` | Job postings, sectors, AI candidate-job matching, audit logs |
+| `task_routes.py`, `background_tasks.py`, `task_handlers.py` | Slow AI and document work queued in PostgreSQL and run in the worker; status at `/api/tasks/<id>` |
+| `document_text.py`, `resume_screening.py` | Reading untrusted PDF/DOCX files in a limited child process, and screening a resume against a job |
+| `assessment_questions.py`, `mcq_answers.py` | Building each assessment's question set, and canonical MCQ answer keys |
+| `assessment_sweeper.py` | Closing assessments that candidates abandoned |
+| `assessment_review.py`, `session_integrity.py` | What a reviewer reads before deciding: answers, code, test results, integrity events and the proctor's verdict |
+| `code_harness.py`, `code_runner_turns.py` | Wrapping candidate code for tests, and one runner call at a time per candidate |
+| `proctoring_ice.py` | STUN and TURN servers for live proctoring video |
+| `audit_trail.py`, `admin_audit.py` | One `audit_log` row per privileged action, and the admins' filtered view |
+| `privacy_settings.py`, `privacy_routes.py`, `data_retention.py`, `candidate_privacy.py`, `admin_privacy.py` | The privacy notice version, retention periods and hourly purge, and a candidate's export and erasure |
+| `log_setup.py`, `error_tracking.py`, `ops_metrics.py`, `ops_routes.py` | JSON logs with request ids, optional error tracking, the monitor's metrics, browser error reports |
+| `calendar_invite.py`, `json_provider.py` | Calendar files for invitations, and ISO 8601 dates in every response |
+| `schema_version.py` | The newest migration this release needs, for the readiness check |
 | `db_config.py` | PostgreSQL connection management and query compatibility |
 | `user_db.py`, `candidate_db.py`, `assessment_db.py`, `proctoring_db.py`, `email_db.py` | Domain-specific data access |
 | `resume_parser.py` | PDF/DOCX text extraction and basic skill matching |
@@ -103,35 +125,52 @@ application.
 | `rate_limiter.py` | Per-endpoint request rate limiting |
 | `security_headers.py` | HTTP security header middleware |
 | `request_logger.py` | Request logging with timing and user tracking |
+| `storage_config.py` | Private upload root (`UPLOAD_FOLDER`) and path containment checks |
+| `code_runner_config.py` | Whether code execution is enabled, and the runner's Piston-compatible endpoint |
+| `demo_mode.py` | `DEMO_MODE` switch |
+| `datetime_utils.py` | Timezone-aware parsing of client datetimes |
 
 ### Blueprint registration
 
 ```
-/api/auth          → auth_bp
-/api/admin         → admin_bp
+/api/auth          → auth_bp, password_bp
+/api/admin         → admin_bp, admin_tasks_bp
 /api/interviewer   → interviewer_bp
 /api/interviewee   → interviewee_bp
 /api/proctor       → proctor_bp
 /api/jobs          → jobs_bp
+/api/tasks         → tasks_bp
+/api               → resume_bp   (POST /api/resume/upload)
+/api               → ops_bp      (GET /api/health/metrics, POST /api/client-errors)
+/api               → privacy_bp  (GET /api/privacy)
 ```
+
+`admin_bp` and `interviewee_bp` are thin parents that register the domain
+sub-blueprints listed above (users, candidates, analytics, content, audit,
+privacy; session, answers, monitoring).
 
 ### Performance optimizations
 
 The backend includes several optimizations for production workloads:
 
-- **Connection pooling** — `psycopg2.pool.SimpleConnectionPool` reuses
-  database connections (5-10 per pool) instead of creating new ones per
-  request.
-- **Query optimization** — Correlated subqueries in dashboard endpoints
-  eliminate N+1 query patterns.
-- **LRU caching** — `@lru_cache` on frequently accessed lookups (user
-  profiles, static configurations) to reduce database round-trips.
-- **Efficient string building** — List-join patterns for text generation
-  instead of string concatenation.
+- **Connection pooling** — `psycopg2.pool.ThreadedConnectionPool` with
+  bounds from `DB_POOL_MIN`/`DB_POOL_MAX` (defaults 1 and 8, at most 20) and an
+  acquire timeout (`DB_POOL_ACQUIRE_TIMEOUT_SECONDS`).
+- **Statement timeout** — `DB_STATEMENT_TIMEOUT_MS` caps long-running queries.
+- **Query optimization** — Dashboard endpoints aggregate in SQL instead of
+  issuing per-row queries.
+- **Background tasks** — Resume screening, bulk uploads, question-bank parsing
+  and AI writing help never run inside a request. The request queues a task in
+  PostgreSQL and answers `202`; the worker runs up to
+  `BACKGROUND_TASK_CONCURRENCY` at a time, retries a failed task with backoff
+  (an admin can queue it again), and the browser polls `/api/tasks/<id>`. Documents are read in a child process
+  with CPU, memory, page and time limits.
 
 ### AI integration
 
-Three modules use OpenAI GPT-4o-mini:
+OpenAI is optional. Every AI feature defaults to `gpt-4o-mini`
+(`OPENAI_MODEL`, or `OPENAI_RESUME_MODEL` for resume analysis) and falls back to
+deterministic logic when no key is set or a call fails. The main uses are:
 
 1. **Resume Analyzer** — Evaluates candidate resumes against job
    requirements. Generates structured analysis with pros, cons,
@@ -143,97 +182,158 @@ Three modules use OpenAI GPT-4o-mini:
 
 3. **Question Generator** — Produces personalized MCQs, coding problems
    with test cases, and psychometric scenarios based on the intersection
-   of a candidate's skills and the job description. Supports custom
-   question bank injection.
+   of a candidate's skills and the job description. Blends in active custom
+   question banks and falls back to the static `questions_bank.py`.
+
+Admins also use AI to rewrite job descriptions (AI Enhance) and to extract
+questions from uploaded question-bank documents.
 
 ## Frontend architecture
 
-The frontend is a single-page application built with React 18 and Vite 5.
+The frontend is a single-page application built with React 18 and Vite 6.
 
 ### Routing structure
 
 | Route | Page | Access |
 |-------|------|--------|
 | `/` | Landing page | Public |
-| `/login` | Login | Public |
-| `/jobs` | Job listings | Public |
-| `/apply/:jobId` | Application form | Public |
+| `/login` | Login (plus one-click demo sign-in when `DEMO_MODE` is on) | Public |
+| `/jobs` | Job listings (`/careers` redirects here) | Public |
+| `/apply`, `/apply/:jobId` | Application form | Public |
 | `/assessment#token=…` | Assessment interface | Token stored in the fragment to keep it out of HTTP access logs |
-| `/interviewer` | Interviewer dashboard | JWT (interviewer) |
-| `/admin` | Admin dashboard | JWT (admin) |
-| `/proctor` | Proctor dashboard | JWT (proctor) |
-| `/forbidden` | 403 error page | Public |
-| `/500` | Server error page | Public |
+| `/privacy`, `/terms` | Legal pages | Public |
+| `/dashboard` | Hiring dashboard (`/interviewer-dashboard` redirects here) | JWT (interviewer, recruiter, sector_admin) |
+| `/admin` | Admin dashboard (`/admin-dashboard` redirects here) | JWT (admin, super_admin) |
+| `/proctor` | Proctor dashboard (`/proctor-dashboard` redirects here) | JWT (proctor) |
 | `*` | 404 not found | Public |
 
 ### Component organization
 
 ```
 src/
-├── pages/               # Route-level page components
+├── App.jsx              # Routes
+├── main.jsx             # Entry point
+├── pages/               # Route-level pages (Landing, Login, Jobs, Apply,
+│                        #   Assessment, Interviewer/Admin/Proctor dashboards, Legal, NotFound)
 ├── components/
 │   ├── ui/              # shadcn/ui primitives (button, card, dialog, etc.)
-│   └── common/          # Shared application components
-├── services/            # API client (Axios)
-├── hooks/               # Custom hooks (toast, proctoring, realtime)
-├── context/             # React Context providers (theme)
-├── config/              # Supabase client configuration
-├── lib/                 # Utility functions
-└── theme/               # Theme configuration
+│   ├── admin/           # Admin dashboard tabs and modals
+│   ├── assessment/      # Lobby, MCQ, coding (CodeMirror), and work-style sections
+│   ├── interviewer/     # Candidate details, answer review, integrity summary, scheduling
+│   ├── workspace/       # Dashboard shell, metric cards, status badges
+│   ├── common/          # Loading screens and spinners
+│   ├── ProctorMonitor.jsx   # Proctor-side WebRTC viewer
+│   ├── ProtectedRoute.jsx   # Role-gated routes
+│   └── ErrorBoundary.jsx
+├── contexts/            # AuthContext (staff session)
+├── services/            # Axios API client and staff session storage
+├── hooks/               # Toasts, demo mode, job postings, candidate camera stream, face checks
+├── lib/                 # Assessment, code drafts, integrity, proctoring, privacy, date helpers
+└── test/                # Vitest setup
 ```
 
 ### Key patterns
 
-- **State management** — React Context API for global state (auth, theme).
-  Component-level state for local concerns.
-- **Data fetching** — Axios-based API client with automatic base URL
-  detection for localhost and network environments.
+- **State management** — `AuthContext` holds the staff session; everything
+  else is component-level state.
+- **Data fetching** — A single Axios client that only allows relative `/api`
+  URLs. It calls the same origin by default (`VITE_API_BASE_URL` can override
+  it); in development Vite proxies `/api` and `/socket.io` to the backend.
+  Staff requests send the JWT, and assessment requests send the
+  `X-Assessment-Token` header.
 - **Component library** — Radix UI primitives wrapped with Tailwind CSS
   via shadcn/ui for accessible, consistent UI components.
-- **Code editor** — Monaco Editor integration for the coding assessment
-  section with multi-language support.
+- **Code editor** — CodeMirror 6, loaded only for the coding section, with
+  per-language grammar chunks, Tab support, a Python/JavaScript picker and test
+  runs through the backend. Unsaved code is kept on the device
+  (`lib/codeDrafts.js`), and a plain text area takes over if the editor cannot
+  load. Both carry `data-code-editor="true"`.
 - **Real-time proctoring** — Socket.IO client + simple-peer for WebRTC
-  video streaming from candidate to proctor.
+  video streaming from candidate to proctor, with ICE servers (and short-lived
+  TURN credentials) fetched per session.
+- **Face checks** — `hooks/useFaceDetection.js` lazy-loads MediaPipe's
+  FaceDetector for proctored sessions only; the decision logic is in
+  `lib/proctoring.js`.
 
 ## Security architecture
 
 ### Authentication
 
-- JWT tokens with 24-hour expiry issued at login
-- Automatic error handlers for expired and invalid tokens
+- HS256 JWTs sent as `Authorization: Bearer` headers; lifetime set by
+  `JWT_ACCESS_TOKEN_MINUTES` (default 60, allowed 5–480)
+- Tokens are rejected when the account was deleted or updated after login
+  (role, password, or any other change), so edits end existing sessions.
+  Changing your own password answers with a new token and ends the others
+- Password reset links are signed, expire, and work once; the token travels in
+  the URL fragment, and the forgot-password answer never says whether an
+  account exists
+- Candidates use a per-assessment capability token; only its SHA-256 hash is stored
 - Token verification endpoint for frontend session validation
 
 ### Authorization
 
-- Role-based access control (RBAC) with five hierarchical roles
-- Middleware enforces minimum role level per endpoint
-- Sector-scoped permissions for sector admins
+- Role-based access control with six staff roles (`super_admin`, `admin`,
+  `sector_admin`, `recruiter`, `interviewer`, `proctor`)
+- Decorators per blueprint enforce allowed roles; job and sector routes use a
+  minimum-level hierarchy
+- Sector-scoped access for sector admins and recruiters; interviewers and
+  proctors see only assessments assigned to them
 
 ### Data protection
 
 - Parameterized SQL queries prevent injection attacks
-- Input validation with RFC 5322 email verification
-- Secure filename sanitization (werkzeug)
-- 10 MB file upload size limit
-- Password hashing with bcrypt
+- Input validation on emails, IDs, and payload shapes
+- Uploaded files are validated by content (PDF/DOCX/ZIP structure), renamed,
+  and stored in a private upload folder served only through authorized endpoints
+- 10 MB resume limit, 11 MB request body limit
+- Password hashing with Werkzeug (`generate_password_hash`)
+- Row-level security on every table in Supabase as defence in depth
+- Every privileged action is written to `audit_log` in the same transaction
+- Consent records name the privacy notice version; screenshots and resume files
+  are purged after their retention periods, and a candidate's data can be
+  exported or erased
 
 ### HTTP hardening
 
-- Content-Security-Policy
+API responses set:
+
+- Content-Security-Policy: `default-src 'none'; frame-ancestors 'none'`
 - X-Frame-Options: DENY
 - X-Content-Type-Options: nosniff
-- X-XSS-Protection
-- Referrer-Policy: strict-origin-when-cross-origin
-- Permissions-Policy (camera, microphone, geolocation)
+- X-XSS-Protection: 0
+- Referrer-Policy: no-referrer
+- Permissions-Policy denying camera, microphone, geolocation, payment, and USB
+- Strict-Transport-Security outside development
+- Cache-Control: no-store on sensitive and authenticated responses
+
+The static site's own headers, including a Permissions-Policy that allows the
+camera for the assessment page, are set by Caddy in `deploy/Caddyfile.hiresense`.
+Its CSP allows scripts from the site only, plus `'wasm-unsafe-eval'` so the face
+detector's WebAssembly can compile.
 
 ### Rate limiting
 
 | Endpoint | Limit |
 |----------|-------|
-| Default | 200 requests/day |
+| Default | 5000 requests/day, 1000 requests/hour |
 | Login | 10 requests/minute |
-| Registration | 5 requests/minute |
-| File upload | 10 requests/hour |
+| Demo login | 20 requests/minute |
+| Forgot password | 5/minute and 20/hour per client; 3 per 15 minutes and 6/day per email address |
+| Reset password | 10 requests/minute |
+| Change password | 10/minute, 30/hour |
+| Resume upload | 10 requests/hour |
+| Bulk upload | 5 requests/hour |
+| AI enhance | 30 requests/hour |
+| Question bank upload | 10 requests/hour |
+| Code run | 30 requests/minute |
+| Coding answer submission | 6/minute and 30/hour per assessment |
+| Violation report | 120/minute; screenshot evidence 6/minute and 20/hour per assessment |
+| Task status | 120 requests/minute |
+| Browser error report | 10/minute, 60/hour |
+| ICE servers (Socket.IO) | 10/minute per socket |
+
+Limits are kept in memory in the single worker. `REDIS_URL` is meant for shared
+storage but is not supported yet ([#82](https://github.com/Akshat-Tiwari69/HireSense/issues/82)).
 
 ## Real-time architecture
 
@@ -246,46 +346,84 @@ sequenceDiagram
     participant S as Socket.IO Server
     participant P as Proctor Browser
 
+    C->>S: connect (auth: role=candidate, assessment_id, access_token)
+    P->>S: connect (auth: role=staff, assessment_id, JWT)
     C->>S: join_as_candidate {assessment_id}
     S->>P: candidate_joined
     P->>S: join_as_interviewer {assessment_id}
-    S->>C: interviewer_joined
+    S->>C: interviewer_joined {viewer}
 
-    Note over C,P: WebRTC signaling begins
+    C->>S: get_ice_servers (ack: STUN, TURN credentials)
+    Note over C,P: WebRTC signaling begins, one connection per viewer
 
-    C->>S: webrtc_offer {sdp}
+    C->>S: webrtc_offer {sdp, viewer}
     S->>P: webrtc_offer {sdp}
     P->>S: webrtc_answer {sdp}
-    S->>C: webrtc_answer {sdp}
+    S->>C: webrtc_answer {sdp, viewer}
 
-    C->>S: ice_candidate {candidate}
+    C->>S: ice_candidate {candidate, viewer}
     S->>P: ice_candidate {candidate}
+    C->>S: video_state {state, route}
 
-    Note over C,P: Peer-to-peer video streaming active
+    Note over C,P: Video flows peer to peer, or through the TURN relay
 ```
 
-Each assessment runs in an isolated Socket.IO room. The server relays
-WebRTC signaling messages and tracks peer connections. Automatic cleanup
-runs when participants disconnect.
+The Socket.IO handshake is authenticated: candidates present their assessment
+token, and staff present a JWT for a role that may view that assessment
+(assigned interviewer or proctor, or in-sector recruiter/sector admin). Each
+assessment runs in an isolated room held in the worker's memory, which is why
+production runs a single worker. Each staff viewer gets an anonymous viewer id,
+so several staff can watch one session. The server only relays signaling;
+video flows peer to peer, or through a TURN relay on strict networks when
+`PROCTORING_TURN_PROVIDER` is set (Cloudflare's TURN service or a coturn
+server with a shared secret; credentials are short-lived and made per
+session). `video_state` events are logged, never recorded as violations.
+Rooms are cleaned up when participants disconnect.
+
+Violation detection runs entirely in the candidate's browser, which reports
+each event to `POST /api/interviewee/assessment/:id/violation`, with an
+optional screenshot stored as private evidence. Face detection uses MediaPipe,
+with the model and WebAssembly files self-hosted by the app (no CDN), so no
+video leaves the browser for analysis. Reported types are `tab_hidden`,
+`focus_lost`, `copy_paste`, `no_face`, `multiple_faces`,
+`face_detection_unavailable`, and `camera_interrupted`. The WebAssembly
+runtime needs `'wasm-unsafe-eval'` in the site's Content-Security-Policy (set
+in `deploy/Caddyfile.hiresense`). Reviewers see the events as an integrity
+summary next to the proctor's verdict; neither changes a score.
 
 ## Deployment architecture
 
 ```mermaid
 graph LR
-    subgraph "Cloud Platform"
-        FE[Static Hosting<br/>Vite Build]
-        BE[Flask + Gunicorn<br/>+ eventlet]
-        DB[(PostgreSQL<br/>Supabase)]
+    subgraph "VPS (1 vCPU)"
+        Caddy[Caddy<br/>static frontend + reverse proxy]
+        BE[Gunicorn<br/>1 eventlet worker]
+        Runner[hiresense-runner<br/>sandboxed, no network]
+        Mon[Monitor timer]
+        Up[(Private uploads)]
     end
+    DB[(Supabase PostgreSQL<br/>pooler)]
 
-    Client[Browser] --> FE
-    FE -->|REST + WS| BE
-    BE --> DB
+    Client[Browser] -->|HTTPS| Caddy
+    Caddy -->|/api, /socket.io| BE
+    BE --> Up
+    BE -->|127.0.0.1:2000| Runner
+    Mon --> BE
+    BE -->|TLS verify-full| DB
 ```
 
-- **Backend** — Gunicorn WSGI server with eventlet worker class for
-  WebSocket support. Configured via `Procfile` and `nixpacks.toml`.
-- **Frontend** — Static files served from `frontend/dist/` after
-  `npm run build`.
-- **Database** — PostgreSQL with connection pooling tuned for Supabase
-  free-tier limits (2-5 connections).
+- **Frontend** — `npm run build` output served directly by Caddy.
+- **Backend** — `hiresense.service` runs Gunicorn with one eventlet worker on
+  `127.0.0.1:5000`, so Socket.IO rooms stay in one process.
+- **Database** — Supabase PostgreSQL through the IPv4 pooler, as the restricted
+  `hiresense_app` role.
+- **Code runner** — candidate code runs in a socket-activated systemd service
+  with no network, as throwaway uids with tight limits.
+- **Releases** — GitHub Actions deploys `main` after the checks pass; the host
+  builds an immutable release, installs the Caddy site file, smoke-tests the
+  public site, and rolls back if readiness or the smoke test fails.
+- **Operations** — a monitor timer checks the service and emails alerts, logs
+  are JSON lines with request ids, and backups run nightly once configured.
+
+See [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) and
+[deploy/README.md](../deploy/README.md) for details.

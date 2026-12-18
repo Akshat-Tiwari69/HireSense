@@ -1,616 +1,281 @@
 # Backend File Reference
 
-Complete reference for all backend Python files and their functions.
+What every backend Python file does and where its routes live. Line counts are
+approximate (December 2026). Request and response details are in
+[API.md](API.md); how a request moves through these modules is in
+[BACKEND_FLOW_MAP.md](BACKEND_FLOW_MAP.md).
 
 ---
 
 ## File Overview
 
-### Route Files
+### Application and Routes
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `app.py` | ~1,080 | Main Flask application, blueprints, resume endpoints |
-| `auth.py` | ~390 | JWT authentication blueprint |
-| `admin_routes.py` | ~1,815 | Admin dashboard API (users, jobs, sectors, analytics) |
-| `interviewer_routes.py` | ~770 | Interviewer dashboard API |
-| `interviewee_routes.py` | ~1,220 | Candidate assessment API |
-| `proctor_routes.py` | ~340 | Proctoring API |
-| `job_routes.py` | ~660 | Job listings and matching API |
+| `app.py` | ~360 | Flask app setup: logging and error tracking, JWT config and revocation, blueprint registration, the background task runner and assessment sweep, error handlers, health routes |
+| `run.py` | ~30 | Development server entry point (`python run.py`) |
+| `websocket_server.py` | ~650 | Socket.IO server: authenticated WebRTC signalling routed per staff viewer, `get_ice_servers`, `video_state`; exposes `app_with_socketio` |
+| `auth.py` | ~300 | Login, demo login, current user, token verification, `issue_session()` |
+| `password_routes.py` | ~130 | Forgot, reset and change password under `/api/auth` (#69) |
+| `resume_routes.py` | ~350 | Public application upload (`POST /api/resume/upload`) with the consent record |
+| `interviewer_routes.py` | ~1,150 | Hiring review API (interviewer, recruiter, sector admin): applications, scheduling, results, review, evidence, decisions |
+| `job_routes.py` | ~1,400 | Sectors, job postings, candidate-job matching, the `super_admin` audit list |
+| `proctor_routes.py` | ~680 | Proctor dashboard API: sessions, violations, evidence, verdicts, statistics |
+| `admin_routes.py` | ~40 | Parent admin blueprint that registers the six admin sub-blueprints |
+| `admin_users.py` | ~360 | Staff user CRUD |
+| `admin_candidates.py` | ~420 | Candidate list/edit/delete, status reset, missing details |
+| `admin_content.py` | ~740 | Bulk ZIP upload, AI enhance, question banks; each queues a background task |
+| `admin_analytics.py` | ~140 | Analytics, database stats, email logs |
+| `admin_audit.py` | ~170 | `GET /api/admin/audit-log`: the audit trail with filters and paging (#71) |
+| `admin_privacy.py` | ~90 | A candidate's data summary, export and erase (#81) |
+| `admin_middleware.py` | ~40 | `require_admin_role`, `require_super_admin_role` |
+| `task_routes.py` | ~230 | `GET /api/tasks/<id>`, the admin task list and retry |
+| `ops_routes.py` | ~120 | `GET /api/health/metrics` (loopback only) and `POST /api/client-errors` |
+| `privacy_routes.py` | ~20 | `GET /api/privacy`: the notice version and retention periods |
+| `interviewee_routes.py` | ~30 | Parent candidate blueprint that registers the three sub-blueprints |
+| `interviewee_session.py` | ~470 | Token verification, start/resume, remaining time |
+| `interviewee_answers.py` | ~690 | Answer submission, code runs, completion and scoring |
+| `interviewee_monitoring.py` | ~270 | Violation reports (with screenshot evidence) and time sync |
 
 ### Database Layer
 
-> **Note:** The former `db_helpers.py` was split into focused domain modules. Callers now import those modules directly.
+| File | Lines | Purpose |
+|------|-------|---------|
+| `db_config.py` | ~310 | `ThreadedConnectionPool`, TLS and production role checks, statement timeout, `db_connection()` |
+| `schema_version.py` | ~50 | `REQUIRED_SCHEMA_VERSION` (5) and `schema_readiness()`, which makes readiness fail while migrations are missing |
+| `user_db.py` | ~100 | User queries and `user_auth_version()`; defines `DatabaseError` |
+| `candidate_db.py` | ~540 | Applications: one row per person and job |
+| `assessment_db.py` | ~2,060 | Assessments, answers, scoring, scheduling, token access |
+| `proctoring_db.py` | ~220 | Violation recording and counts |
+| `email_db.py` | ~100 | Email log reads and writes |
 
-| File | Functions | Purpose |
-|------|-----------|---------|
-| `user_db.py` | 3 | User auth queries (`create_user`, `get_user_by_email`, `get_user_by_id`) |
-| `candidate_db.py` | 6 | Candidate CRUD (`insert_candidate`, `get_candidate_by_id`, `get_all_candidates`, etc.) |
-| `assessment_db.py` | 25 | Assessments, responses, scoring, scheduling, token access |
-| `proctoring_db.py` | 4 | Violation recording (`record_proctoring_violation`, `count_violations_for_assessment`, etc.) |
-| `email_db.py` | 2 | Email log reads/writes (`log_email`, `get_candidate_emails`) |
-| `db_config.py` | — | PostgreSQL connection via `DATABASE_URL` |
-
-### Services & Utilities
+### Background Work
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `resume_analyzer.py` | ~545 | OpenAI resume analysis (pros/cons, match scoring) |
-| `resume_parser.py` | ~150 | PDF/DOCX text extraction (pypdf, python-docx) |
-| `email_service.py` | ~800 | Email notifications (Resend API + SMTP fallback) |
-| `ai_question_generator.py` | ~810 | GPT-4o-mini question generation for assessments |
-| `job_matcher.py` | ~400 | Rule-based + AI job-candidate matching |
-| `questions_bank.py` | ~200 | Static fallback question bank |
-| `websocket_server.py` | ~350 | Socket.IO signaling server for WebRTC proctoring |
-| `rate_limiter.py` | — | Per-endpoint rate limiting (Flask-Limiter) |
-| `security_headers.py` | — | HTTP security header middleware |
-| `request_logger.py` | — | Request logging middleware |
+| `background_tasks.py` | ~760 | The task queue: `enqueue()`, `wake()`, a runner in the gunicorn worker that claims due tasks with `FOR UPDATE SKIP LOCKED`, retries, `retry_task()`, and the hourly retention sweep (#73) |
+| `task_handlers.py` | ~490 | One handler per task kind: resume analysis, bulk upload and each file of it, question banks, assessment questions, matching, AI writing help |
+| `resume_screening.py` | ~120 | Reads a resume and assesses it against one job, with local rules when AI fails |
+| `document_text.py` | ~380 | Reads untrusted PDF and DOCX files in a short-lived child process with CPU, memory and time limits (`DOCUMENT_PARSE_*`) |
+| `assessment_sweeper.py` | ~110 | Closes assessments whose candidate left mid-way (#59) |
+| `data_retention.py` | ~150 | Deletes screenshots and resume files whose retention period passed, with one audit entry per batch (#81) |
+
+Never start gunicorn with `--preload`: the runner and the sweep would start in
+the arbiter instead of the worker.
+
+### Assessments and Scoring
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `assessment_questions.py` | ~160 | Builds one assessment's stored question set (below) |
+| `questions_bank.py` | ~1,100 | The offline question bank (below) |
+| `ai_question_generator.py` | ~760 | OpenAI question generation (`OPENAI_MODEL`, default `gpt-4o-mini`) |
+| `mcq_answers.py` | ~100 | `resolve_correct_index()`: the one way to read an MCQ answer key, so an option whose text is "C" or "3" is never mistaken for a letter or position (#56) |
+| `code_harness.py` | ~160 | Wraps candidate code, reads its JSON result line, and compares parsed values, so `[0, 1]` equals `[0,1]` and `None` equals `null` (#57) |
+| `code_runner_config.py` | ~110 | `code_runner_enabled()`, `code_runner_endpoint()` (a Piston v2-compatible runner, see `deploy/runner`), and `code_runner_status()` for readiness |
+| `code_runner_turns.py` | ~70 | One code-runner call at a time per candidate, so nobody can hold both runner slots |
+| `assessment_review.py` | ~260 | Every answer of a finished assessment for its assigned reviewer (#65) |
+| `session_integrity.py` | ~300 | The integrity summary reviewers see and the proctor's verdict (#66) |
+
+### Proctoring, Privacy and Accounts
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `proctoring_ice.py` | ~370 | STUN and TURN servers for live video: `PROCTORING_TURN_PROVIDER` `none`, `shared-secret` (coturn) or `cloudflare`, with short-lived credentials; `relay_status()` for readiness (#74) |
+| `audit_trail.py` | ~160 | `record()`: one `audit_log` row per privileged action, written with the change it describes; secrets never reach it (#71) |
+| `candidate_privacy.py` | ~500 | Summary, export (ZIP) and erase of everything stored about one person (#81) |
+| `privacy_settings.py` | ~70 | `PRIVACY_NOTICE_VERSION` and `RETENTION_EVIDENCE_DAYS` (default 90) and `RETENTION_RESUME_DAYS` (default 365) |
+| `password_reset.py` | ~200 | Single-use reset links that expire after 30 minutes, and changing your own password (#69) |
+
+### Services and Utilities
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `resume_analyzer.py` | ~640 | OpenAI resume analysis (`OPENAI_RESUME_MODEL`, default `gpt-4o-mini`) with a rule-based fallback; `analyze_resume()` always returns the same shape |
+| `resume_parser.py` | ~90 | `job_skill_list()`, `read_resume_text()`, `parse_resume()`, `calculate_match_score()` |
+| `job_matcher.py` | ~460 | Rule-based scoring plus AI re-ranking of the top 5 matches |
+| `email_service.py` | ~1,250 | Email through Resend or SMTP (`EMAIL_PROVIDER` `auto`, `resend` or `smtp`): invitations, cancellations, rejections, decisions, password resets |
+| `calendar_invite.py` | ~70 | The `assessment.ics` file attached to invitations; it never holds the assessment link |
+| `frontend_url.py` | ~30 | The web app's public address (`FRONTEND_URL`) for emailed links |
+| `storage_config.py` | ~110 | Private upload root and safe paths inside it |
+| `demo_mode.py` | ~20 | `demo_mode_enabled()` and the demo account emails |
+| `datetime_utils.py` | ~80 | `parse_client_datetime()` (rejects times without an offset) and `resolve_time_zone()` |
+| `json_provider.py` | ~20 | JSON responses that write dates as ISO 8601 |
+| `rate_limiter.py` | ~140 | Per-endpoint limits (Flask-Limiter, in memory). `REDIS_URL` is not supported yet: the `redis` package is missing (#82) |
+| `security_headers.py` | ~160 | HTTP security headers, proxy headers, CORS origin validation |
+| `request_logger.py` | ~120 | Request logging with timing; gives each request its `X-Request-ID` |
+| `log_setup.py` | ~120 | JSON log lines in production (`LOG_FORMAT`), each with the request id; assessment tokens are removed |
+| `error_tracking.py` | ~310 | Optional Sentry or GlitchTip (`SENTRY_DSN`) without personal data |
+| `ops_metrics.py` | ~140 | The counts `GET /api/health/metrics` gives the on-host monitor |
+
+### Scripts
+
+| File | Purpose |
+|------|---------|
+| `scripts/run_migration.py` | `--schema` for an empty database, `--upgrade` to apply pending numbered migrations, `--status` to list them (`--reconcile` is kept as another name for `--upgrade`) |
+| `scripts/rescore_mcq_answers.py` | Re-grades saved MCQ answers with the canonical answer key (#56). A dry run by default; `--apply` writes the changes |
+| `scripts/check_coverage.py` | Fails CI when coverage of the grading and scoring modules, or of the backend as a whole, drops below its floor |
+| `scripts/send_test_email.py` | Manual check that email delivery is configured |
+| `scripts/_bootstrap.py` | Adds `backend/` to `sys.path` for the scripts |
 
 ---
 
 ## app.py
 
-Main Flask application entry point.
+Creates the Flask app, loads `local.env` (if present) or `.env`, and configures:
 
-### Initialization
-
-```python
-from flask import Flask
-from flask_cors import CORS
-from flask_jwt_extended import JWTManager
-
-app = Flask(__name__)
-CORS(app)
-jwt = JWTManager(app)
-```
+- **Logging and errors:** `configure_logging()` and `init_error_tracking()` run
+  first. Unexpected errors answer 500 with the request's `request_id`.
+- **JWT:** `JWT_SECRET_KEY` (required, validated), HS256, header-only tokens,
+  lifetime from `JWT_ACCESS_TOKEN_MINUTES` (default 60). `_is_staff_token_revoked()`
+  rejects tokens whose user was deleted, changed role, or was updated since login
+  (a new password, for example).
+- **Middleware:** CORS, security headers, request logging, rate limiting.
+- **Body limit:** 11 MB (`MAX_REQUEST_BODY_MB`), rejected early by `reject_oversized_request()`.
+- **Startup checks:** invalid `DOCUMENT_PARSE_*`, retention or task settings stop
+  the app from starting rather than failing requests later.
+- **Background work:** `start_sweeper()` and `start_runner()` (see above).
 
 ### Blueprint Registration
 
 ```python
-from auth import auth_bp
-from interviewer_routes import interviewer_bp
-from interviewee_routes import interviewee_bp
-from admin_routes import admin_bp
-from proctor_routes import proctor_bp
-
 app.register_blueprint(auth_bp, url_prefix='/api/auth')
+app.register_blueprint(password_bp, url_prefix='/api/auth')
 app.register_blueprint(interviewer_bp, url_prefix='/api/interviewer')
 app.register_blueprint(interviewee_bp, url_prefix='/api/interviewee')
 app.register_blueprint(admin_bp, url_prefix='/api/admin')
 app.register_blueprint(proctor_bp, url_prefix='/api/proctor')
+app.register_blueprint(jobs_bp, url_prefix='/api/jobs')
+app.register_blueprint(resume_bp, url_prefix='/api')
+app.register_blueprint(tasks_bp, url_prefix='/api/tasks')
+app.register_blueprint(admin_tasks_bp, url_prefix='/api/admin')
+app.register_blueprint(ops_bp, url_prefix='/api')
+app.register_blueprint(privacy_bp, url_prefix='/api')
 ```
-
-### Key Routes
-
-| Route | Method | Function | Description |
-|-------|--------|----------|-------------|
-| `/api/health` | GET | `health_check()` | Server health status |
-| `/api/resume/upload` | POST | `upload_resume()` | Upload resume with AI analysis |
-| `/api/interviewee/assessment/verify` | GET | `verify_assessment_token()` | Verify the `X-Assessment-Token` header |
-| `/api/interviewee/assessment/start` | POST | `start_assessment_with_token()` | Start or resume with the token header |
-| `/api/interviewee/assessment/<id>/submit-answer` | POST | `submit_answer()` | Save a token-authorized answer |
-| `/api/interviewee/assessment/<id>/complete` | POST | `complete_assessment()` | Complete and score an assessment |
-
-### Resume Upload Function
-
-```python
-@app.route('/api/resume/upload', methods=['POST'])
-def upload_resume():
-    """Handle resume upload with AI analysis"""
-    # 1. Validate file
-    file = request.files.get('file')
-    
-    # 2. Save file
-    filename = secure_filename(file.filename)
-    file_path = os.path.join(UPLOAD_FOLDER, filename)
-    file.save(file_path)
-    
-    # 3. Extract text
-    resume_text = extract_text_from_file(file_path)
-    
-    # 4. Parse resume data
-    parsed_data = parse_resume(resume_text)
-    
-    # 5. AI analysis
-    ai_analysis = analyze_resume(resume_text, parsed_data)
-    
-    # 6. Save to database
-    candidate_id = create_candidate(...)
-    
-    return jsonify({...})
-```
-
----
-
-## auth.py
-
-JWT authentication blueprint.
 
 ### Routes
 
-| Route | Method | Function | Auth Required |
-|-------|--------|----------|---------------|
-| `/register` | POST | `register()` | No |
-| `/login` | POST | `login()` | No |
-| `/me` | GET | `get_current_user()` | Yes |
-| `/verify` | GET | `verify_token()` | Yes |
+| Route | Method | Function | Description |
+|-------|--------|----------|-------------|
+| `/` | GET | `root()` | API info |
+| `/api/health` | GET | `health_check()` | Liveness and `demo_mode` flag |
+| `/api/health/ready` | GET | `readiness_check()` | PostgreSQL, `schema`, `code_runner` and `video_relay`; 503 rolls a deploy back |
 
-### Key Functions
+---
 
-```python
-@auth_bp.route('/register', methods=['POST'])
-def register():
-    """Register new user"""
-    data = request.json
-    
-    # Validate
-    if not all([data.get('email'), data.get('password'), 
-                data.get('role'), data.get('name')]):
-        return error_response('Missing fields', 400)
-    
-    # Hash password
-    password_hash = bcrypt.hashpw(
-        data['password'].encode('utf-8'),
-        bcrypt.gensalt()
-    ).decode('utf-8')
-    
-    # Create user
-    user_id = create_user(
-        email=data['email'],
-        password_hash=password_hash,
-        role=data['role'],
-        name=data['name']
-    )
-    
-    return success_response({'user_id': user_id}, 201)
+## auth.py and password_routes.py
 
-@auth_bp.route('/login', methods=['POST'])
-def login():
-    """Authenticate user and return JWT"""
-    data = request.json
-    
-    # Get user
-    user = get_user_by_email(data['email'])
-    if not user:
-        return error_response('Invalid credentials', 401)
-    
-    # Verify password
-    if not bcrypt.checkpw(data['password'].encode(), 
-                          user['password_hash'].encode()):
-        return error_response('Invalid credentials', 401)
-    
-    # Create token with claims
-    access_token = create_access_token(
-        identity=user['id'],
-        additional_claims={
-            'role': user['role'],
-            'name': user['name']
-        }
-    )
-    
-    return success_response({
-        'access_token': access_token,
-        'user': {...}
-    })
-```
+| Route | Method | Function | Auth |
+|-------|--------|----------|------|
+| `/api/auth/login` | POST | `login()` | No |
+| `/api/auth/demo-login` | POST | `demo_login()` | No (only when `DEMO_MODE=true`) |
+| `/api/auth/me` | GET | `get_current_user()` | JWT |
+| `/api/auth/verify` | GET | `verify_token()` | JWT |
+| `/api/auth/forgot-password` | POST | `forgot_password()` | No; same answer whether or not the account exists |
+| `/api/auth/reset-password` | POST | `reset_password()` | No; the emailed token |
+| `/api/auth/change-password` | POST | `change_password()` | JWT; answers with a new session |
+
+Passwords are hashed with Werkzeug (`hash_password()`, `verify_password()`).
+`login()` compares against a dummy hash for unknown emails so response time does
+not reveal whether an account exists. There is no registration route; admins
+create users through `admin_users.py`. A new password moves `users.updated_at`,
+which ends every older session. Reset is off in demo mode, and the shared demo
+accounts cannot change their passwords.
+
+---
+
+## resume_routes.py
+
+| Route | Method | Function | Description |
+|-------|--------|----------|-------------|
+| `/api/resume/upload` | POST | `upload_resume()` | Validate and store a PDF/DOCX (max 10 MB), store the application and its consent record, and queue the resume analysis |
+
+The email and the privacy notice version are required. The public response
+contains only the application ID, its status, the analysis status (`pending`)
+and the selected job; the analysis is visible to hiring staff only.
 
 ---
 
 ## interviewer_routes.py
 
-Interviewer dashboard API.
-
-### Routes
-
-| Route | Method | Function | Description |
-|-------|--------|----------|-------------|
-| `/candidates` | GET | `get_candidates()` | List all candidates |
-| `/candidates/<id>` | GET | `get_candidate()` | Candidate details |
-| `/candidates/<id>/reject` | POST | `reject_candidate()` | Reject candidate |
-| `/candidates/<id>/schedule` | POST | `schedule_assessment()` | Schedule assessment |
-| `/assessments/<id>` | GET | `get_assessment()` | Assessment results |
-| `/assessments/<id>/final-decision` | POST | `final_decision()` | Make hiring decision |
-
-### Key Functions
-
-```python
-@interviewer_bp.route('/candidates/<int:id>/schedule', methods=['POST'])
-@jwt_required()
-def schedule_assessment(id):
-    """Schedule assessment for candidate"""
-    claims = get_jwt()
-    if claims.get('role') != 'interviewer':
-        return error_response('Access denied', 403)
-    
-    data = request.json
-    scheduled_time = data.get('scheduled_time')
-    
-    # Create scheduled assessment with token
-    token = secrets.token_urlsafe(32)
-    scheduled_id = create_scheduled_assessment(
-        candidate_id=id,
-        interviewer_id=get_jwt_identity(),
-        scheduled_time=scheduled_time,
-        assessment_token=token
-    )
-    
-    # Update candidate status
-    update_candidate_status(id, 'under_review')
-    
-    # Send invitation email
-    candidate = get_candidate_by_id(id)
-    send_assessment_invitation(
-        candidate_email=candidate['email'],
-        candidate_name=candidate['name'],
-        assessment_link=f"{FRONTEND_URL}/assessment#token={token}",
-        scheduled_time=scheduled_time
-    )
-    
-    return success_response({
-        'scheduled_assessment_id': scheduled_id,
-        'assessment_token': token
-    }, 201)
-```
-
----
-
-## interviewee_routes.py
-
-Candidate assessment API.
-
-### Routes
+All routes require a hiring-review role (`interviewer`, `recruiter`,
+`sector_admin`) via `require_interviewer_role`, plus an assignment or sector
+check.
 
 | Route | Method | Function | Description |
 |-------|--------|----------|-------------|
-| `/assessment/verify` | GET | `verify_assessment_token()` | Verify token header validity |
-| `/assessment/start` | POST | `start_assessment_with_token()` | Start by token header |
-| `/assessment/<id>/submit-answer` | POST | `submit_answer()` | Save an assessment answer |
-| `/assessment/<id>/complete` | POST | `complete_assessment()` | Complete assessment |
-| `/assessment/<id>/violation` | POST | `report_violation()` | Report a token-authorized proctoring event |
+| `/candidates` | GET | `get_candidates()` | Applications the reviewer can see |
+| `/candidates/<id>` | GET | `get_candidate_details()` | Application details |
+| `/candidates/<id>/resume` | GET | `download_resume()` | Download the stored resume (410 after retention) |
+| `/candidates/<id>/reject` | POST | `reject_candidate()` | Reject and send email |
+| `/candidates/<id>/schedule` | POST | `schedule_assessment()` | Schedule, queue question generation, email the link |
+| `/candidates/<id>/schedule/reschedule` | POST | `reschedule_assessment()` | New time and link for an unstarted or missed assessment |
+| `/candidates/<id>/schedule/resend` | POST | `resend_assessment_invitation()` | New link for the same time |
+| `/candidates/<id>/schedule/cancel` | POST | `cancel_assessment()` | Cancel an unstarted or missed assessment |
+| `/assessments/<candidate_id>` | GET | `get_assessment_results()` | Latest finished assessment, with its `integrity` summary |
+| `/assessments/<id>/review` | GET | `get_assessment_review()` | Every answer, the answer key and each test's result |
+| `/violations/<id>/screenshot` | GET | `get_violation_screenshot()` | Evidence image for the assigned reviewer |
+| `/assessments/<id>/final-decision` | POST | `make_final_decision()` | Record hire/no-hire and email the candidate |
 
-### Key Functions
-
-```python
-@interviewee_bp.route('/assessment/verify', methods=['GET'])
-def verify_assessment_token(token):
-    """Verify assessment token and time window"""
-    # Get scheduled assessment
-    scheduled = get_scheduled_assessment_by_token(token)
-    if not scheduled:
-        return error_response('Invalid token', 404)
-    
-    # Check time window
-    current_time = datetime.utcnow()
-    scheduled_time = datetime.fromisoformat(scheduled['scheduled_time'])
-    
-    window_start = scheduled_time - timedelta(minutes=30)
-    window_end = scheduled_time + timedelta(minutes=30)
-    
-    can_start = window_start <= current_time <= window_end
-    
-    return success_response({
-        'valid': True,
-        'can_start': can_start,
-        'scheduled_time': scheduled['scheduled_time'],
-        'candidate_name': scheduled['candidate_name']
-    })
-
-@interviewee_bp.route('/assessment/start', methods=['POST'])
-def start_by_token(token):
-    """Start assessment using token"""
-    # Verify token
-    scheduled = get_scheduled_assessment_by_token(token)
-    if not scheduled:
-        return error_response('Invalid token', 404)
-    
-    # Check time window
-    is_valid, _, message = check_assessment_time_valid(
-        scheduled['candidate_id'],
-        datetime.utcnow().isoformat()
-    )
-    
-    if not is_valid:
-        return error_response(message, 403)
-    
-    # Create assessment
-    assessment_id = create_assessment(scheduled['candidate_id'])
-    
-    # Get questions
-    mcq_questions = get_random_mcq_questions(10)
-    coding_problem = get_random_coding_problem()
-    psychometric_scenarios = get_psychometric_scenarios()
-    
-    return success_response({
-        'assessment_id': assessment_id,
-        'mcq_questions': mcq_questions,
-        'coding_problem': coding_problem,
-        'psychometric_scenarios': psychometric_scenarios
-    }, 201)
-```
+Scheduling a technical assessment answers 503 while `code_runner_enabled()` is
+false.
 
 ---
 
-## Database domain APIs
+## interviewee_session.py, interviewee_answers.py, interviewee_monitoring.py
 
-Historical combined reference for operations now implemented by `user_db.py`, `candidate_db.py`, `assessment_db.py`, `proctoring_db.py`, and `email_db.py`.
+Registered under `/api/interviewee` by `interviewee_routes.py`. Every route
+authenticates with the `X-Assessment-Token` header.
 
-### User Operations
+| Route | Method | Function | File |
+|-------|--------|----------|------|
+| `/assessment/verify` | GET | `verify_assessment_token()` | `interviewee_session.py` |
+| `/assessment/start` | POST | `start_assessment_with_token()` | `interviewee_session.py` |
+| `/assessment/<id>/remaining-time` | GET | `get_remaining_time()` | `interviewee_session.py` |
+| `/assessment/<id>/submit-answer` | POST | `submit_answer()` | `interviewee_answers.py` |
+| `/run-code` | POST | `run_code()` | `interviewee_answers.py` |
+| `/assessment/<id>/complete` | POST | `complete_assessment()` | `interviewee_answers.py` |
+| `/assessment/<id>/violation` | POST | `report_violation()` | `interviewee_monitoring.py` |
+| `/assessment/<id>/sync-time` | POST | `sync_assessment_time()` | `interviewee_monitoring.py` |
 
-```python
-def create_user(email, password_hash, role, name):
-    """Create new user"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        INSERT INTO users (email, password_hash, role, name)
-        VALUES (?, ?, ?, ?)
-    ''', (email, password_hash, role, name))
-    user_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    return user_id
-
-def get_user_by_email(email):
-    """Get user by email"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('SELECT * FROM users WHERE email = ?', (email,))
-    row = cursor.fetchone()
-    conn.close()
-    return dict(row) if row else None
-
-def get_user_by_id(user_id):
-    """Get user by ID"""
-    ...
-```
-
-### Candidate Operations
-
-```python
-def create_candidate(name, email, phone, resume_path, skills, 
-                     experience, education, match_score, pros, cons):
-    """Create new candidate"""
-    ...
-
-def get_candidate_by_id(candidate_id):
-    """Get candidate by ID"""
-    ...
-
-def get_all_candidates(status=None, sort=None, order=None):
-    """Get all candidates with optional filtering"""
-    ...
-
-def update_candidate_status(candidate_id, status):
-    """Update candidate status"""
-    ...
-
-def update_candidate_analysis(candidate_id, pros, cons, 
-                              overall_assessment, recommendation):
-    """Update AI analysis results"""
-    ...
-```
-
-### Assessment Operations
-
-```python
-def get_assessment_by_id(assessment_id):
-    """Get assessment by ID"""
-    ...
-
-def finalize_assessment(assessment_id):
-    """Atomically score and complete an assessment"""
-    ...
-```
-
-### Scheduled Assessment Operations
-
-```python
-def create_scheduled_assessment(candidate_id, interviewer_id, 
-                                scheduled_time, assessment_token):
-    """Create scheduled assessment"""
-    ...
-
-def get_scheduled_assessment_by_token(token):
-    """Get scheduled assessment by token"""
-    ...
-
-def check_assessment_time_valid(candidate_id, current_time, window_minutes=30):
-    """Check if current time is within assessment window"""
-    scheduled = get_scheduled_assessment_by_candidate(candidate_id)
-    if not scheduled:
-        return False, None, "No assessment scheduled"
-    
-    scheduled_time = datetime.fromisoformat(scheduled['scheduled_time'])
-    current = datetime.fromisoformat(current_time)
-    
-    diff = abs((current - scheduled_time).total_seconds() / 60)
-    
-    if diff <= window_minutes:
-        return True, scheduled_time, "Within window"
-    else:
-        return False, scheduled_time, f"Assessment is {int(diff)} minutes away"
-```
-
-### Score Calculation
-
-```python
-def calculate_mcq_score(assessment_id):
-    """Calculate MCQ score percentage"""
-    responses = get_mcq_responses(assessment_id)
-    correct = sum(1 for r in responses if r['is_correct'])
-    total = len(responses)
-    return (correct / total * 100) if total > 0 else 0
-
-def calculate_coding_score(assessment_id):
-    """Calculate coding score from test results"""
-    submissions = get_coding_submissions(assessment_id)
-    if not submissions:
-        return 0
-    latest = submissions[-1]
-    return latest['score']
-
-def calculate_psychometric_score(assessment_id):
-    """Calculate psychometric score from trait ratings"""
-    responses = get_psychometric_responses(assessment_id)
-    all_scores = []
-    for r in responses:
-        trait_scores = json.loads(r['trait_scores'])
-        all_scores.extend(trait_scores.values())
-    avg = sum(all_scores) / len(all_scores) if all_scores else 0
-    return avg * 10  # Convert 1-10 scale to 0-100
-```
+Starting is allowed within ±30 minutes of the scheduled time, and a first start
+records the rules version the candidate accepted. Scores are computed
+server-side: MCQ answers through `mcq_answers.resolve_correct_index()`, coding by
+running the stored test cases on the code runner (one call at a time per
+candidate, compared by `code_harness`), and psychometric traits from the stored
+scenarios.
 
 ---
 
-## resume_analyzer.py
+## Admin sub-blueprints
 
-OpenAI-powered resume analysis.
+Registered under `/api/admin` by `admin_routes.py`; all require
+`require_admin_role`.
 
-### Class: ResumeAnalyzer
+| File | Routes |
+|------|--------|
+| `admin_users.py` | `GET/POST /users`, `PUT/DELETE /users/<id>` (privileged accounts need `super_admin`) |
+| `admin_candidates.py` | `GET /candidates`, `PUT/DELETE /candidates/<id>`, `POST /reset-candidate-status/<id>`, `GET /absence-of-details` |
+| `admin_content.py` | `POST /bulk-upload`, `POST /ai-enhance`, `POST /question-bank/upload` (each answers 202 with a task), `GET /question-bank`, `GET/DELETE /question-bank/<id>`, `PATCH /question-bank/<id>/toggle` |
+| `admin_analytics.py` | `GET /analytics`, `GET /db/stats`, `GET /email-logs` |
+| `admin_audit.py` | `GET /audit-log` |
+| `admin_privacy.py` | `GET /candidates/<id>/privacy`, `GET /candidates/<id>/export`, `POST /candidates/<id>/erase` |
 
-```python
-class ResumeAnalyzer:
-    def __init__(self, api_key=None):
-        self.api_key = api_key or os.environ.get('OPENAI_API_KEY')
-        self.client = OpenAI(api_key=self.api_key)
-        self.model = "gpt-4o-mini"
-    
-    def generate_pros_cons(self, resume_text, parsed_data, job_requirements):
-        """Generate pros and cons using GPT"""
-        prompt = self._build_prompt(resume_text, parsed_data, job_requirements)
-        
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {"role": "system", "content": "You are an expert HR recruiter..."},
-                {"role": "user", "content": prompt}
-            ],
-            temperature=0.7,
-            max_tokens=1000
-        )
-        
-        return self._parse_response(response.choices[0].message.content)
-    
-    def enhance_match_score(self, resume_text, parsed_data, job_requirements):
-        """Calculate AI-enhanced match score"""
-        ...
-```
-
-### Convenience Function
-
-```python
-def analyze_resume(resume_text, parsed_data, job_requirements=None, 
-                   api_key=None, enhance_score=True):
-    """Main function to analyze resume"""
-    try:
-        analyzer = ResumeAnalyzer(api_key)
-        result = analyzer.generate_pros_cons(
-            resume_text, parsed_data, job_requirements
-        )
-        
-        if enhance_score:
-            result['enhanced_match_score'] = analyzer.enhance_match_score(
-                resume_text, parsed_data, job_requirements
-            )
-        
-        return result
-    except Exception as e:
-        # Return fallback analysis
-        return generate_fallback_analysis(parsed_data)
-```
+`task_routes.py` adds `GET /tasks` and `POST /tasks/<id>/retry` under the same
+prefix (its own blueprint, `admin_tasks_bp`).
 
 ---
 
-## resume_parser.py
+## job_routes.py and proctor_routes.py
 
-Resume text extraction.
-
-### Functions
-
-```python
-def extract_text_from_pdf(file_path):
-    """Extract text from PDF using pypdf"""
-    text = ""
-    with open(file_path, 'rb') as file:
-        reader = pypdf.PdfReader(file)
-        for page in reader.pages:
-            text += page.extract_text() + "\n"
-    return text
-
-def extract_text_from_docx(file_path):
-    """Extract text from DOCX using python-docx"""
-    doc = docx.Document(file_path)
-    return "\n".join([para.text for para in doc.paragraphs])
-
-def extract_text_from_file(file_path):
-    """Extract text based on file extension"""
-    ext = os.path.splitext(file_path)[1].lower()
-    if ext == '.pdf':
-        return extract_text_from_pdf(file_path)
-    elif ext in ['.docx', '.doc']:
-        return extract_text_from_docx(file_path)
-    else:
-        raise ValueError(f"Unsupported file type: {ext}")
-
-def parse_resume(resume_text):
-    """Parse resume text to extract structured data"""
-    return {
-        'skills': extract_skills(resume_text),
-        'experience': extract_experience(resume_text),
-        'education': extract_education(resume_text),
-        'contact': extract_contact(resume_text)
-    }
-```
-
----
-
-## email_service.py
-
-Email notification service.
-
-### Class: EmailService
-
-```python
-class EmailService:
-    def __init__(self):
-        self.resend_key = os.environ.get('RESEND_API_KEY')
-        self.smtp_host = os.environ.get('SMTP_HOST')
-        self.smtp_user = os.environ.get('SMTP_USER')
-        self.smtp_pass = os.environ.get('SMTP_PASS')
-    
-    def send_email(self, to_email, subject, html_body, text_body):
-        """Send email using Resend or SMTP"""
-        if self.resend_key:
-            return self._send_via_resend(to_email, subject, html_body)
-        elif self.smtp_host:
-            return self._send_via_smtp(to_email, subject, html_body, text_body)
-        else:
-            raise ValueError("No email service configured")
-```
-
-### Convenience Functions
-
-```python
-def send_rejection_email(candidate_email, candidate_name, reason=None):
-    """Send rejection email"""
-    ...
-
-def send_assessment_invitation(candidate_email, candidate_name,
-                               assessment_link, scheduled_time,
-                               interviewer_name=None, additional_info=None, *,
-                               time_zone=None, sections=None,
-                               job_title=None, schedule_id=None):
-    """Send the invitation: the time in time_zone and UTC, the start window,
-    the 60-minute limit, the sections and an assessment.ics calendar file.
-    scheduled_time is an aware datetime or an ISO string with an offset."""
-    ...
-
-def send_final_decision_email(candidate_email, candidate_name, 
-                              decision, rationale=None, 
-                              next_steps=None, scores=None):
-    """Send final hiring decision email"""
-    ...
-```
+See [API.md](API.md) for the full route lists. `job_routes.py` defines
+`ROLE_HIERARCHY` and `require_role(min_role)`; recruiters and sector admins
+only see their own sector's jobs and people. `POST /match-candidate` queues a
+`candidate_match` task. `proctor_routes.py` restricts every route to the
+`proctor` role and to assessments assigned to the proctor or still unassigned;
+`PUT /assessments/<id>/verdict` records the session verdict through
+`session_integrity.record_verdict()`.
 
 ---
 
@@ -621,8 +286,6 @@ The one offline question bank, and the starter-code helpers the code harness use
 - `TECHNICAL_MCQS` (45) and `GENERAL_MCQS` (43): four-option questions with the answer stored as option text, grouped by category.
 - `PSYCHOMETRIC_SCENARIOS` (18): role-neutral workplace scenarios with an `optimal_choice` index and a trait.
 - `CODING_PROBLEMS` (8): easy, medium and hard problems with Python and JavaScript starter code and visible and hidden test cases.
-
-### Functions
 
 | Function | Returns | Description |
 |----------|---------|-------------|
@@ -637,32 +300,44 @@ Randomness comes from `random.SystemRandom` and is never seeded. Tests pass thei
 
 ## assessment_questions.py
 
-`generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role)` builds the stored question set for one assessment: 10 MCQs, 3 psychometric scenarios and, for technical roles, one coding problem. It runs the AI generator's three parts concurrently; each part falls back to the bank on its own, and short results are filled from the bank. The MCQ and scenario options are then shuffled once for this assessment. Scheduling stores the set, and starting an assessment copies it, so the order never changes after a candidate has seen it.
+`generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role)`
+builds the stored question set for one assessment: 10 MCQs, 3 psychometric
+scenarios and, for technical roles, one coding problem. It runs the AI
+generator's three parts concurrently; each part falls back to the bank on its
+own, and short results are filled from the bank. The MCQ and scenario options
+are then shuffled once for this assessment. Scheduling queues an
+`assessment_questions` task that stores the set on the schedule; a candidate
+who starts before it finishes gets a set from the bank. Starting copies the set,
+so the order never changes after a candidate has seen it.
 
 ---
 
 ## scripts/run_migration.py
 
-The database entry point has two explicit modes:
-
 ```bash
 # Fresh, empty PostgreSQL database
 python scripts/run_migration.py --schema
 
-# Existing HireSense database with a legacy schema
-python scripts/run_migration.py --reconcile
+# Any installed database: apply the numbered migrations it has not run yet
+python scripts/run_migration.py --upgrade
+
+# List applied and pending migrations without changing anything
+python scripts/run_migration.py --status
 ```
 
+Migrations live in `database/migrations` (`0001_baseline.sql` to
+`0005_proctoring_verdicts.sql`). Each runs once, in order, and is recorded with
+its checksum in `schema_migrations`. The first `--upgrade` of a database
+installed before migrations were tracked reconciles it and records version 1.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a
-PostgreSQL advisory lock, performs mode-specific preflight checks, runs the
-canonical SQL transactionally, and verifies required tables and columns before
-committing. It does not create default accounts or embed default passwords.
+PostgreSQL advisory lock, and does not create accounts or embed passwords. In
+production the deploy never migrates: an admin runs `sudo hiresense-db-upgrade <sha>`
+(see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)), and readiness reports
+`schema: "behind"` until then.
 
 ---
 
 ## Database Domain Modules
-
-> Added in May 2026. Previously all of this lived in `db_helpers.py`.
 
 ### user_db.py
 
@@ -671,44 +346,53 @@ Authentication and user lookup. All other modules import `DatabaseError` from he
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `create_user(email, password_hash, role, name)` | `int` | Insert user, return new user ID |
-| `get_user_by_email(email)` | `dict \| None` | Cached lookup by email (LRU 128) |
-| `get_user_by_id(user_id)` | `dict \| None` | Cached lookup by ID (LRU 256) |
+| `get_user_by_email(email)` | `dict \| None` | Lookup by email |
+| `get_user_by_id(user_id)` | `dict \| None` | Lookup by ID |
+| `user_auth_version(user)` | `str \| None` | The value staff JWTs carry (the account's `updated_at`), so any change to the account revokes older tokens |
 
 ### candidate_db.py
 
-Candidate CRUD operations.
+Applications. Since #68 a row is one application: a person (by email) and the
+job they applied to (`applied_job_id`). `best_match_job_id` is only a
+suggestion.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `get_candidate_by_email(email)` | `dict \| None` | Case-insensitive email lookup |
-| `insert_candidate(name, email, phone, resume_path, parsed_data, pros, cons, status)` | `int` | Insert candidate, return ID |
-| `get_candidate_by_id(candidate_id)` | `dict \| None` | Fetch candidate with parsed skills list |
-| `get_all_candidates()` | `list[dict]` | All candidates ordered by created_at DESC |
-| `update_candidate_shortlist(candidate_id, status, score)` | — | Update shortlist status and match score |
-| `update_candidate_status(candidate_id, status, pros, cons)` | `bool` | Update status, optionally update pros/cons |
+| `get_application_for_job(email, job_id)` | `dict \| None` | The person's existing application for this job |
+| `insert_pending_application(name, email, phone, resume_path, job_id, *, on_created=None)` | `int` | Store an application whose resume is not analysed yet; `on_created` queues work in the same transaction |
+| `insert_candidate_application(...)` | `int` | Store an analysed application and its match in one transaction (bulk uploads) |
+| `record_application_analysis(candidate_id, parsed_data, ai_reasoning, pros, cons, *, fill_name)` | | Save a finished analysis on its application and match |
+| `find_application_by_resume(resume_path)` | `dict \| None` | The application stored with a resume file |
+| `analysis_state(task_status, task_error)` | `tuple` | `(analysis_status, analysis_error)` for the dashboard |
+| `get_candidate_by_id(candidate_id)` | `dict \| None` | One application with parsed skills |
+| `get_interviewer_candidates(interviewer_id, sector_id=None)` | `list[dict]` | The applications a reviewer can see, with the person's other applications |
+| `shortlist_for_score(score)` | `str` | Bucket a 0-100 match score |
 
 ### assessment_db.py
 
-Assessment lifecycle, response tracking, scoring, scheduling, and token access.
+Assessment lifecycle, answers, scoring, scheduling, and token access.
 
 **Core assessment:**
 
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `get_assessment_by_id(assessment_id)` | `dict \| None` | Fetch assessment record |
-| `get_assessment_by_candidate_id(candidate_id)` | `dict \| None` | Most recent assessment for a candidate |
-| `finalize_assessment(assessment_id)` | `dict` | Atomically score, complete, and synchronize linked lifecycle rows |
-| `record_final_decision(assessment_id, decision, rationale)` | `dict \| None` | Store the human outcome separately from automated recommendations |
+| `get_latest_completed_assessment_by_candidate_id(candidate_id)` | `dict \| None` | Latest finished assessment of an application |
+| `finalize_assessment(assessment_id)` | `dict` | Score and complete an assessment as one serialized transaction; idempotent |
+| `record_final_decision(assessment_id, decision, rationale, actor_id)` | `dict \| None` | Store the human outcome separately from automated recommendations, and audit it |
+| `find_overdue_assessment_ids(grace_seconds, limit)` | `list` | Active assessments whose time limit passed (the sweep) |
+| `void_unanswered_assessment(assessment_id)` | | Undo an abandoned start that never received its questions |
 
-**Response tracking:**
+**Answers:**
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `save_mcq_response(assessment_id, question_id, selected_answer, is_correct, time_spent)` | — | Upsert MCQ answer |
+| `save_mcq_response(assessment_id, question_id, selected_answer, is_correct, time_spent)` | | Upsert MCQ answer |
 | `get_saved_mcq_answers(assessment_id)` | `dict` | `{question_id: selected_answer}` |
-| `save_coding_submission(assessment_id, problem_id, language, code, test_cases_passed, total_test_cases)` | — | Upsert coding submission |
+| `save_coding_submission(assessment_id, problem_id, language, code, test_cases_passed, total_test_cases, test_results, scoring_seconds)` | | Save a scored solution with each case's result |
 | `get_saved_coding_submission(assessment_id)` | `dict \| None` | Latest coding submission |
-| `save_psychometric_response(assessment_id, question_id, trait, score, scenario_response)` | — | Upsert psychometric response |
+| `trusted_test_results(document, code, tests_passed, total_tests)` | `list \| None` | Per-case results, only when they match the stored code and counts |
+| `save_psychometric_response(assessment_id, question_id, trait, score, scenario_response)` | | Upsert psychometric response |
 | `get_saved_psychometric_answers(assessment_id)` | `dict` | `{question_id: selected_option_index}` |
 
 **Scoring:**
@@ -722,38 +406,38 @@ Assessment lifecycle, response tracking, scoring, scheduling, and token access.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `create_scheduled_assessment(candidate_id, interviewer_id, scheduled_time, is_technical_role, questions_data)` | `int` | Schedule an assessment, return ID |
-| `get_scheduled_assessment(candidate_id)` | `dict \| None` | Scheduled assessment for a candidate |
-| `update_scheduled_assessment_status(scheduled_assessment_id, status, assessment_id)` | `bool` | Update status (scheduled/in_progress/completed) |
-| `check_assessment_time_valid(candidate_id, current_time, window_minutes)` | `tuple(bool, str, str)` | Check ±30 min window validity |
+| `create_scheduled_assessment(candidate_id, interviewer_id, scheduled_time, is_technical_role, ..., access_token, on_created)` | `int` | Schedule an assessment with its token and move the application to under review |
+| `reissue_assessment_invitation(candidate_id, interviewer_id, access_token, scheduled_time, ip_address)` | | New link, and optionally a new time, for an unstarted schedule |
+| `cancel_scheduled_assessment(candidate_id, interviewer_id, ip_address)` | | Cancel an unstarted assessment |
+| `cancel_schedule_after_invitation_failure(schedule_id, interviewer_id)` | `bool` | Undo a schedule whose invitation could not be sent |
+| `reject_scheduled_candidate(candidate_id, interviewer_id)` | | Cancel a pre-start schedule and reject in one transaction |
+| `store_prepared_questions(schedule_id, questions_data)` | `bool` | Give a schedule its question set unless it already has one or has started |
 
 **Token access:**
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `generate_assessment_token()` | `str` | Secure random URL-safe token |
-| `set_assessment_token(scheduled_assessment_id, token)` | `bool` | Assign token to scheduled assessment |
+| `generate_assessment_token()` | `str` | Secure random URL-safe token; only its hash is stored (`hash_assessment_token()`) |
 | `get_assessment_by_token(token)` | `dict \| None` | Fetch assessment and candidate info by token |
 | `start_assessment_by_token(token, rules_version=None)` | `dict \| None` | Create or resume the one assessment for a schedule. A new one needs the rules version the candidate accepted, recorded in `audit_log` in the same transaction |
+| `verify_assessment_access_token(token, assessment_id, ...)` | `bool` | Whether a token may reach an assessment in its current state |
 
 **Questions and time:**
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `save_assessment_questions(assessment_id, questions_data)` | — | Store pre-generated questions |
+| `save_assessment_questions(assessment_id, questions_data)` | | Store the question set |
 | `get_assessment_questions(assessment_id)` | `dict \| None` | Retrieve stored questions |
-| `update_assessment_time_elapsed(assessment_id, time_elapsed_seconds)` | — | Update elapsed time |
-| `get_assessment_time_elapsed(assessment_id)` | `int` | Seconds elapsed since started_at |
+| `update_assessment_time_elapsed(assessment_id, time_elapsed_seconds)` | | Update elapsed time |
+| `get_assessment_time_elapsed(assessment_id)` | `int` | Seconds elapsed since `started_at` |
 
 ### proctoring_db.py
 
-Proctoring event logging and violation tracking.
-
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `log_proctoring_event(assessment_id, event_type, severity, details)` | — | Log event and increment violation counter |
-| `record_proctoring_violation(assessment_id, violation_type, description, severity, screenshot_path)` | `int` | Record violation with an optional private evidence path |
-| `get_violations_for_assessment(assessment_id)` | `list[dict]` | All violations ordered by timestamp DESC |
+| `record_proctoring_violation(assessment_id, violation_type, description, severity, screenshot_path)` | `int` | Record a violation with an optional private evidence path |
+| `record_proctoring_violation_with_count(...)` | `tuple` | The same, returning `(id, count)` atomically |
+| `get_violations_for_assessment(assessment_id)` | `list[dict]` | All violations, newest first |
 | `count_violations_for_assessment(assessment_id)` | `int` | Total violation count |
 
 ### email_db.py
@@ -770,9 +454,10 @@ Email log persistence (used by `email_service.py`).
 ## Related Documentation
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) - System architecture
+- [BACKEND_FLOW_MAP.md](BACKEND_FLOW_MAP.md) - How requests move through the modules
 - [API.md](API.md) - API reference
-- [DATABASE.md](DATABASE.md) - Database structure
+- [DATABASE.md](DATABASE.md) - Database structure and migrations
 
 ---
 
-*Last Updated: May 2026*
+*Last Updated: December 2026*

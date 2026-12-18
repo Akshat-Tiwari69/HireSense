@@ -25,8 +25,16 @@ Complete documentation for the AI-Powered Recruitment Platform.
 - [Proctor Setup](PROCTOR_USER_SETUP.md) - Proctor account and monitoring setup
 
 ### Deployment
-- [Deployment Guide](DEPLOYMENT_GUIDE.md) - Production deployment (Railway, Render, Vercel)
+- [Deployment Guide](DEPLOYMENT_GUIDE.md) - How production is built and deployed (VPS, Caddy, GitHub Actions)
+- [Host Setup](../deploy/README.md) - Server installation, secrets, monitoring, backups, and the public demo
+- [Restore Guide](../deploy/RESTORE.md) - Restoring the database and uploads from a backup
 - [Environment Configuration](SETUP.md) - Canonical environment variables
+
+### Project
+- [Changelog](../CHANGELOG.md) - What changed in each release
+- [Contributing](../.github/CONTRIBUTING.md) - How to propose changes and cut a release
+- [Security Policy](../.github/SECURITY.md) - How to report a vulnerability
+- [Browser Tests](../e2e/README.md) - The Playwright tests that run on every pull request
 
 ---
 
@@ -38,24 +46,30 @@ HireSense is a full-stack AI-enabled hiring platform that covers the complete re
 
 | Feature | Description |
 |---------|-------------|
-| AI Resume Analysis | OpenAI GPT-4o-mini pros/cons generation and match scoring |
-| Job Matching | Rule-based + AI re-ranking of candidate-to-job fit |
+| AI Resume Analysis | OpenAI GPT-4o-mini pros/cons generation and match scoring, run as a background task |
+| Job Matching | Rule-based + AI re-ranking of candidate-to-job fit; one application per person and job |
 | Multi-Role System | Super Admin, Admin, Sector Admin, Recruiter, Interviewer, Proctor, Candidate roles |
-| Assessment Engine | MCQ, Coding challenges (multi-language), Psychometric tests |
-| Live Proctoring | WebRTC video with face detection and violation tracking |
-| Email Automation | Assessment invitations, rejections, final decisions |
-| Time-Windowed Access | ±30 minute assessment access windows |
+| Assessment Engine | MCQ, coding challenges (Python and JavaScript, run in a sandboxed runner), psychometric scenarios |
+| Live Proctoring | WebRTC video (with an optional TURN relay), in-browser face checks and integrity events (tab, focus, copy/paste, camera) |
+| Review and Verdicts | Every answer for the assigned reviewer, an integrity summary, and the proctor's session verdict |
+| Email Automation | Assessment invitations with a calendar file, cancellations, rejections, final decisions, password resets |
+| Time-Windowed Access | ±30 minute assessment access windows, in the interviewer's time zone |
+| Privacy and Audit | Consent records, retention periods, candidate data export and erase, an audit trail of privileged actions |
+| Public Demo Mode | Optional one-click staff sign-in with a nightly data reset |
 
 ### Technology Stack
 
 | Layer | Technologies |
 |-------|-------------|
 | Frontend | React 18, Vite, Tailwind CSS, shadcn/ui, Socket.IO client |
-| Backend | Flask 3.0, Flask-JWT-Extended, Flask-Limiter, Flask-CORS, Socket.IO |
-| Database | PostgreSQL 15 (Supabase compatible) |
-| AI | OpenAI GPT-4o-mini |
-| Realtime | Socket.IO + WebRTC (simple-peer) |
-| Email | Resend API, SMTP fallback |
+| Backend | Flask 3.1, Flask-JWT-Extended, Flask-Limiter, Flask-CORS, Socket.IO, a PostgreSQL-backed task queue |
+| Database | PostgreSQL 15+ (Supabase PostgreSQL 17 in production), numbered migrations |
+| AI | OpenAI GPT-4o-mini (optional, deterministic fallbacks) |
+| Realtime | Socket.IO + WebRTC (simple-peer), STUN and an optional TURN relay |
+| Email | Resend API or SMTP |
+| Code execution | A sandboxed Piston-compatible runner on the same host (`deploy/runner`), on in production |
+| Testing | pytest (with PostgreSQL), Vitest, Playwright |
+| Hosting | Single VPS: Caddy + Gunicorn/eventlet, Supabase PostgreSQL |
 
 ---
 
@@ -63,8 +77,8 @@ HireSense is a full-stack AI-enabled hiring platform that covers the complete re
 
 ### Prerequisites
 
-- Python 3.9+
-- Node.js 20
+- Python 3.12 (3.10 minimum)
+- Node.js 20–24
 - PostgreSQL 15+ (or Supabase)
 - OpenAI API key (optional; deterministic fallbacks are available)
 
@@ -83,8 +97,11 @@ pip install -r requirements.txt
 # Configure environment (see SETUP.md for all variables)
 cp .env.example .env
 
-# Initialize a fresh database. Use --reconcile for an existing installation.
+# Initialize a fresh database. Use --upgrade for an existing installation.
 python scripts/run_migration.py --schema
+
+# Create the first admin, interviewer, and proctor accounts
+python ../database/seed_users.py
 
 # Start server
 python run.py
@@ -111,10 +128,10 @@ App runs at: `http://localhost:5173`
 
 ### 3. Test the Application
 
-1. Open `http://localhost:5173`
-2. Click "I'm a Candidate" → Apply with a resume
-3. Login as an interviewer using credentials created via the admin panel
-4. Review the candidate in the interviewer dashboard
+1. Open `http://localhost:5173/jobs` and apply to a role with a resume
+   (create a job posting first from the Admin Dashboard if none exist)
+2. Log in as the seeded interviewer
+3. Review the candidate in the hiring dashboard at `/dashboard`
 
 ---
 
@@ -139,9 +156,12 @@ App runs at: `http://localhost:5173`
 
 | Document | Description |
 |----------|-------------|
-| [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) | Production deployment (Railway, Render, Vercel) |
-| [SETUP.md](SETUP.md) | All environment variables and local setup |
-| [PROCTOR_USER_SETUP.md](PROCTOR_USER_SETUP.md) | Creating proctor accounts |
+| [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) | Production topology, release flow, migrations, and environment |
+| [../deploy/README.md](../deploy/README.md) | Host installation, code runner, Caddy, monitoring, backups, candidate data, and the public demo |
+| [../deploy/RESTORE.md](../deploy/RESTORE.md) | Restoring from a backup |
+| [SETUP.md](SETUP.md) | All environment variables, local setup, and tests |
+| [PROCTOR_USER_SETUP.md](PROCTOR_USER_SETUP.md) | Proctor accounts, the proctor dashboard, and session verdicts |
+| [../CHANGELOG.md](../CHANGELOG.md) | Release notes |
 
 ---
 
@@ -150,11 +170,13 @@ App runs at: `http://localhost:5173`
 ### Candidate Flow
 
 ```
-Landing Page → Apply → Upload Resume → Acknowledgement Email
+Landing Page → Apply → Read the Privacy Notice → Upload Resume
                                               ↓
-                              Wait for Assessment Invitation
+                              Wait for Assessment Invitation (email + calendar file)
                                               ↓
                               Click Assessment Link (±30 min window)
+                                              ↓
+                              Accept the Rules in the Lobby
                                               ↓
                               Complete Assessment (MCQ → Coding → Psychometric)
                                               ↓
@@ -164,7 +186,7 @@ Landing Page → Apply → Upload Resume → Acknowledgement Email
 ### Interviewer Flow
 
 ```
-Login → Dashboard → Review Candidates
+Login → Hiring Dashboard → Review Candidates
                           ↓
             View AI Match Scores & Pros/Cons
                           ↓
@@ -172,7 +194,8 @@ Login → Dashboard → Review Candidates
          ↓                                 ↓
     Reject (Email sent)         Schedule Assessment (Email sent)
                                            ↓
-                               View Assessment Results
+                               Review Answers, Integrity Summary
+                               and the Proctor's Verdict
                                            ↓
                                Make Final Decision (Email sent)
 ```
@@ -182,12 +205,12 @@ Login → Dashboard → Review Candidates
 ```
 Login → Admin Dashboard
                ↓
-     ┌─────────┼──────────┐
-     ↓         ↓          ↓
-User Mgmt  Job Mgmt   Analytics
-     ↓         ↓
-  CRUD       CRUD
-  Users      Jobs
+     ┌─────────┼──────────┬──────────────────┐
+     ↓         ↓          ↓                  ↓
+User Mgmt  Job Mgmt   Analytics, Email   Candidate Data
+     ↓         ↓      Logs, Audit Trail  (Export, Erase)
+  CRUD       CRUD Jobs, Sectors,  and Tasks
+  Users      Bulk Upload, Question Banks
 ```
 
 ### Proctor Flow
@@ -197,9 +220,11 @@ Login → Proctor Dashboard
                ↓
    View Active Assessment Sessions
                ↓
-   Monitor Live Video Feeds
+   Claim a Session → Monitor Live Video
                ↓
-   Review & Record Violations
+   Review Violations and Screenshot Evidence
+               ↓
+   Record the Session Verdict
 ```
 
 ---
@@ -216,6 +241,12 @@ Body: {"email": "...", "password": "..."}
 # Verify Token
 GET /api/auth/verify
 Headers: Authorization: Bearer <token>
+
+# Forgotten password (emails a link) and reset
+POST /api/auth/forgot-password
+Body: {"email": "..."}
+POST /api/auth/reset-password
+Body: {"token": "<from the link>", "password": "..."}
 ```
 
 ### Resume Upload
@@ -223,12 +254,21 @@ Headers: Authorization: Bearer <token>
 ```bash
 POST /api/resume/upload
 Content-Type: multipart/form-data
-Body: file, job_id, name, email, phone (optional)
+Body: file, job_id, email, privacy_notice_version, name (optional), phone (optional)
 ```
 
-The public success response contains only `candidate_id`, `application_status`,
-and the selected job ID/title. Parsed resume and AI-review details remain private
-to authorized hiring staff.
+`privacy_notice_version` comes from `GET /api/privacy`. The public success
+response contains only `candidate_id`, `application_status`, `analysis_status`
+and the selected job ID/title. The resume is read in a background task, and
+parsed resume and AI-review details remain private to authorized hiring staff.
+
+### Background Tasks
+
+```bash
+# Slow requests (bulk upload, AI matching and writing help, question banks)
+# answer 202 with data.task.id; poll until state is succeeded or failed
+GET /api/tasks/:task_id
+```
 
 ### Interviewer Actions
 
@@ -242,12 +282,14 @@ Body: {"scheduled_time": "2026-01-25T08:30:00Z", "time_zone": "Asia/Kolkata"}
 
 # Make decision
 POST /api/interviewer/assessments/:id/final-decision
-Body: {"decision": "hire", "rationale": "..."}
+Body: {"decision": "hire", "rationale": "...", "next_steps": "..."}
 ```
 
 ### Assessment (Candidate)
 
 ```bash
+# All candidate calls send: X-Assessment-Token: <token from the link>
+
 # Verify token
 GET /api/interviewee/assessment/verify
 
@@ -255,12 +297,11 @@ GET /api/interviewee/assessment/verify
 POST /api/interviewee/assessment/start
 
 # Submit MCQ answer
-POST /api/assessment/mcq/submit
-Body: {"assessment_id": 1, "question_id": 1, "answer": 0}
+POST /api/interviewee/assessment/:id/submit-answer
+Body: {"type": "mcq", "questionId": 1, "answer": "A", "timeSpent": 30}
 
 # Complete assessment
-POST /api/assessment/complete
-Body: {"assessment_id": 1}
+POST /api/interviewee/assessment/:id/complete
 ```
 
 ---
@@ -272,14 +313,16 @@ Body: {"assessment_id": 1}
 ```bash
 DATABASE_URL=postgresql://user:pass@host:5432/dbname
 JWT_SECRET_KEY=<32+ character random string>
-OPENAI_API_KEY=sk-...
+APP_ENV=development            # unset means production rules
 ```
 
 ### Optional
 
 ```bash
+OPENAI_API_KEY=sk-...          # AI features (deterministic fallbacks without it)
 RESEND_API_KEY=re_...          # Email via Resend API
-SMTP_HOST=smtp.gmail.com       # Email via SMTP (fallback)
+SMTP_HOST=smtp.gmail.com       # Email via SMTP
+FRONTEND_URL=https://...       # Links in invitation and password reset emails
 CORS_ORIGINS=https://...       # Restrict CORS in production
 ```
 
@@ -294,10 +337,12 @@ and `frontend/.env.example` for the complete reference.
 |-------|----------|
 | CORS error | Check `CORS_ORIGINS` matches the frontend URL |
 | JWT invalid | Verify `JWT_SECRET_KEY` is set and matches between restarts |
-| AI not working | Check `OPENAI_API_KEY` is valid and has credits |
+| AI not working | Check `OPENAI_API_KEY` is valid and has credits; without it, rule-based fallbacks are used |
 | Email not sending | Configure either `RESEND_API_KEY` or SMTP variables |
 | DB connection failed | Verify `DATABASE_URL` format: `postgresql://user:pass@host/db` |
+| `/api/health/ready` says `"schema": "behind"` | Run `python scripts/run_migration.py --upgrade` (in production, `sudo hiresense-db-upgrade <sha>`; see the Deployment Guide) |
+| Technical assessments answer 503 | The code runner is off or unreachable: see `code_runner` in `/api/health/ready` |
 
 ---
 
-*Last Updated: May 2026*
+*Last Updated: December 2026*
