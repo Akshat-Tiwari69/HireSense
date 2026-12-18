@@ -7,9 +7,10 @@ versioned; its history is in the merged pull requests.
 
 ## [Unreleased]
 
-Planned as 1.0.0, once the
-[v1.0 milestone](https://github.com/Akshat-Tiwari69/HireSense/milestone/1)
-closes.
+## [1.0.0] - 2026-12-19
+
+The first versioned release: every issue of the
+[v1.0 milestone](https://github.com/Akshat-Tiwari69/HireSense/milestone/1).
 
 ### Added
 
@@ -88,4 +89,5 @@ closes.
   frontend's `server.mjs`) and the unreferenced scripts that deleted every
   user ([#80](https://github.com/Akshat-Tiwari69/HireSense/issues/80)).
 
-[Unreleased]: https://github.com/Akshat-Tiwari69/HireSense/commits/main
+[Unreleased]: https://github.com/Akshat-Tiwari69/HireSense/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Akshat-Tiwari69/HireSense/releases/tag/v1.0.0
