@@ -54,7 +54,7 @@ The first versioned release: every issue of the
   templates and this changelog ([#80](https://github.com/Akshat-Tiwari69/HireSense/issues/80)).
 - Face checks in the candidate's browser (no face, more than one face), and
   copy, cut, paste and window focus events, named in the assessment rules
-  ([#54](https://github.com/Akshat-Tiwari69/HireSense/pull/54)).
+  ([#117](https://github.com/Akshat-Tiwari69/HireSense/pull/117)).
 
 ### Changed
 
@@ -65,7 +65,7 @@ The first versioned release: every issue of the
   ([#63](https://github.com/Akshat-Tiwari69/HireSense/issues/63)).
 - The README and the guides in `docs/` describe the code as it is: every API
   route, the deployment and migration steps, each role's work, and the backend
-  modules ([#55](https://github.com/Akshat-Tiwari69/HireSense/pull/55)).
+  modules ([#118](https://github.com/Akshat-Tiwari69/HireSense/pull/118)).
 
 ### Fixed
 
