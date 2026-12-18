@@ -1,0 +1,85 @@
+# Changelog
+
+All notable changes to HireSense are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Work before 1.0.0 was not
+versioned; its history is in the merged pull requests.
+
+## [Unreleased]
+
+Planned as 1.0.0, once the
+[v1.0 milestone](https://github.com/Akshat-Tiwari69/HireSense/milestone/1)
+closes.
+
+### Added
+
+- Versioned, tracked database migrations; readiness holds back a release whose
+  migration has not run ([#67](https://github.com/Akshat-Tiwari69/HireSense/issues/67)).
+- Applications per job: a person can apply for several roles, and suggested
+  roles become separate applications ([#68](https://github.com/Akshat-Tiwari69/HireSense/issues/68)).
+- Coding assessments in production, run by a sandboxed code runner
+  ([#60](https://github.com/Akshat-Tiwari69/HireSense/issues/60)).
+- A pre-start lobby: the assessment timer starts when the candidate starts,
+  not when the link opens ([#61](https://github.com/Akshat-Tiwari69/HireSense/issues/61)).
+- A code editor with Tab support, syntax highlighting and draft autosave
+  ([#75](https://github.com/Akshat-Tiwari69/HireSense/issues/75)).
+- Interviewers review the answers and submitted code before deciding
+  ([#65](https://github.com/Akshat-Tiwari69/HireSense/issues/65)).
+- Proctoring flags and evidence for interviewers, and a proctor's verdict on
+  each session ([#66](https://github.com/Akshat-Tiwari69/HireSense/issues/66)).
+- Jobs and candidates workspaces for recruiters and sector admins
+  ([#70](https://github.com/Akshat-Tiwari69/HireSense/issues/70)).
+- Background tasks for AI and document work, and resumes and question banks
+  read in a limited child process ([#72](https://github.com/Akshat-Tiwari69/HireSense/issues/72),
+  [#73](https://github.com/Akshat-Tiwari69/HireSense/issues/73)).
+- Monitoring and email alerts, JSON logs with request ids, and optional error
+  tracking without personal data ([#76](https://github.com/Akshat-Tiwari69/HireSense/issues/76),
+  [#108](https://github.com/Akshat-Tiwari69/HireSense/issues/108)).
+- Encrypted nightly backups of the database and uploads, with a tested
+  restore ([#77](https://github.com/Akshat-Tiwari69/HireSense/issues/77)).
+- Deploys install the Caddy configuration and smoke-test the public site,
+  rolling back on failure ([#78](https://github.com/Akshat-Tiwari69/HireSense/issues/78)).
+- A TURN relay option, so live proctoring video works on strict networks, and
+  several staff can watch one session ([#74](https://github.com/Akshat-Tiwari69/HireSense/issues/74)).
+- Browser tests of the whole hiring flow and PostgreSQL-backed tests in CI,
+  with coverage floors ([#79](https://github.com/Akshat-Tiwari69/HireSense/issues/79)).
+- An audit trail of every privileged action, with filters for admins
+  ([#71](https://github.com/Akshat-Tiwari69/HireSense/issues/71)).
+- Consent records, retention periods for screenshots and resumes, and a
+  candidate's data export and erasure ([#81](https://github.com/Akshat-Tiwari69/HireSense/issues/81)).
+- Staff password reset by email, and changing your own password
+  ([#69](https://github.com/Akshat-Tiwari69/HireSense/issues/69)).
+- A license file, security policy, contributing guide, issue and pull request
+  templates and this changelog ([#80](https://github.com/Akshat-Tiwari69/HireSense/issues/80)).
+
+### Changed
+
+- Invitations show the time in the scheduling interviewer's time zone and in
+  UTC, with a calendar file; scheduling no longer assumes India time
+  ([#62](https://github.com/Akshat-Tiwari69/HireSense/issues/62)).
+- Fuller, shuffled fallback question sets
+  ([#63](https://github.com/Akshat-Tiwari69/HireSense/issues/63)).
+
+### Fixed
+
+- Multiple-choice grading when an option's text is a single letter or digit
+  ([#56](https://github.com/Akshat-Tiwari69/HireSense/issues/56)).
+- Correct Python solutions that return lists, strings or None
+  ([#57](https://github.com/Akshat-Tiwari69/HireSense/issues/57)).
+- Abandoned and no-show assessments now close
+  ([#59](https://github.com/Akshat-Tiwari69/HireSense/issues/59)).
+- Multiple-choice percentages count every assigned question
+  ([#64](https://github.com/Akshat-Tiwari69/HireSense/issues/64)).
+
+### Security
+
+- Patched vulnerable dependencies; CI fails on high-severity advisories
+  ([#58](https://github.com/Akshat-Tiwari69/HireSense/issues/58)).
+
+### Removed
+
+- Unused Railway files (`Procfile`, `nixpacks.toml`, `runtime.txt`, the
+  frontend's `server.mjs`) and the unreferenced scripts that deleted every
+  user ([#80](https://github.com/Akshat-Tiwari69/HireSense/issues/80)).
+
+[Unreleased]: https://github.com/Akshat-Tiwari69/HireSense/commits/main
