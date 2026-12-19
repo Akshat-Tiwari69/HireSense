@@ -77,6 +77,9 @@ The first versioned release: every issue of the
   ([#59](https://github.com/Akshat-Tiwari69/HireSense/issues/59)).
 - Multiple-choice percentages count every assigned question
   ([#64](https://github.com/Akshat-Tiwari69/HireSense/issues/64)).
+- A deploy that changed the Caddy site file locked the deploy account out of
+  SSH, so later deploys failed; the deploy now keeps its backup in a folder of
+  its own ([#119](https://github.com/Akshat-Tiwari69/HireSense/pull/119)).
 
 ### Security
 

@@ -129,9 +129,10 @@ anything changes, with the reasons in the deploy log. Otherwise the deploy:
 
 1. switches the release and waits for the backend to be ready, as before;
 2. keeps the installed site file as
-   `/var/lib/hiresense-deploy/hiresense.caddy.previous`, installs the new one
-   and runs `systemctl reload caddy` (Caddy keeps its running configuration
-   when it refuses a reload);
+   `/var/lib/hiresense-deploy-state/hiresense.caddy.previous` (a root-only
+   folder that the deploy refuses to use if it is any account's home), installs
+   the new one and runs `systemctl reload caddy` (Caddy keeps its running
+   configuration when it refuses a reload);
 3. smoke-tests the site through Caddy on this host, as the `hiresense` user:
    `deploy/check_public_site.py --after-deploy --connect-to 127.0.0.1
    --expect-headers-from deploy/Caddyfile.hiresense https://HOST/` checks
@@ -166,6 +167,21 @@ sudo install -m 0700 -o root -g root "$release/deploy/hiresense-db-upgrade" /usr
 Before the first deploy with the policy, compare the installed site file with
 the release's (`sudo sha256sum` both): the next deploy replaces a hand-edited
 file with the one in git.
+
+Before 1.0.0 the deploy kept that copy in `/var/lib/hiresense-deploy`, the
+`hiresense-deploy` account's home, and made the folder `root:root 0700` the
+first time a release changed the site file. From then on sshd could not read
+the account's `authorized_keys`, so GitHub's deploy step failed with
+"Permission denied (publickey)". On a host that deployed with that version,
+give the home back once, keep the old copy in the new folder, and install the
+current deploy command (above):
+
+```bash
+sudo install -d -m 0700 -o root -g root /var/lib/hiresense-deploy-state
+sudo mv /var/lib/hiresense-deploy/hiresense.caddy.previous /var/lib/hiresense-deploy-state/
+sudo chown hiresense-deploy: /var/lib/hiresense-deploy
+sudo chmod 0750 /var/lib/hiresense-deploy
+```
 
 ### Schema migrations
 

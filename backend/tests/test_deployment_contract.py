@@ -279,6 +279,25 @@ def test_deploys_check_the_caddy_site_file_before_activation_and_smoke_test_afte
     assert "sudo hiresense-db-upgrade $release_sha" in deploy
 
 
+def test_deploy_state_is_never_the_deploy_accounts_home():
+    """The deploy makes its state folder root:root 0700. Before 1.0.0 that folder
+    was /var/lib/hiresense-deploy, the deploy account's home, so the first deploy
+    that changed the Caddy site file locked the account out of SSH."""
+    deploy = (REPOSITORY_ROOT / "deploy" / "deploy-hiresense").read_text()
+    readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text()
+
+    assert "readonly DEPLOY_STATE=/var/lib/hiresense-deploy-state" in deploy
+    assert "readonly DEPLOY_STATE=/var/lib/hiresense-deploy\n" not in deploy
+    # Refused before anything changes: ahead of the lock, the build and activation.
+    guard = deploy.index('getent passwd | awk -F: -v dir="$DEPLOY_STATE"')
+    assert guard < deploy.index("exec 9>/run/lock/hiresense-deploy.lock")
+    assert guard < deploy.index('ln -sfn "$release_dir"')
+    assert deploy.index('install -d -m 0700 -o root -g root "$DEPLOY_STATE"') > guard
+    # The README names the same folder and how to give a taken-over home back.
+    assert "/var/lib/hiresense-deploy-state/hiresense.caddy.previous" in readme
+    assert "sudo chown hiresense-deploy: /var/lib/hiresense-deploy" in readme
+
+
 def test_deploy_tools_install_steps_match_their_paths():
     readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text()
     deploy = (REPOSITORY_ROOT / "deploy" / "deploy-hiresense").read_text()
