@@ -7,7 +7,9 @@ Passes when the API is ready (database reachable, schema current, code runner
 working or deliberately off), the web app loads (the page, its hashed script
 and a page reached by a client-side route) and Socket.IO answers a handshake.
 With --expect-headers-from, the home page must also carry the headers that
-Caddy site file sets, such as the Content-Security-Policy.
+Caddy site file sets, such as the Content-Security-Policy. Behind the Cloudflare
+proxy, Cloudflare's own "Server: cloudflare" is accepted (an answer with a
+CF-Ray header), since no setting removes it.
 
 Each check gets three tries, 40 seconds apart, because the code runner's status
 is cached for 30 seconds and a deploy restarts the backend. Exits 1 with the
@@ -209,6 +211,20 @@ def check_socket(site, get=fetch):
     return f"the Socket.IO handshake answered HTTP {answer.status} ({text[:80]!r})"
 
 
+def _cloudflare_server(name, headers):
+    """Cloudflare's own Server header on an answer that came through its proxy.
+
+    Cloudflare sends "Server: cloudflare" on every proxied answer, and no setting
+    removes it. Caddy's removal of its own Server header is still checked by the
+    deploy's run, which reaches Caddy directly (--connect-to 127.0.0.1).
+    """
+    return (
+        name.lower() == "server"
+        and "cf-ray" in headers
+        and headers.get("server", "").lower() == "cloudflare"
+    )
+
+
 def check_headers(site, get=fetch, *, expected):
     answer = get(site)
     if answer.status is None:
@@ -217,6 +233,8 @@ def check_headers(site, get=fetch, *, expected):
     for name, value in expected.items():
         actual = answer.headers.get(name.lower())
         if value is None and actual is not None:
+            if _cloudflare_server(name, answer.headers):
+                continue
             problems.append(f"{name} is sent ({actual!r}), but the site file removes it")
         elif value is not None and actual is None:
             problems.append(f"{name} is missing")

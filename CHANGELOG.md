@@ -13,6 +13,12 @@ versioned; its history is in the merged pull requests.
   connections from Cloudflare's ranges, so rate limits, audit records and logs
   keep real client addresses when the Cloudflare proxy is on.
 
+### Fixed
+
+- The scheduled production health check failed behind the Cloudflare proxy,
+  because Cloudflare sends its own `Server` header; it now accepts that header
+  on answers that came through Cloudflare.
+
 ## [1.0.0] - 2026-12-19
 
 The first versioned release: every issue of the

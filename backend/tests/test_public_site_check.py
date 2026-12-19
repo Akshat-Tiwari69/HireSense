@@ -231,6 +231,31 @@ def test_headers_must_match_the_site_file():
     assert any("Server is sent ('Caddy'), but the site file removes it" in line for line in log)
 
 
+def test_cloudflares_own_server_header_is_accepted_behind_its_proxy():
+    """Cloudflare sends "Server: cloudflare" on every proxied answer and nothing
+    removes it; the deploy's direct check still covers Caddy's own header."""
+    proxied = {"content-type": "text/html", **SECURITY_HEADERS, "server": "cloudflare", "cf-ray": "8f1e2d3c4b5a6978-BOM"}
+    get, _ = _site(**{SITE: Answer(200, proxied, PAGE)})
+    expected = {"Server": None, "X-Frame-Options": "DENY"}
+    assert _run(get, headers=expected) == (0, ["API: OK", "Web app: OK", "Socket.IO: OK", "Headers: OK"], [])
+
+    # Only Cloudflare's own value on a proxied answer: anything else still fails.
+    for headers, sent in (
+        ({"server": "cloudflare"}, "cloudflare"),
+        ({"server": "Caddy", "cf-ray": "8f1e2d3c4b5a6978-BOM"}, "Caddy"),
+    ):
+        get, _ = _site(**{SITE: Answer(200, {"content-type": "text/html", **headers}, PAGE)})
+        code, log, _ = _run(get, headers={"Server": None})
+        assert code == 1
+        assert any(f"Server is sent ('{sent}'), but the site file removes it" in line for line in log)
+
+    # The other headers are still compared through Cloudflare.
+    get, _ = _site(**{SITE: Answer(200, proxied, PAGE)})
+    code, log, _ = _run(get, headers={"Server": None, "Referrer-Policy": "no-referrer"})
+    assert code == 1
+    assert any("Referrer-Policy is missing" in line for line in log)
+
+
 def test_after_deploy_uses_short_retries_the_pinned_address_and_the_headers(monkeypatch, tmp_path):
     caddyfile = tmp_path / "Caddyfile"
     caddyfile.write_text("site {\n\theader {\n\t\t-Server\n\t}\n}\n")
