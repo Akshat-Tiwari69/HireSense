@@ -240,10 +240,10 @@ fails with `"schema": "behind"`, the deploy rolls back and prints the
 `hiresense-db-upgrade` command for that release; run it, then run the
 **Quality and deploy** workflow on `main` again.
 
-A database installed before migrations were tracked has no history yet, and
-counts as the baseline (version 1). Its first `--upgrade` reconciles it with the
-baseline and records it; run it once before the first release that adds a
-migration. It is safe while the site runs (it takes brief table locks).
+A database installed before migrations were tracked (before December 2026)
+has no history, and `--upgrade` refuses it. Adopt it first with
+`backend/scripts/run_migration.py --upgrade` from commit `07337ac`, the last
+release that carried the reconciliation script.
 
 Technical assessments stay off (`CODE_RUNNER_ENABLED=false`) until the code
 runner below is installed; non-technical hiring works without it.

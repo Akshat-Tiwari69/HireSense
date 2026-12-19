@@ -27,11 +27,17 @@ import re
 
 DATABASE_DIR = Path(__file__).resolve().parent
 MIGRATIONS_DIR = DATABASE_DIR / "migrations"
+# Databases installed before December 2026 had no migration history. The
+# script that adopted them was removed once production was tracked; it is in
+# the repository's history at commit 07337ac.
+UNTRACKED_MESSAGE = (
+    "this database was installed before migrations were tracked; adopt it with "
+    "backend/scripts/run_migration.py --upgrade from commit 07337ac first"
+)
 CANONICAL_SCHEMA = DATABASE_DIR / "schema_postgres.sql"
 HARDENING = DATABASE_DIR / "hardening.sql"
 # Brings installations from before July 2026 to the canonical schema. It is not
 # a numbered migration: it runs once, before a database's baseline is recorded.
-LEGACY_RECONCILIATION = MIGRATIONS_DIR / "20260713_reconcile_canonical_schema.sql"
 
 HISTORY_TABLE = "schema_migrations"
 BASELINE_VERSION = 1
@@ -168,29 +174,10 @@ def read_sql(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def strip_outer_transaction(sql: str) -> str:
-    """Remove the legacy reconciliation file's own BEGIN/COMMIT.
-
-    The runner owns the transaction, so it can check, apply, verify and roll
-    everything back together.
-    """
-    without_begin, begin_count = re.subn(r"(?im)^\s*BEGIN;\s*", "", sql, count=1)
-    without_commit, commit_count = re.subn(r"(?im)\s*COMMIT;\s*$", "", without_begin, count=1)
-    if begin_count != 1 or commit_count != 1:
-        raise ValueError("reconciliation SQL must have one outer BEGIN/COMMIT pair")
-    return without_commit
-
-
-def legacy_reconciliation_sql() -> str:
-    return strip_outer_transaction(read_sql(LEGACY_RECONCILIATION))
-
-
 def discover_migrations(directory: Path = MIGRATIONS_DIR) -> tuple[Migration, ...]:
     """Every numbered migration, in order; refuses names, gaps and SQL it cannot run."""
     migrations = []
     for path in sorted(directory.glob("*.sql")):
-        if path.name == LEGACY_RECONCILIATION.name:
-            continue
         match = _FILE_NAME.match(path.name)
         if match is None:
             raise MigrationError(
@@ -379,7 +366,6 @@ def install_fresh(cursor, migrations: tuple[Migration, ...], schema_sql: str) ->
 
 @dataclass(frozen=True)
 class UpgradeResult:
-    started_tracking: bool
     applied: tuple[Migration, ...]
     version: int
 
@@ -388,14 +374,11 @@ def upgrade(
     cursor,
     migrations: tuple[Migration, ...],
     *,
-    reconciliation_sql: str,
     hardening_sql: str,
 ) -> UpgradeResult:
     """Apply every pending migration to an installed database.
 
-    A database installed before tracking is first reconciled with the canonical
-    schema (safe on an up-to-date database, and it upgrades legacy ones), then
-    recorded at the baseline. Hardening runs last on every upgrade, so new tables
+    Hardening runs last on every upgrade, so new tables
     and a re-created runtime role always get their RLS policies and grants.
     """
     state = database_state(cursor)
@@ -407,18 +390,8 @@ def upgrade(
             "an installation this command can upgrade"
         )
 
-    started_tracking = state == "untracked"
-    if started_tracking:
-        try:
-            cursor.execute(reconciliation_sql)
-        except Exception as error:
-            raise MigrationError(
-                f"reconciling with the baseline failed: {_database_message(error)}"
-            ) from error
-    ensure_history_table(cursor)
-    if started_tracking:
-        record(cursor, migrations[:BASELINE_VERSION], "baseline")
-
+    if state == "untracked":
+        raise MigrationError(UNTRACKED_MESSAGE)
     pending = plan(read_history(cursor), migrations)
     for migration in pending:
         try:
@@ -430,7 +403,6 @@ def upgrade(
     cursor.execute(hardening_sql)
     harden_history_table(cursor)
     return UpgradeResult(
-        started_tracking=started_tracking,
         applied=pending,
         version=max(read_history(cursor)),
     )

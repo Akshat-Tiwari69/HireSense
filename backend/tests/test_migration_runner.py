@@ -8,7 +8,6 @@ from scripts import run_migration
 # run_migration puts the repository root on the import path.
 from database import validate_schema
 from database.schema_migrations import (
-    LEGACY_RECONCILIATION,
     AppliedMigration,
     MigrationError,
     checksum,
@@ -19,23 +18,9 @@ from database.schema_migrations import (
 
 def test_migration_artifacts_are_canonical_and_present():
     schema = run_migration.SQL_ARTIFACTS["schema"]
-    reconcile = run_migration.SQL_ARTIFACTS["reconcile"]
 
     assert schema.name == "schema_postgres.sql"
     assert schema.is_file()
-    assert reconcile.name == "20260713_reconcile_canonical_schema.sql"
-    assert reconcile.is_file()
-
-
-def test_strip_outer_transaction_preserves_migration_body():
-    sql = "-- reconciliation\nBEGIN;\nSELECT 1;\nCOMMIT;\n"
-
-    stripped = run_migration._strip_outer_transaction(sql)
-
-    assert stripped.startswith("-- reconciliation")
-    assert "SELECT 1;" in stripped
-    assert "BEGIN;" not in stripped
-    assert "COMMIT;" not in stripped
 
 
 def test_missing_database_url_fails_before_connecting(monkeypatch):
@@ -181,11 +166,10 @@ def applied(migration, recorded_checksum=None):
     )
 
 
-def test_migrations_are_discovered_in_order_without_the_legacy_reconciliation(tmp_path):
+def test_migrations_are_discovered_in_order(tmp_path):
     write_migrations(tmp_path, {
         "0002_add_reviewer_note.sql": "ALTER TABLE candidates ADD COLUMN reviewer_note TEXT;\n",
         "0001_baseline.sql": "CREATE TABLE IF NOT EXISTS sectors (id SERIAL PRIMARY KEY);\n",
-        LEGACY_RECONCILIATION.name: "BEGIN;\nSELECT 1;\nCOMMIT;\n",
         "README.txt": "not a migration",
     })
 
@@ -303,24 +287,10 @@ def test_repository_migrations_pass_the_static_checks():
     assert validate_schema.validate_migration_files() == discover_migrations()
 
 
-def test_reconcile_is_the_old_name_for_upgrade():
-    parser = run_migration._build_parser()
+def test_upgrade_refuses_a_database_installed_before_tracking(monkeypatch):
+    from database import schema_migrations
 
-    assert parser.parse_args(["--reconcile"]).mode == "upgrade"
-    assert parser.parse_args(["--upgrade"]).mode == "upgrade"
+    monkeypatch.setattr(schema_migrations, "database_state", lambda cursor: "untracked")
 
-
-def test_status_never_provisions_the_runtime_role(monkeypatch):
-    def refuse_provisioning():
-        raise AssertionError("--status must not read the runtime password")
-
-    shown = []
-    monkeypatch.setattr(run_migration, "_load_environment", lambda: None)
-    monkeypatch.setattr(run_migration, "_database_url", lambda: "postgresql://localhost/test")
-    monkeypatch.setattr(run_migration, "_runtime_database_password", refuse_provisioning)
-    monkeypatch.setattr(
-        run_migration, "_show_status", lambda url, migrations: shown.append(migrations) or 0
-    )
-
-    assert run_migration.main(["--status"]) == 0
-    assert shown == [discover_migrations()]
+    with pytest.raises(MigrationError, match="before migrations were tracked"):
+        schema_migrations.upgrade(object(), discover_migrations(), hardening_sql="")

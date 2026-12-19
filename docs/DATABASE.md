@@ -87,9 +87,7 @@ Reviewers are shown it only while the hash and the pass count still match the
 row, and rows saved before migration 0004 have none.
 
 `job_descriptions.work_mode` replaces the misleading legacy `location` name.
-Reconciliation renames or merges that column without discarding its values,
-normalizes remote/on-site/hybrid spelling variants, and treats old city-style
-values as `On-Site`.
+The schema contract rejects the old column.
 
 The raw assessment access token is returned only in the invitation link and is
 never stored or logged. `access_token_hash` is its unique SHA-256 lookup value.
@@ -212,7 +210,7 @@ privileges. It must not be a superuser and must not have create-role,
 create-database, replication, or bypass-RLS privileges.
 
 Use `DATABASE_URL` for the `hiresense_app` runtime connection. Reserve
-`DATABASE_ADMIN_URL` for schema installation and reconciliation. The RLS policy
+`DATABASE_ADMIN_URL` for schema installation and upgrades. The RLS policy
 allows the trusted backend role to reach all rows; user-, role-, sector-, and
 assignment-level authorization therefore remains a Flask responsibility. In
 production, both URLs must set `sslmode=verify-full` and point `sslrootcert`
@@ -255,16 +253,12 @@ Supported artifacts:
 | Starting state | What runs |
 | --- | --- |
 | Empty database | [`database/schema_postgres.sql`](../database/schema_postgres.sql), with every migration recorded |
-| Installed before migrations were tracked, including legacy databases | [`database/migrations/20260713_reconcile_canonical_schema.sql`](../database/migrations/20260713_reconcile_canonical_schema.sql) once, then the baseline is recorded and later migrations run |
+| Installed before migrations were tracked, including legacy databases | Refused. Adopt it first with `run_migration.py --upgrade` from commit `07337ac`, which still carries the reconciliation script |
 | Tracked database | The pending files in [`database/migrations`](../database/migrations) |
-
-The dated reconciliation file and older history are not an ordered
-installation procedure.
 
 ## Removed legacy objects
 
-Reconciliation copies recoverable canonical data before removing obsolete
-objects. The final contract rejects:
+The contract rejects these objects from older schemas:
 
 - tables `admin_audit_log`, `proctoring_events`, `questions`, and
   `sector_email_configs`;

@@ -39,18 +39,16 @@ from database.schema_contract import (  # noqa: E402
 from database.schema_migrations import (  # noqa: E402
     CANONICAL_SCHEMA,
     HARDENING,
-    LEGACY_RECONCILIATION,
+    UNTRACKED_MESSAGE,
     Migration,
     MigrationError,
     UpgradeResult,
     database_state,
     discover_migrations,
     install_fresh,
-    legacy_reconciliation_sql,
     plan,
     read_history,
     read_sql,
-    strip_outer_transaction,
     upgrade,
     verify_history,
 )
@@ -63,7 +61,6 @@ from backend.db_config import (  # noqa: E402
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
 SQL_ARTIFACTS = {
     "schema": CANONICAL_SCHEMA,
-    "reconcile": LEGACY_RECONCILIATION,
     "hardening": HARDENING,
 }
 RLS_TABLES = APP_TABLES
@@ -98,17 +95,7 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="mode",
         action="store_const",
         const="upgrade",
-        help=(
-            "apply pending migrations to an installed database; the first run on "
-            "a database installed before tracking reconciles it and records version 1"
-        ),
-    )
-    mode.add_argument(
-        "--reconcile",
-        dest="mode",
-        action="store_const",
-        const="upgrade",
-        help="the same as --upgrade (kept for older instructions)",
+        help="apply pending migrations to an installed database",
     )
     mode.add_argument(
         "--status",
@@ -210,10 +197,6 @@ def _provision_runtime_role(cursor, password: str) -> None:
             )
         )
     cursor.execute("ALTER ROLE hiresense_app SET row_security = on")
-
-
-# Kept under its old name for callers and tests of the reconciliation file.
-_strip_outer_transaction = strip_outer_transaction
 
 
 def _verify(cursor, *, require_runtime_role: bool = False) -> None:
@@ -574,11 +557,7 @@ def _show_status(database_url: str, migrations: tuple[Migration, ...]) -> int:
         )
         return 1
     if state == "untracked":
-        print(
-            "This database was installed before migrations were tracked. Run "
-            "--upgrade once: it reconciles the database with the baseline "
-            "(version 1), records it, and applies the later migrations."
-        )
+        print(UNTRACKED_MESSAGE[0].upper() + UNTRACKED_MESSAGE[1:] + ".")
         return 1
 
     for migration in migrations:
@@ -602,16 +581,11 @@ def _show_status(database_url: str, migrations: tuple[Migration, ...]) -> int:
 
 def _describe_upgrade(result: UpgradeResult) -> str:
     lines = []
-    if result.started_tracking:
-        lines.append(
-            "Started tracking migrations: reconciled the database with the "
-            "baseline and recorded version 1."
-        )
     if result.applied:
         lines.append(
             "Applied " + ", ".join(migration.label for migration in result.applied) + "."
         )
-    elif not result.started_tracking:
+    else:
         lines.append("Nothing to apply.")
     lines.append(f"The database is at version {result.version}.")
     return "\n".join(lines)
@@ -637,7 +611,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "schema":
             schema_sql = read_sql(SQL_ARTIFACTS["schema"])
         elif args.mode == "upgrade":
-            reconciliation_sql = legacy_reconciliation_sql()
             hardening_sql = read_sql(SQL_ARTIFACTS["hardening"])
     except (OSError, UnicodeError, ValueError, MigrationError) as exc:
         print(f"Unable to load the migrations: {exc}")
@@ -669,7 +642,6 @@ def main(argv: list[str] | None = None) -> int:
                 summary = _describe_upgrade(upgrade(
                     cursor,
                     migrations,
-                    reconciliation_sql=reconciliation_sql,
                     hardening_sql=hardening_sql,
                 ))
             _verify(

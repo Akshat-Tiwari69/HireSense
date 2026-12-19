@@ -147,8 +147,7 @@ served from a different origin.
 
 Schema changes are numbered files in `database/migrations/` (`0002_...sql`,
 `0003_...sql`, and so on), recorded in the `schema_migrations` table. Use
-`--schema` once for a fresh database and `--upgrade` afterwards; `--reconcile`
-is the old name for `--upgrade`. Each release names the newest migration it
+`--schema` once for a fresh database and `--upgrade` afterwards. Each release names the newest migration it
 needs, and `/api/health/ready` answers 503 with `"schema": "behind"` until the
 database has it. How to add a migration is in
 [database/README.md](../database/README.md).

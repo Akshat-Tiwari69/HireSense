@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 REQUIRED_SCHEMA_VERSION = 5
 
 # A database installed before migrations were tracked has no history table. It
-# is at the baseline, which its first --upgrade records.
+# counts as the baseline; --upgrade refuses it (see database/README.md).
 BASELINE_SCHEMA_VERSION = 1
 
 

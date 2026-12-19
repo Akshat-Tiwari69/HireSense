@@ -643,19 +643,11 @@ def test_rejection_retry_does_not_request_duplicate_email(monkeypatch):
 def test_schema_prevents_parallel_active_schedules_for_a_candidate():
     project_root = Path(assessment_db.__file__).resolve().parent.parent
     schema_sql = (project_root / "database" / "schema_postgres.sql").read_text()
-    migration_sql = (
-        project_root
-        / "database"
-        / "migrations"
-        / "20260713_reconcile_canonical_schema.sql"
-    ).read_text()
     expected_index = "idx_scheduled_assessments_candidate_active_unique"
     expected_predicate = "WHERE status IN ('scheduled', 'in_progress')"
 
     assert expected_index in schema_sql
-    assert expected_index in migration_sql
     assert expected_predicate in schema_sql
-    assert expected_predicate in migration_sql
 
 
 def test_response_save_locks_assessment_and_uses_upsert(monkeypatch):

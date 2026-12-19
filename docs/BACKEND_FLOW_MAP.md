@@ -149,8 +149,7 @@ active only where required for backward compatibility.
 
 1. Back up the existing database.
 2. For a new database, run `backend/scripts/run_migration.py --schema`.
-3. For an existing database, run `backend/scripts/run_migration.py --upgrade`
-   (its first run on a database installed before tracking also reconciles it).
+3. For an existing database, run `backend/scripts/run_migration.py --upgrade`.
 4. Configure secrets and `UPLOAD_FOLDER`; never use the development JWT flag in
    production.
 5. Start `app:app_with_socketio` with an Eventlet-compatible worker.

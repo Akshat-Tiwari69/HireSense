@@ -65,14 +65,10 @@ migrations this checkout lacks, and gaps. Everything runs in one transaction
 under an advisory lock, together with the hardening below and the full contract
 check, so a failure rolls the whole run back.
 
-A database installed before tracking has no `schema_migrations` table. Its first
-`--upgrade` runs
-[`20260713_reconcile_canonical_schema.sql`](migrations/20260713_reconcile_canonical_schema.sql),
-which upgrades every known legacy variant and leaves an up-to-date database as
-it is (it rebuilds the check constraints), then records version 1 and applies
-the later migrations. `--reconcile` is the old name for `--upgrade`. The dated
-reconciliation file is not a numbered migration; never replay it or the older
-history as a fresh install.
+A database installed before tracking has no `schema_migrations` table, and
+`--upgrade` refuses it. The script that adopted such databases was removed once
+production was tracked; to adopt one, run `--upgrade` from commit `07337ac`
+first.
 
 After the migrations, `--upgrade` re-applies [`hardening.sql`](hardening.sql), so
 every table has RLS and its `hiresense_backend_access` policy, the Data API roles
@@ -116,9 +112,9 @@ control), that `REQUIRED_SCHEMA_VERSION` is the newest migration, and that
 
 The integration check must use a disposable PostgreSQL database. It works in
 temporary schemas that it drops afterwards, and touches nothing else. It applies
-the fresh schema and the legacy reconciliation twice and exercises legacy
-backfills. Then it builds the schema three ways (a fresh install, an untracked
-baseline upgraded, and a tracked version 1 upgraded), compares their catalogs
+the fresh schema twice. Then it builds the schema two ways (a fresh install and
+a tracked version 1 upgraded), checks that an untracked baseline is refused,
+compares their catalogs
 (columns, defaults, constraints, indexes, RLS, policies, grants, sequences,
 triggers and functions), and checks that an edited or unknown migration is
 refused.
