@@ -18,11 +18,21 @@ hiresense.tiwaribabu.in {
 	}
 
 	handle /api/* {
-		reverse_proxy 127.0.0.1:5000
+		reverse_proxy 127.0.0.1:5000 {
+			# The visitor's address as Caddy determined it (Cloudflare's
+			# CF-Connecting-IP from a trusted Cloudflare range, otherwise the
+			# connecting address), so TRUST_PROXY_HOPS=1 sees one hop.
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle /socket.io/* {
-		reverse_proxy 127.0.0.1:5000
+		reverse_proxy 127.0.0.1:5000 {
+			# The visitor's address as Caddy determined it (Cloudflare's
+			# CF-Connecting-IP from a trusted Cloudflare range, otherwise the
+			# connecting address), so TRUST_PROXY_HOPS=1 sees one hop.
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle {
