@@ -7,6 +7,12 @@ versioned; its history is in the merged pull requests.
 
 ## [Unreleased]
 
+### Changed
+
+- Caddy takes the visitor's address from Cloudflare's `CF-Connecting-IP` on
+  connections from Cloudflare's ranges, so rate limits, audit records and logs
+  keep real client addresses when the Cloudflare proxy is on.
+
 ## [1.0.0] - 2026-12-19
 
 The first versioned release: every issue of the
