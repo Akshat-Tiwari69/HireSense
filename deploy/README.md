@@ -60,6 +60,16 @@ to its socket. Verify that the socket exists, TCP port 2019 is closed, and every
 shared site is healthy. Subsequent changes use `systemctl reload caddy`; a direct
 reload of the replaceable primary file bypasses this shared-host protection.
 
+The domain's DNS is on Cloudflare, and its proxy may sit in front of the sites.
+`Caddyfile.root` therefore trusts `CF-Connecting-IP` only on connections from
+Cloudflare's published ranges (<https://www.cloudflare.com/ips/>; refresh the
+list when Cloudflare changes it), and the HireSense site sends that address to
+Flask as the single `X-Forwarded-For` hop, so `TRUST_PROXY_HOPS=1` stays right
+with or without the proxy. A direct connection keeps its own address, so a
+forged header changes nothing. With the proxy on, Cloudflare's SSL/TLS mode must
+be Full (strict): Caddy keeps its own certificates, and its HTTP challenge still
+works through the proxy as long as Cloudflare does not redirect HTTP to HTTPS.
+
 Production overrides must include:
 
 ```dotenv
