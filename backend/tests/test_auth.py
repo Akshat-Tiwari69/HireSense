@@ -141,3 +141,22 @@ def test_demo_login_only_issues_tokens_for_seeded_demo_accounts(monkeypatch):
     assert response.status_code == 200
     assert response.get_json()["data"]["access_token"]
     assert looked_up == ["demo.proctor@hiresense.demo"]
+
+
+def test_password_hashing_leaves_the_event_loop_when_eventlet_serves(monkeypatch):
+    """Under the eventlet server, scrypt runs in a real thread, not on the hub."""
+    import auth
+
+    calls = []
+    monkeypatch.setattr(auth.patcher, "is_monkey_patched", lambda module: module == "thread")
+    monkeypatch.setattr(
+        auth.tpool, "execute", lambda function, *args: calls.append(function) or function(*args)
+    )
+
+    hashed = auth.hash_password("correct horse")
+
+    assert auth.verify_password("correct horse", hashed) is True
+    assert auth.verify_password("wrong", hashed) is False
+    assert [f.__name__ for f in calls] == [
+        "generate_password_hash", "check_password_hash", "check_password_hash",
+    ]
