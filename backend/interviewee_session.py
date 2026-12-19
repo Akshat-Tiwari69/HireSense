@@ -264,58 +264,44 @@ def start_assessment_with_token():
         is_resume = start_result['is_resume']
         time_elapsed = 0
         stored_questions = None
-        questions_loaded_from_assessment = False
         is_technical_role = True
 
         if is_resume:
             time_elapsed = get_assessment_time_elapsed(assessment_id)
             stored_questions = get_assessment_questions(assessment_id)
-            if stored_questions:
-                questions_loaded_from_assessment = True
-                mcq_questions = stored_questions.get('mcq_questions', [])
-                coding_problem = stored_questions.get('coding_problem', {})
-                psychometric_scenarios = stored_questions.get('psychometric_scenarios', [])
+        ai_generated = not stored_questions
 
         try:
             pre_generated, is_technical_role = _load_scheduled_configuration(
                 assessment['id']
             )
-            if not stored_questions and pre_generated:
-                mcq_questions = pre_generated.get('mcq_questions', [])
-                coding_problem = pre_generated.get('coding_problem')
-                psychometric_scenarios = pre_generated.get(
-                    'psychometric_scenarios', []
-                )
-                stored_questions = pre_generated
         except Exception as pre_err:
+            pre_generated = None
             logger.warning(f"Could not load pre-generated questions: {pre_err}")
 
-        if not is_technical_role:
-            coding_problem = None
-
-        if stored_questions and not questions_loaded_from_assessment:
-            save_assessment_questions(assessment_id, stored_questions)
-
         if not stored_questions:
-            candidate = get_candidate_by_id(assessment['candidate_id'])
-            candidate_skills = _extract_candidate_skills(candidate)
-            applied_job_title, job_required_skills = _fetch_job_for_candidate(
-                assessment['candidate_id'], start_result.get('job_id')
-            )
-            # The scheduled task has not stored its set yet. The candidate is
-            # waiting, so take the set from the bank instead of the AI provider.
-            generated = generate_assessment_questions(
-                candidate_skills=candidate_skills,
-                job_skills=job_required_skills,
-                job_title=applied_job_title,
-                is_technical_role=is_technical_role,
-                use_ai=False,
-            )
-            mcq_questions = generated['mcq_questions']
-            coding_problem = generated['coding_problem']
-            psychometric_scenarios = generated['psychometric_scenarios']
-            save_assessment_questions(assessment_id, generated)
+            questions = pre_generated
+            if not questions:
+                candidate = get_candidate_by_id(assessment['candidate_id'])
+                applied_job_title, job_required_skills = _fetch_job_for_candidate(
+                    assessment['candidate_id'], start_result.get('job_id')
+                )
+                # The scheduled task has not stored its set yet. The candidate is
+                # waiting, so take the set from the bank instead of the AI provider.
+                questions = generate_assessment_questions(
+                    candidate_skills=_extract_candidate_skills(candidate),
+                    job_skills=job_required_skills,
+                    job_title=applied_job_title,
+                    is_technical_role=is_technical_role,
+                    use_ai=False,
+                )
+            # A concurrent start may have stored its set first; serve that one.
+            stored_questions = save_assessment_questions(assessment_id, questions)
             logger.info(f"Stored questions for assessment {assessment_id}")
+
+        mcq_questions = stored_questions.get('mcq_questions', [])
+        coding_problem = stored_questions.get('coding_problem') if is_technical_role else None
+        psychometric_scenarios = stored_questions.get('psychometric_scenarios', [])
 
         mcq_for_frontend = _strip_answers(mcq_questions)
         psychometric_scenarios = _strip_optimal_choice(psychometric_scenarios)
@@ -344,7 +330,7 @@ def start_assessment_with_token():
                             'duration_minutes': ASSESSMENT_DURATION_SECONDS // 60,
                             'remaining_seconds': remaining_seconds,
                             'is_resume': is_resume,
-                            'ai_generated': bool(not is_resume or not stored_questions),
+                            'ai_generated': ai_generated,
                             'saved_mcq_answers': saved_mcq_answers,
                             'saved_psychometric_answers': saved_psychometric_answers,
                             'saved_coding': saved_coding

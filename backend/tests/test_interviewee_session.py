@@ -262,3 +262,37 @@ def test_the_start_window_is_checked_before_the_rules(monkeypatch, session_clien
     assert response.status_code == 403
     assert "within" in response.get_json()["message"]
     assert calls == []
+
+
+def test_a_start_that_lost_the_race_serves_the_set_stored_first(monkeypatch, session_client):
+    """Two tabs starting at once: the second must show the first tab's questions."""
+    stored_first = {
+        "mcq_questions": [{"id": 11, "question": "Stored?", "options": ["a", "b", "c", "d"]}],
+        "psychometric_scenarios": [],
+    }
+    drawn_here = {
+        "mcq_questions": [{"id": 22, "question": "Drawn?", "options": ["a", "b", "c", "d"]}],
+        "coding_problem": None,
+        "psychometric_scenarios": [],
+    }
+    _record_start_calls(monkeypatch, result={"assessment_id": 99, "is_resume": True})
+    monkeypatch.setattr(interviewee_session, "get_assessment_time_elapsed", lambda _id: 5)
+    monkeypatch.setattr(interviewee_session, "get_assessment_questions", lambda _id: None)
+    monkeypatch.setattr(interviewee_session, "get_candidate_by_id", lambda _id: None)
+    monkeypatch.setattr(interviewee_session, "_fetch_job_for_candidate", lambda *_a: ("", []))
+    monkeypatch.setattr(
+        interviewee_session, "generate_assessment_questions", lambda **_kw: drawn_here
+    )
+    monkeypatch.setattr(
+        interviewee_session, "save_assessment_questions", lambda _id, _questions: stored_first
+    )
+    for name in ("get_saved_mcq_answers", "get_saved_psychometric_answers"):
+        monkeypatch.setattr(interviewee_session, name, lambda _id: {})
+    monkeypatch.setattr(interviewee_session, "get_saved_coding_submission", lambda _id: None)
+
+    response = _start(
+        session_client(_schedule(status="in_progress", minutes_from_now=-5), is_technical_role=False)
+    )
+
+    assert response.status_code == 200
+    assert [q["id"] for q in response.get_json()["data"]["mcq_questions"]] == [11]

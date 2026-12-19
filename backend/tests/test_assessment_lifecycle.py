@@ -712,6 +712,26 @@ def test_response_save_rejects_assessment_after_deadline(monkeypatch):
     assert connection.commits == 0
 
 
+def test_question_set_is_stored_once_and_later_starts_get_the_stored_set(monkeypatch):
+    """Two tabs starting at once must both be scored against the same set."""
+    first_set = {"mcq_questions": [{"id": 1, "options": ["a", "b"], "correct_index": 0}]}
+    connection = install_connection(
+        monkeypatch,
+        [
+            {"contains": "SELECT status, GREATEST", "fetchone": ("in_progress", False)},
+            {"contains": "AND questions_data IS NULL", "rowcount": 0},
+            {"contains": "SELECT questions_data FROM assessments", "fetchone": (first_set,)},
+        ],
+    )
+
+    stored = assessment_db.save_assessment_questions(
+        9, {"mcq_questions": [{"id": 2, "options": ["c", "d"], "correct_index": 1}]}
+    )
+
+    assert stored == first_set
+    assert connection.commits == 1
+
+
 def test_final_decision_updates_assessment_and_candidate_in_one_commit(monkeypatch):
     connection = install_connection(
         monkeypatch,
