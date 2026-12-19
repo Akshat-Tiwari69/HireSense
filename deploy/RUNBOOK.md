@@ -77,6 +77,11 @@ place:
   reaches the backend.
 - "The deploy failed during activation": an unexpected error; the line before
   it names the command.
+- "Permission denied (publickey)" before any of these: the server refused
+  GitHub's deploy key, and nothing changed. `sudo journalctl -u ssh -n 50`
+  gives sshd's reason. "Could not open user 'hiresense-deploy' authorized keys
+  ... Permission denied" means the account cannot read its own home: see the
+  repair at the end of [Caddy](README.md#caddy).
 
 To retry, run the workflow again on `main`, or on the server
 `sudo deploy-hiresense <sha>`.

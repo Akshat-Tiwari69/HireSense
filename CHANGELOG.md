@@ -7,9 +7,10 @@ versioned; its history is in the merged pull requests.
 
 ## [Unreleased]
 
-Planned as 1.0.0, once the
-[v1.0 milestone](https://github.com/Akshat-Tiwari69/HireSense/milestone/1)
-closes.
+## [1.0.0] - 2026-12-19
+
+The first versioned release: every issue of the
+[v1.0 milestone](https://github.com/Akshat-Tiwari69/HireSense/milestone/1).
 
 ### Added
 
@@ -53,7 +54,7 @@ closes.
   templates and this changelog ([#80](https://github.com/Akshat-Tiwari69/HireSense/issues/80)).
 - Face checks in the candidate's browser (no face, more than one face), and
   copy, cut, paste and window focus events, named in the assessment rules
-  ([#54](https://github.com/Akshat-Tiwari69/HireSense/pull/54)).
+  ([#117](https://github.com/Akshat-Tiwari69/HireSense/pull/117)).
 
 ### Changed
 
@@ -64,7 +65,7 @@ closes.
   ([#63](https://github.com/Akshat-Tiwari69/HireSense/issues/63)).
 - The README and the guides in `docs/` describe the code as it is: every API
   route, the deployment and migration steps, each role's work, and the backend
-  modules ([#55](https://github.com/Akshat-Tiwari69/HireSense/pull/55)).
+  modules ([#118](https://github.com/Akshat-Tiwari69/HireSense/pull/118)).
 
 ### Fixed
 
@@ -76,6 +77,9 @@ closes.
   ([#59](https://github.com/Akshat-Tiwari69/HireSense/issues/59)).
 - Multiple-choice percentages count every assigned question
   ([#64](https://github.com/Akshat-Tiwari69/HireSense/issues/64)).
+- A deploy that changed the Caddy site file locked the deploy account out of
+  SSH, so later deploys failed; the deploy now keeps its backup in a folder of
+  its own ([#119](https://github.com/Akshat-Tiwari69/HireSense/pull/119)).
 
 ### Security
 
@@ -88,4 +92,5 @@ closes.
   frontend's `server.mjs`) and the unreferenced scripts that deleted every
   user ([#80](https://github.com/Akshat-Tiwari69/HireSense/issues/80)).
 
-[Unreleased]: https://github.com/Akshat-Tiwari69/HireSense/commits/main
+[Unreleased]: https://github.com/Akshat-Tiwari69/HireSense/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Akshat-Tiwari69/HireSense/releases/tag/v1.0.0

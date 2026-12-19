@@ -17,7 +17,9 @@ readonly SCHEMA_BEHIND='"schema": *"behind"'
 # this command, never taken from the release it judges.
 readonly CADDY_SITE=/etc/caddy/sites.d/hiresense.caddy
 readonly CADDY_POLICY=/usr/local/lib/hiresense-deploy/caddy_site_policy.py
-readonly DEPLOY_STATE=/var/lib/hiresense-deploy
+# Root's copy of the previous Caddy site file, kept for a rollback. Never an
+# account's home: the deploy makes this folder root:root 0700 (see below).
+readonly DEPLOY_STATE=/var/lib/hiresense-deploy-state
 
 if [[ "$EUID" -ne 0 ]]; then
   echo "deploy-hiresense must run as root." >&2
@@ -49,6 +51,15 @@ done
 if [[ "$allow_non_main" == "1" && "${SUDO_USER:-root}" == "hiresense-deploy" ]]; then
   echo "The automated deploy identity may only deploy commits on main." >&2
   exit 77
+fi
+
+# Taking over an account's home would lock that account out of SSH: before
+# 1.0.0 the state folder was /var/lib/hiresense-deploy, the deploy account's
+# home, and the first deploy that changed the Caddy site file made it
+# root:root 0700, so sshd could no longer read its authorized_keys.
+if getent passwd | awk -F: -v dir="$DEPLOY_STATE" '$6 == dir {found = 1} END {exit !found}'; then
+  echo "$DEPLOY_STATE is an account's home directory; the deploy will not take it over." >&2
+  exit 78
 fi
 
 exec 9>/run/lock/hiresense-deploy.lock
