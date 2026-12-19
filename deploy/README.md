@@ -547,7 +547,10 @@ Three layers, each catching what the others cannot:
 - **The `Production health` workflow** checks the public site from GitHub every
   30 minutes (`deploy/check_public_site.py`): the API is ready, the web app,
   its script and a client-side route load, Socket.IO answers, and the headers
-  match `deploy/Caddyfile.hiresense`. It catches DNS, TLS and Caddy failures,
+  match `deploy/Caddyfile.hiresense` (through the Cloudflare proxy, Cloudflare's
+  own `Server: cloudflare` is accepted, since no setting removes it; the
+  deploy's own check reaches Caddy directly and still requires Caddy's to be
+  gone). It catches DNS, TLS and Caddy failures,
   and a server whose Caddy file drifted from git, and GitHub emails a failed run to whoever last changed its
   schedule. Set the repository variable `HIRESENSE_SITE_URL` if the domain
   changes.
