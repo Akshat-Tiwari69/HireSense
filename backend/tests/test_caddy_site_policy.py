@@ -221,9 +221,9 @@ REFUSED = {
     "another port": (_replace(f"{HOST} {{", ":8080 {"), "listening on :8080"),
     "bind": (_replace("\tencode zstd gzip", "\tbind 127.0.0.1\n\tencode zstd gzip"), "listening on 127.0.0.1:443"),
     "snippet": ("(evil) {\n\trespond hi\n}\n" + BASE, "snippets"),
-    "transport": (_replace("handle /api/* {\n\t\treverse_proxy 127.0.0.1:5000",
-                           "handle /api/* {\n\t\treverse_proxy 127.0.0.1:5000 {\n\t\t\ttransport http {\n"
-                           "\t\t\t\ttls_insecure_skip_verify\n\t\t\t}\n\t\t}"),
+    "transport": (_replace("\t\t\theader_up X-Forwarded-For {client_ip}",
+                           "\t\t\theader_up X-Forwarded-For {client_ip}\n\t\t\ttransport http {\n"
+                           "\t\t\t\ttls_insecure_skip_verify\n\t\t\t}"),
                   "settings ['transport']"),
     "templates": (_replace("\tencode zstd gzip", "\ttemplates\n\tencode zstd gzip"), "templates handler"),
     "error routes": (_replace("\tencode zstd gzip", "\thandle_errors {\n\t\trespond err\n\t}\n\tencode zstd gzip"),
