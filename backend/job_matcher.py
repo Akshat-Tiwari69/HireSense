@@ -13,6 +13,8 @@ import threading
 from typing import Dict, List, Optional
 import httpx
 
+from ai_provider import chat_model, chat_params
+
 logger = logging.getLogger(__name__)
 
 
@@ -26,7 +28,7 @@ class JobMatcher:
     def __init__(self, api_key: Optional[str] = None):
         # Resolve key: explicit arg > env var
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY")
-        self.model = "gpt-4o-mini"
+        self.model = chat_model()
         self.client = None
 
         if self.api_key:
@@ -310,15 +312,13 @@ Respond ONLY with valid JSON array, no extra text."""
         )
 
         response = self.client.chat.completions.create(
-            model=self.model,
             messages=[
                 {"role": "system", "content": "You are an expert recruiter. Respond only with valid JSON."},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.1,  # Low temperature for consistent matching
-            max_tokens=800,
-            seed=42,  # Fixed seed for reproducibility
             response_format={"type": "json_object"},
+            # Low temperature and a fixed seed apply only to older chat models.
+            **chat_params(self.model, max_tokens=800, temperature=0.1, seed=42),
         )
 
         result = json.loads(response.choices[0].message.content)

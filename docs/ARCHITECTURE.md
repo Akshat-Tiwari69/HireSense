@@ -168,9 +168,12 @@ The backend includes several optimizations for production workloads:
 
 ### AI integration
 
-OpenAI is optional. Every AI feature defaults to `gpt-4o-mini`
-(`OPENAI_MODEL`, or `OPENAI_RESUME_MODEL` for resume analysis) and falls back to
-deterministic logic when no key is set or a call fails. The main uses are:
+OpenAI is optional. Every AI feature takes its model from `ai_provider.py`:
+`gpt-6-luna` by default, `OPENAI_MODEL` to change it, and `OPENAI_RESUME_MODEL`
+for resume analysis only. `ai_provider.chat_params` sends `max_completion_tokens`
+and `reasoning_effort` (`OPENAI_REASONING_EFFORT`, default `none`) to reasoning
+models and the older `max_tokens`/`temperature` to gpt-4-era models. Every feature
+falls back to deterministic logic when no key is set or a call fails. The main uses are:
 
 1. **Resume Analyzer** — Evaluates candidate resumes against job
    requirements. Generates structured analysis with pros, cons,

@@ -20,6 +20,7 @@ from pathlib import PurePosixPath
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from werkzeug.utils import secure_filename
+from ai_provider import chat_model, chat_params
 from db_config import get_connection, return_connection, db_connection
 from admin_middleware import require_admin_role
 import audit_trail
@@ -253,7 +254,6 @@ def parse_questions_from_text(text):
         truncated = text[:12000] if len(text) > 12000 else text
 
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": """You are an expert at parsing assessment questions from documents.
 Extract ALL questions from the given text. For each question, identify:
@@ -276,8 +276,7 @@ If the document contains free-form questions (not MCQ), still include them with 
 Return ONLY valid JSON, no markdown."""},
                 {"role": "user", "content": f"Parse all questions from this document:\n\n{truncated}"}
             ],
-            temperature=0.2,
-            max_tokens=4000
+            **chat_params(chat_model(), max_tokens=4000, temperature=0.2),
         )
         questions = _normalize_parsed_questions(
             _parse_ai_json(response.choices[0].message.content)
@@ -476,13 +475,11 @@ def enhance_text(text_type, title, description):
         user_msg = f"Job title: {title}\nDescription draft: {description}"
 
     response = client.chat.completions.create(
-        model='gpt-4o-mini',
         messages=[
             {'role': 'system', 'content': system_msg},
             {'role': 'user', 'content': user_msg}
         ],
-        temperature=0.7,
-        max_tokens=1500
+        **chat_params(chat_model(), max_tokens=1500, temperature=0.7),
     )
 
     result = _parse_ai_json(response.choices[0].message.content)

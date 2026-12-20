@@ -11,6 +11,7 @@ import threading
 from contextlib import suppress
 from typing import Dict, List, Optional
 
+from ai_provider import DEFAULT_CHAT_MODEL, chat_model, chat_params
 from code_harness import canonical_expected
 from mcq_answers import resolve_correct_index
 from questions_bank import (
@@ -75,9 +76,7 @@ class AIQuestionGenerator:
         max_retries: Optional[int] = None,
     ):
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY")
-        self.model = self._bounded_text(
-            os.environ.get("OPENAI_MODEL", "gpt-4o-mini"), 100
-        ) or "gpt-4o-mini"
+        self.model = self._bounded_text(chat_model(), 100) or DEFAULT_CHAT_MODEL
         self.timeout_seconds = _bounded_float(
             timeout_seconds or os.environ.get("OPENAI_TIMEOUT_SECONDS"),
             default=20.0,
@@ -236,13 +235,11 @@ class AIQuestionGenerator:
         temperature = _bounded_float(temperature, 0.7, 0.0, 1.0)
         max_tokens = _bounded_int(max_tokens, 2_000, 100, 4_000)
         response = self.client.chat.completions.create(
-            model=self.model,
             messages=[
                 {"role": "system", "content": system_message},
                 {"role": "user", "content": user_message},
             ],
-            temperature=temperature,
-            max_tokens=max_tokens,
+            **chat_params(self.model, max_tokens=max_tokens, temperature=temperature),
         )
         choices = getattr(response, "choices", None)
         content = choices[0].message.content if choices else None

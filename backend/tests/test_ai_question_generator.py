@@ -55,8 +55,9 @@ def test_provider_request_bounds_parameters_and_rejects_empty_content():
     request = create.call_args.kwargs
     assert len(request["messages"][0]["content"]) == 4_000
     assert len(request["messages"][1]["content"]) == 20_000
-    assert request["temperature"] == 1.0
-    assert request["max_tokens"] == 4_000
+    assert request["model"] == "gpt-6-luna"
+    assert "temperature" not in request
+    assert request["max_completion_tokens"] == 4_000
 
     create.return_value = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=""))]

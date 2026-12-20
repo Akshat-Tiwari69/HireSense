@@ -70,7 +70,8 @@ the arbiter instead of the worker.
 |------|-------|---------|
 | `assessment_questions.py` | ~160 | Builds one assessment's stored question set (below) |
 | `questions_bank.py` | ~1,100 | The offline question bank (below) |
-| `ai_question_generator.py` | ~760 | OpenAI question generation (`OPENAI_MODEL`, default `gpt-4o-mini`) |
+| `ai_provider.py` | ~80 | The one OpenAI model setting (`OPENAI_MODEL`, default `gpt-6-luna`) and `chat_params()`, which builds request parameters for reasoning and older models |
+| `ai_question_generator.py` | ~760 | OpenAI question generation (model from `ai_provider.py`) |
 | `mcq_answers.py` | ~100 | `resolve_correct_index()`: the one way to read an MCQ answer key, so an option whose text is "C" or "3" is never mistaken for a letter or position (#56) |
 | `code_harness.py` | ~160 | Wraps candidate code, reads its JSON result line, and compares parsed values, so `[0, 1]` equals `[0,1]` and `None` equals `null` (#57) |
 | `code_runner_config.py` | ~110 | `code_runner_enabled()`, `code_runner_endpoint()` (a Piston v2-compatible runner, see `deploy/runner`), and `code_runner_status()` for readiness |
@@ -92,7 +93,7 @@ the arbiter instead of the worker.
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `resume_analyzer.py` | ~640 | OpenAI resume analysis (`OPENAI_RESUME_MODEL`, default `gpt-4o-mini`) with a rule-based fallback; `analyze_resume()` always returns the same shape |
+| `resume_analyzer.py` | ~640 | OpenAI resume analysis (`OPENAI_RESUME_MODEL`, else the shared model) with a rule-based fallback; `analyze_resume()` always returns the same shape |
 | `resume_parser.py` | ~90 | `job_skill_list()`, `read_resume_text()`, `parse_resume()`, `calculate_match_score()` |
 | `job_matcher.py` | ~460 | Rule-based scoring plus AI re-ranking of the top 5 matches |
 | `email_service.py` | ~1,250 | Email through Resend or SMTP (`EMAIL_PROVIDER` `auto`, `resend` or `smtp`): invitations, cancellations, rejections, decisions, password resets |
