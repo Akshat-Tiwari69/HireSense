@@ -120,3 +120,66 @@ def test_screenshot_limit_is_token_scoped_without_throttling_plain_events(
         headers={"X-Assessment-Token": "candidate-token-b"},
         json={"violation_type": "tab_hidden", "screenshot": "image-data"},
     ).status_code == 200
+
+
+def _run_code_app(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    test_app = Flask(__name__)
+    test_app.add_url_rule(
+        "/run-code",
+        endpoint="interviewee.interviewee_answers.run_code",
+        view_func=lambda: {"status": "ok"},
+        methods=["POST"],
+    )
+    init_rate_limiting(test_app)
+    return test_app.test_client()
+
+
+def test_candidates_on_one_network_each_get_their_own_allowance(monkeypatch):
+    """A lab of candidates shares one IP; one candidate's runs must not block the rest."""
+    client = _run_code_app(monkeypatch)
+
+    first = [
+        client.post("/run-code", headers={"X-Assessment-Token": "candidate-a"}).status_code
+        for _ in range(31)
+    ]
+    others = [
+        client.post("/run-code", headers={"X-Assessment-Token": f"candidate-{n}"}).status_code
+        for n in range(40)
+    ]
+
+    assert first[:30] == [200] * 30
+    assert first[30] == 429
+    assert others == [200] * 40
+
+
+def test_made_up_tokens_still_hit_a_ceiling_per_ip(monkeypatch):
+    client = _run_code_app(monkeypatch)
+
+    statuses = [
+        client.post("/run-code", headers={"X-Assessment-Token": f"made-up-{n}"}).status_code
+        for n in range(301)
+    ]
+
+    assert statuses[:300] == [200] * 300
+    assert statuses[300] == 429
+
+
+def test_staff_routes_still_count_per_ip_whatever_token_is_sent(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    test_app = Flask(__name__)
+    test_app.add_url_rule(
+        "/login",
+        endpoint="auth.login",
+        view_func=lambda: {"status": "ok"},
+        methods=["POST"],
+    )
+    init_rate_limiting(test_app)
+    client = test_app.test_client()
+
+    statuses = [
+        client.post("/login", headers={"X-Assessment-Token": f"token-{n}"}).status_code
+        for n in range(11)
+    ]
+
+    assert statuses[10] == 429

@@ -1977,17 +1977,33 @@ def schedule_question_state(schedule_id):
 
 
 def save_assessment_questions(assessment_id, questions_data):
+    """Store the question set unless one is stored already; return the stored set.
+
+    Two start requests for the same assessment (two tabs, a double click) may
+    each draw their own random set. The first one saved is kept and every
+    request serves it, so answers are always scored against the set shown.
+    """
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
             _lock_active_assessment(cursor, assessment_id)
+            stored = with_canonical_mcq_keys(questions_data)
             cursor.execute(
                 """UPDATE assessments
                    SET questions_data = %s
-                   WHERE id = %s""",
-                (json.dumps(with_canonical_mcq_keys(questions_data)), assessment_id),
+                   WHERE id = %s AND questions_data IS NULL""",
+                (json.dumps(stored), assessment_id),
             )
+            if cursor.rowcount == 0:
+                cursor.execute(
+                    "SELECT questions_data FROM assessments WHERE id = %s",
+                    (assessment_id,),
+                )
+                stored = cursor.fetchone()[0]
+                if isinstance(stored, str):
+                    stored = json.loads(stored)
             conn.commit()
+            return stored
 
     except Exception as e:
         if isinstance(e, AssessmentStateError):

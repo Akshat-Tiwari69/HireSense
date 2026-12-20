@@ -643,19 +643,11 @@ def test_rejection_retry_does_not_request_duplicate_email(monkeypatch):
 def test_schema_prevents_parallel_active_schedules_for_a_candidate():
     project_root = Path(assessment_db.__file__).resolve().parent.parent
     schema_sql = (project_root / "database" / "schema_postgres.sql").read_text()
-    migration_sql = (
-        project_root
-        / "database"
-        / "migrations"
-        / "20260713_reconcile_canonical_schema.sql"
-    ).read_text()
     expected_index = "idx_scheduled_assessments_candidate_active_unique"
     expected_predicate = "WHERE status IN ('scheduled', 'in_progress')"
 
     assert expected_index in schema_sql
-    assert expected_index in migration_sql
     assert expected_predicate in schema_sql
-    assert expected_predicate in migration_sql
 
 
 def test_response_save_locks_assessment_and_uses_upsert(monkeypatch):
@@ -710,6 +702,26 @@ def test_response_save_rejects_assessment_after_deadline(monkeypatch):
         assessment_db.save_mcq_response(9, 2, "B", True, 12)
 
     assert connection.commits == 0
+
+
+def test_question_set_is_stored_once_and_later_starts_get_the_stored_set(monkeypatch):
+    """Two tabs starting at once must both be scored against the same set."""
+    first_set = {"mcq_questions": [{"id": 1, "options": ["a", "b"], "correct_index": 0}]}
+    connection = install_connection(
+        monkeypatch,
+        [
+            {"contains": "SELECT status, GREATEST", "fetchone": ("in_progress", False)},
+            {"contains": "AND questions_data IS NULL", "rowcount": 0},
+            {"contains": "SELECT questions_data FROM assessments", "fetchone": (first_set,)},
+        ],
+    )
+
+    stored = assessment_db.save_assessment_questions(
+        9, {"mcq_questions": [{"id": 2, "options": ["c", "d"], "correct_index": 1}]}
+    )
+
+    assert stored == first_set
+    assert connection.commits == 1
 
 
 def test_final_decision_updates_assessment_and_candidate_in_one_commit(monkeypatch):

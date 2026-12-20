@@ -24,6 +24,23 @@ def _limit_if_present(limiter, app, endpoint_name, limit, **limit_options):
     return False
 
 
+def _client_key():
+    """Count a candidate's requests per assessment link, everyone else's per IP.
+
+    A college lab or an office sends all its candidates from one address, so a
+    per-IP count would make one group share a single candidate's allowance.
+    """
+    token = request.headers.get('X-Assessment-Token', '').strip()
+    if token and (request.blueprint or '').startswith('interviewee'):
+        return f"candidate:{hashlib.sha256(token.encode('utf-8')).hexdigest()}"
+    return get_remote_address()
+
+
+# A ceiling per IP on every candidate route, so made-up tokens cannot each get
+# their own allowance. A lab of 60 candidates stays well below it.
+CANDIDATE_ROUTE_LIMIT_PER_IP = "300 per minute"
+
+
 def _assessment_submission_key():
     """Scope expensive submissions without storing bearer tokens in limiter keys."""
     assessment_id = (request.view_args or {}).get('assessment_id', 'unknown')
@@ -69,7 +86,7 @@ def init_rate_limiting(app):
 
     limiter = Limiter(
         app=app,
-        key_func=get_remote_address,
+        key_func=_client_key,
         default_limits=["5000 per day", "1000 per hour"],
         storage_uri=storage_uri,
     )
@@ -124,6 +141,17 @@ def init_rate_limiting(app):
         exempt_when=_not_screenshot_evidence,
         override_defaults=False,
     )
+
+    for endpoint_name in list(app.view_functions):
+        if endpoint_name.startswith('interviewee.'):
+            _limit_if_present(
+                limiter,
+                app,
+                endpoint_name,
+                CANDIDATE_ROUTE_LIMIT_PER_IP,
+                key_func=get_remote_address,
+                override_defaults=False,
+            )
 
     @app.errorhandler(429)
     def rate_limit_exceeded(_error):

@@ -129,6 +129,8 @@ def test_stored_assessment_questions_carry_explicit_answer_indexes(monkeypatch):
     executed = []
 
     class Cursor:
+        rowcount = 1
+
         def execute(self, sql, params=None):
             executed.append((" ".join(sql.split()), params))
 
@@ -153,4 +155,5 @@ def test_stored_assessment_questions_carry_explicit_answer_indexes(monkeypatch):
 
     update_sql, params = executed[-1]
     assert update_sql.startswith("UPDATE assessments SET questions_data")
+    assert update_sql.endswith("AND questions_data IS NULL")
     assert json.loads(params[0])["mcq_questions"][0]["correct_index"] == 1

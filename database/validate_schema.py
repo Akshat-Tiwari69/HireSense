@@ -6,11 +6,9 @@ migrations in database/migrations, and the release's required schema version::
     python database/validate_schema.py
 
 Pass a disposable PostgreSQL database to run the schema twice, check the
-one-application-per-job rules, adopt a legacy database (the baseline with the
-old names and values, reconciled and upgraded) and check its backfills, and
-build the schema both ways a database can get it (a fresh install, and the
-baseline plus every migration, from an untracked or a tracked start) and
-compare the results::
+one-application-per-job rules, build the schema both ways a database can get
+it (a fresh install, and the baseline plus every migration) and compare the
+results, and check that a database with no migration history is refused::
 
     python database/validate_schema.py --database-url postgresql://...
 
@@ -64,9 +62,6 @@ except ImportError:  # Direct execution: python database/validate_schema.py
 DATABASE_DIR = Path(__file__).resolve().parent
 SCHEMA_VERSION_MODULE = DATABASE_DIR.parent / "backend" / "schema_version.py"
 CANONICAL_SCHEMA = DATABASE_DIR / "schema_postgres.sql"
-RECONCILIATION_MIGRATION = (
-    DATABASE_DIR / "migrations" / "20260713_reconcile_canonical_schema.sql"
-)
 
 class ValidationError(RuntimeError):
     """Raised when the schema contract is incomplete or inconsistent."""
@@ -87,7 +82,6 @@ def validate_static_contract() -> None:
     """Check canonical names and required definitions without PostgreSQL."""
 
     schema_sql = CANONICAL_SCHEMA.read_text(encoding="utf-8")
-    migration_sql = RECONCILIATION_MIGRATION.read_text(encoding="utf-8")
 
     if APP_TABLES & FORBIDDEN_TABLES:
         raise ValidationError("schema contract marks a runtime table as forbidden")
@@ -162,30 +156,6 @@ def validate_static_contract() -> None:
         ):
             raise ValidationError(
                 f"canonical schema is missing check constraint {constraint_name}"
-            )
-
-    for required_phrase in (
-        "ADD COLUMN IF NOT EXISTS created_by",
-        "ADD COLUMN IF NOT EXISTS best_match_job_id",
-        "RENAME COLUMN location TO work_mode",
-        "DROP COLUMN location",
-        "ADD COLUMN IF NOT EXISTS job_id",
-        "ADD COLUMN IF NOT EXISTS proctor_id",
-        "SET scheduled_assessment_id",
-        "DROP COLUMN IF EXISTS assessment_id",
-        "DROP COLUMN IF EXISTS permissions",
-        "DROP COLUMN IF EXISTS parsed_skills_json",
-        "DROP TABLE IF EXISTS proctoring_events",
-        "DROP TABLE IF EXISTS questions",
-        "DROP TABLE IF EXISTS sector_email_configs",
-        "legacy_source",
-        "DROP TABLE IF EXISTS admin_audit_log",
-        "ENABLE ROW LEVEL SECURITY",
-        "REVOKE ALL PRIVILEGES ON ALL TABLES",
-    ):
-        if required_phrase.lower() not in migration_sql.lower():
-            raise ValidationError(
-                f"reconciliation migration is missing: {required_phrase}"
             )
 
 
@@ -471,79 +441,6 @@ def _validate_database_contract(cursor, schema_name: str) -> None:
         )
 
 
-_LEGACY_ALIASES = """
-ALTER TABLE job_descriptions
-    RENAME COLUMN work_mode TO location;
-ALTER TABLE job_descriptions
-    DROP CONSTRAINT job_descriptions_work_mode_check;
-ALTER TABLE job_descriptions ADD COLUMN created_by_id INTEGER;
-ALTER TABLE candidates ADD COLUMN job_id INTEGER;
-ALTER TABLE scheduled_assessments
-    ADD COLUMN assessment_id INTEGER,
-    ADD COLUMN access_token TEXT;
-ALTER TABLE scheduled_assessments
-    ALTER COLUMN access_token_hash DROP NOT NULL;
-ALTER TABLE scheduled_assessments
-    DROP CONSTRAINT scheduled_assessments_job_id_fkey;
-ALTER TABLE scheduled_assessments
-    DROP CONSTRAINT scheduled_assessments_proctor_id_fkey;
-ALTER TABLE scheduled_assessments
-    ADD CONSTRAINT legacy_scheduled_job_fkey
-    FOREIGN KEY (job_id) REFERENCES job_descriptions(id);
-ALTER TABLE scheduled_assessments
-    ADD CONSTRAINT legacy_scheduled_proctor_fkey
-    FOREIGN KEY (proctor_id) REFERENCES users(id);
-CREATE TABLE admin_audit_log (
-    id SERIAL PRIMARY KEY,
-    admin_id INTEGER NOT NULL REFERENCES users(id),
-    action_type TEXT NOT NULL,
-    entity_type TEXT,
-    entity_id INTEGER,
-    old_values TEXT,
-    new_values TEXT,
-    ip_address TEXT,
-    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-INSERT INTO users (email, password_hash, role, name)
-VALUES ('schema-check@example.invalid', 'not-a-real-password', 'admin', 'Schema Check');
-INSERT INTO job_descriptions (title, location, created_by_id)
-VALUES ('Legacy job', 'wfh', 1);
-INSERT INTO candidates (
-    name, email, phone, resume_path, job_id
-) VALUES (
-    'Legacy candidate', 'candidate@example.invalid', '0', '/dev/null', 1
-);
-INSERT INTO scheduled_assessments (
-    candidate_id, interviewer_id, job_id, scheduled_time,
-    status, access_token
-) VALUES (
-    1, 1, 1, CURRENT_TIMESTAMP, 'scheduled', 'legacy-link-token'
-);
-INSERT INTO assessments (candidate_id, job_id)
-VALUES (1, 1);
-UPDATE scheduled_assessments
-SET assessment_id = (
-    SELECT id FROM assessments ORDER BY id LIMIT 1
-)
-WHERE access_token = 'legacy-link-token';
-INSERT INTO admin_audit_log (
-    admin_id, action_type, entity_type, entity_id
-) VALUES (1, 'legacy_create', 'job_posting', 1);
-"""
-
-_DUPLICATE_LEGACY_RESPONSES = """
-DROP INDEX idx_mcq_assessment_question_unique;
-INSERT INTO candidates (name, email, phone, resume_path)
-VALUES ('Legacy candidate', 'candidate@example.invalid', '0', '/dev/null');
-INSERT INTO assessments (candidate_id) VALUES (1);
-INSERT INTO mcq_responses (
-    assessment_id, question_id, selected_answer
-) VALUES
-    (1, 99, 'first historical answer'),
-    (1, 99, 'second historical answer');
-"""
-
-
 def _validate_applications_per_job(cursor, unique_violation) -> None:
     """One application per person and job, and older releases' inserts keep their job."""
 
@@ -715,14 +612,11 @@ def _validate_proctoring_verdicts(cursor, check_violation, unique_violation) -> 
 
 
 def validate_against_postgres(database_url: str, found: tuple) -> None:
-    """Run the schema and the legacy reconciliation on real PostgreSQL.
+    """Run the schema on real PostgreSQL.
 
-    Fresh: schema_postgres.sql twice (idempotence), the contract, the
+    schema_postgres.sql twice (idempotence), the contract, the
     one-application-per-job rules, the background task constraints, the
-    shape of stored coding test results and the proctor verdict rules. Legacy: the baseline with the old column
-    names and values, reconciled, then adopted the way --upgrade adopts an
-    untracked database; every legacy value must survive. Duplicates: duplicate
-    legacy responses are reported, never deleted.
+    shape of stored coding test results and the proctor verdict rules.
     """
 
     try:
@@ -734,14 +628,8 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
         ) from exc
 
     schema_sql = migrations.read_sql(CANONICAL_SCHEMA)
-    reconciliation_sql = migrations.legacy_reconciliation_sql()
-    hardening_sql = migrations.read_sql(migrations.HARDENING)
-    baseline = found[0]
     suffix = secrets.token_hex(6)
-    schemas = {
-        path: f"hiresense_schema_{path}_{suffix}"
-        for path in ("fresh", "legacy", "duplicates")
-    }
+    schemas = {"fresh": f"hiresense_schema_fresh_{suffix}"}
 
     connection = psycopg2.connect(database_url)
     connection.autocommit = True
@@ -773,109 +661,6 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
                 cursor, errors.CheckViolation, errors.UniqueViolation
             )
 
-        with inside("legacy"):
-            # The baseline with known aliases and the action_type flavor of the
-            # old audit log. Reconciling it twice (once here, once inside the
-            # upgrade) proves the reconciliation is idempotent.
-            cursor.execute(baseline.sql)
-            cursor.execute(_LEGACY_ALIASES)
-            cursor.execute(reconciliation_sql)
-            migrations.upgrade(
-                cursor,
-                found,
-                reconciliation_sql=reconciliation_sql,
-                hardening_sql=hardening_sql,
-            )
-            _validate_database_contract(cursor, schemas["legacy"])
-
-            if (
-                _query_scalar(
-                    cursor,
-                    "SELECT created_by FROM job_descriptions WHERE title = 'Legacy job'",
-                )
-                != 1
-            ):
-                raise ValidationError("created_by_id was not backfilled into created_by")
-            if (
-                _query_scalar(
-                    cursor,
-                    "SELECT work_mode FROM job_descriptions WHERE title = 'Legacy job'",
-                )
-                != "Remote"
-            ):
-                raise ValidationError("location was not preserved and normalized as work_mode")
-            if (
-                _query_scalar(
-                    cursor,
-                    "SELECT best_match_job_id FROM candidates WHERE email = 'candidate@example.invalid'",
-                )
-                != 1
-            ):
-                raise ValidationError("candidates.job_id was not backfilled")
-            if (
-                _query_scalar(
-                    cursor,
-                    """
-                    SELECT COUNT(*)
-                    FROM assessments AS assessment
-                    JOIN scheduled_assessments AS schedule
-                      ON schedule.id = assessment.scheduled_assessment_id
-                    WHERE schedule.access_token_hash = encode(
-                        sha256(convert_to('legacy-link-token', 'UTF8')), 'hex'
-                    )
-                    """,
-                )
-                != 1
-            ):
-                raise ValidationError(
-                    "scheduled_assessments.assessment_id was not backfilled"
-                )
-            if (
-                _query_scalar(
-                    cursor,
-                    """
-                    SELECT COUNT(*)
-                    FROM audit_log
-                    WHERE details @> '{"legacy_source": "admin_audit_log", "legacy_id": 1}'::jsonb
-                    """,
-                )
-                != 1
-            ):
-                raise ValidationError("legacy audit row was not copied exactly once")
-            if (
-                _query_scalar(
-                    cursor,
-                    "SELECT applied_job_id FROM candidates "
-                    "WHERE email = 'candidate@example.invalid'",
-                )
-                != 1
-            ):
-                raise ValidationError(
-                    "a legacy candidate did not become an application for its job"
-                )
-
-        with inside("duplicates"):
-            # Duplicate legacy responses must be reported, never deleted arbitrarily.
-            cursor.execute(baseline.sql)
-            cursor.execute(_DUPLICATE_LEGACY_RESPONSES)
-            cursor.execute(reconciliation_sql)
-            if (
-                _query_scalar(
-                    cursor, "SELECT to_regclass('idx_mcq_assessment_question_unique')"
-                )
-                is not None
-            ):
-                raise ValidationError(
-                    "migration created a unique response index over duplicate legacy rows"
-                )
-            if (
-                _query_scalar(
-                    cursor,
-                    "SELECT COUNT(*) FROM mcq_responses WHERE assessment_id = 1 AND question_id = 99",
-                )
-                != 2
-            ):
-                raise ValidationError("migration deleted duplicate legacy responses")
     finally:
         cursor.execute("RESET search_path")
         for name in schemas.values():
@@ -1023,9 +808,8 @@ def _history_methods(cursor) -> list[tuple[int, str]]:
 def validate_migration_paths(database_url: str, found: tuple) -> None:
     """Build the schema each way a database can get it and compare the results.
 
-    Fresh: schema_postgres.sql. Untracked: the baseline as an existing install
-    has it, then --upgrade (which reconciles it, records the baseline and runs
-    the later migrations). Tracked: version 1 recorded, then --upgrade.
+    Fresh: schema_postgres.sql. Tracked: version 1 recorded, then --upgrade.
+    A database with no migration history is refused.
     """
 
     try:
@@ -1037,7 +821,6 @@ def validate_migration_paths(database_url: str, found: tuple) -> None:
         ) from exc
 
     schema_sql = migrations.read_sql(migrations.CANONICAL_SCHEMA)
-    reconciliation_sql = migrations.legacy_reconciliation_sql()
     hardening_sql = migrations.read_sql(migrations.HARDENING)
     baseline, later = found[0], found[1:]
     suffix = secrets.token_hex(6)
@@ -1064,7 +847,6 @@ def validate_migration_paths(database_url: str, found: tuple) -> None:
         return migrations.upgrade(
             cursor,
             found,
-            reconciliation_sql=reconciliation_sql,
             hardening_sql=hardening_sql,
         )
 
@@ -1079,18 +861,15 @@ def validate_migration_paths(database_url: str, found: tuple) -> None:
 
         with inside("untracked"):
             cursor.execute(baseline.sql)
-            result = upgrade()
-            if not result.started_tracking or result.applied != later:
-                raise ValidationError(
-                    "the first upgrade of an untracked database did not record the "
-                    "baseline and apply every later migration"
-                )
-            expected = [(1, "baseline")] + [(m.version, "migration") for m in later]
-            if _history_methods(cursor) != expected:
-                raise ValidationError("an adopted database recorded the wrong history")
-            repeat = upgrade()
-            if repeat.started_tracking or repeat.applied:
-                raise ValidationError("a second upgrade was not a no-op")
+            try:
+                upgrade()
+            except migrations.MigrationError as exc:
+                if "before migrations were tracked" not in str(exc):
+                    raise ValidationError(
+                        f"an untracked database was refused for the wrong reason: {exc}"
+                    ) from exc
+            else:
+                raise ValidationError("an untracked database was upgraded")
 
         with inside("tracked"):
             cursor.execute(baseline.sql)
@@ -1098,10 +877,11 @@ def validate_migration_paths(database_url: str, found: tuple) -> None:
             migrations.record(cursor, (baseline,), "migration")
             migrations.harden_history_table(cursor)
             result = upgrade()
-            if result.started_tracking or result.applied != later:
+            if result.applied != later:
                 raise ValidationError("upgrading a tracked database skipped migrations")
 
-        for path, name in schemas.items():
+        for path in ("fresh", "tracked"):
+            name = schemas[path]
             with inside(path):
                 _validate_database_contract(cursor, name)
                 try:
@@ -1110,11 +890,6 @@ def validate_migration_paths(database_url: str, found: tuple) -> None:
                     raise ValidationError(f"{path} path: {exc}") from exc
 
         fresh = _catalog_snapshot(cursor, schemas["fresh"])
-        _compare_snapshots(
-            fresh,
-            _catalog_snapshot(cursor, schemas["untracked"]),
-            "an existing database upgraded from the baseline",
-        )
         _compare_snapshots(
             fresh,
             _catalog_snapshot(cursor, schemas["tracked"]),
@@ -1178,7 +953,7 @@ def main() -> int:
         print(f"Migration files: OK (newest {found[-1].label})")
         if args.database_url:
             validate_against_postgres(args.database_url, found)
-            print("PostgreSQL idempotence and legacy upgrade: OK")
+            print("PostgreSQL idempotence: OK")
             validate_migration_paths(args.database_url, found)
             print("Fresh install and upgrades build the same schema: OK")
         else:

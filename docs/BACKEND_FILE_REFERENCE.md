@@ -113,7 +113,7 @@ the arbiter instead of the worker.
 
 | File | Purpose |
 |------|---------|
-| `scripts/run_migration.py` | `--schema` for an empty database, `--upgrade` to apply pending numbered migrations, `--status` to list them (`--reconcile` is kept as another name for `--upgrade`) |
+| `scripts/run_migration.py` | `--schema` for an empty database, `--upgrade` to apply pending numbered migrations, `--status` to list them |
 | `scripts/rescore_mcq_answers.py` | Re-grades saved MCQ answers with the canonical answer key (#56). A dry run by default; `--apply` writes the changes |
 | `scripts/check_coverage.py` | Fails CI when coverage of the grading and scoring modules, or of the backend as a whole, drops below its floor |
 | `scripts/send_test_email.py` | Manual check that email delivery is configured |
@@ -327,8 +327,8 @@ python scripts/run_migration.py --status
 
 Migrations live in `database/migrations` (`0001_baseline.sql` to
 `0005_proctoring_verdicts.sql`). Each runs once, in order, and is recorded with
-its checksum in `schema_migrations`. The first `--upgrade` of a database
-installed before migrations were tracked reconciles it and records version 1.
+its checksum in `schema_migrations`. A database installed before migrations
+were tracked is refused.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a
 PostgreSQL advisory lock, and does not create accounts or embed passwords. In
 production the deploy never migrates: an admin runs `sudo hiresense-db-upgrade <sha>`

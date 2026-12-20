@@ -12,12 +12,26 @@ versioned; its history is in the merged pull requests.
 - Caddy takes the visitor's address from Cloudflare's `CF-Connecting-IP` on
   connections from Cloudflare's ranges, so rate limits, audit records and logs
   keep real client addresses when the Cloudflare proxy is on.
+- Candidate routes are rate-limited per assessment link instead of per IP, with
+  a 300-per-minute ceiling per IP, so candidates sharing a college or office
+  network no longer share one allowance (Run code failed for groups of 30).
+- Password hashing runs in eventlet's thread pool, so login attempts no longer
+  stall every other request.
+
+### Removed
+
+- The pre-tracking reconciliation script and the `--reconcile` alias.
+  `--upgrade` now refuses a database without migration history; adopt one with
+  `run_migration.py --upgrade` from commit `07337ac` first.
 
 ### Fixed
 
 - The scheduled production health check failed behind the Cloudflare proxy,
   because Cloudflare sends its own `Server` header; it now accepts that header
   on answers that came through Cloudflare.
+- Starting an assessment from two tabs at once could store a different question
+  set than one tab showed, so its answers were refused or mis-scored. The first
+  stored set is kept and served to every start.
 
 ## [1.0.0] - 2026-12-19
 
