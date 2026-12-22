@@ -47,8 +47,10 @@ Add a line for anything people will notice under **Unreleased** in
 [CHANGELOG.md](../CHANGELOG.md).
 
 Workflow actions are pinned to a commit, with the version in a comment.
-Dependabot opens grouped update pull requests every Monday; review them like any
-other change, because their merge deploys too.
+Dependabot opens one pull request a month with every minor and patch update, and
+separate ones for security fixes; review them like any other change, because
+their merge deploys too. Major upgrades are done by hand: `npm outdated` and
+`pip list --outdated` show them.
 
 ## Releasing
 

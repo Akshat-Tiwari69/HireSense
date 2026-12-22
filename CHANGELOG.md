@@ -16,7 +16,7 @@ versioned; its history is in the merged pull requests.
 - Screen readers hear when 5 minutes and 1 minute of an assessment are left, and
   the focus moves to each new question. The browser tests scan every page for
   accessibility problems and complete an assessment with the keyboard alone.
-- CodeQL scans every pull request, Dependabot proposes weekly updates, CI tests
+- CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 
 ### Changed
@@ -48,6 +48,7 @@ versioned; its history is in the merged pull requests.
 
 ### Fixed
 
+- The Tab key no longer goes round in circles while a notification is shown.
 - Setting `REDIS_URL` no longer crashes the backend at startup, its secrets stay
   out of the log, and requests keep working while Redis is down
   (thanks to [@Danish2711](https://github.com/Danish2711)).
