@@ -1,46 +1,33 @@
-# Weekly dependency updates: minor and patch releases together in one pull
-# request per folder, each major release in its own.
+# One pull request a month with every minor and patch update, and the major
+# releases of GitHub Actions. Other major releases need code changes, so they
+# are upgraded by hand. Security updates ignore all of this: Dependabot opens
+# those when an advisory is published.
 version: 2
+multi-ecosystem-groups:
+  monthly-updates:
+    schedule:
+      interval: monthly
+      time: '06:00'
+      timezone: Asia/Kolkata
 updates:
   - package-ecosystem: pip
     directory: /backend
-    schedule:
-      interval: weekly
-      day: monday
-      time: '06:00'
-      timezone: Asia/Kolkata
-    open-pull-requests-limit: 5
-    groups:
-      backend-minor-and-patch:
-        update-types: [minor, patch]
+    patterns: ['*']
+    multi-ecosystem-group: monthly-updates
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
   - package-ecosystem: npm
-    directory: /frontend
-    schedule:
-      interval: weekly
-      day: monday
-      time: '06:00'
-      timezone: Asia/Kolkata
-    open-pull-requests-limit: 5
-    groups:
-      frontend-minor-and-patch:
-        update-types: [minor, patch]
-  - package-ecosystem: npm
-    directory: /e2e
-    schedule:
-      interval: weekly
-      day: monday
-      time: '06:00'
-      timezone: Asia/Kolkata
-    groups:
-      e2e-minor-and-patch:
-        update-types: [minor, patch]
+    directories: [/frontend, /e2e]
+    patterns: ['*']
+    multi-ecosystem-group: monthly-updates
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+      # 0.5 needs ESLint 9.
+      - dependency-name: eslint-plugin-react-refresh
+        versions: ['>=0.5.0']
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-      day: monday
-      time: '06:00'
-      timezone: Asia/Kolkata
-    groups:
-      actions:
-        update-types: [major, minor, patch]
+    patterns: ['*']
+    multi-ecosystem-group: monthly-updates
