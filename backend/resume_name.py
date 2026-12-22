@@ -13,6 +13,9 @@ from typing import Optional
 
 # The name is at the very top; anything further down is other content.
 MAX_LINES = 8
+# A crafted line without spaces makes the patterns below take minutes, so only
+# this much of a line is read. The longest accepted name is 80 characters.
+MAX_LINE_CHARS = 300
 
 _SEPARATORS = re.compile(r"[|•·●▪,;/]|\s[-–—]\s|\t")
 _NAME_LABEL = re.compile(r"(?i)^(?:full\s+|candidate\s+)?name\s*[:\-–]\s*")
@@ -106,7 +109,7 @@ def _as_name(text: str) -> Optional[str]:
 
 def find_name(resume_text: str) -> Optional[str]:
     """The name on one of the resume's first lines, or None when none looks like one."""
-    lines = [line.strip() for line in resume_text.splitlines() if line.strip()][:MAX_LINES]
+    lines = [line.strip()[:MAX_LINE_CHARS] for line in resume_text.splitlines() if line.strip()][:MAX_LINES]
     for line in lines:
         label = _NAME_LABEL.match(line)
         if label:

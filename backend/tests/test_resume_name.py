@@ -1,5 +1,7 @@
 """The name guessed without the AI provider: a real name, or nothing (#107)."""
 
+import time
+
 import pytest
 
 from resume_name import find_name
@@ -59,3 +61,10 @@ def test_finds_the_name(resume, expected):
 )
 def test_returns_nothing_rather_than_a_wrong_name(resume):
     assert find_name(resume) is None
+
+
+@pytest.mark.parametrize("text", ["a" * 50_000, "a." * 25_000, "a@" * 25_000])
+def test_a_crafted_line_cannot_stall_the_server(text):
+    started = time.perf_counter()
+    assert find_name("\n".join([text] * 8)) is None
+    assert time.perf_counter() - started < 2
