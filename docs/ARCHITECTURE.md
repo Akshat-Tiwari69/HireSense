@@ -95,7 +95,7 @@ application.
 | `auth.py` | Login, demo login, current user, JWT verification |
 | `password_routes.py`, `password_reset.py`, `frontend_url.py` | Forgotten-password links by email and changing your own password |
 | `admin_routes.py` | Composes the admin blueprint from `admin_users.py`, `admin_candidates.py`, `admin_content.py` (bulk upload, AI enhance, question banks), and `admin_analytics.py` |
-| `admin_middleware.py` | Admin and super admin role decorators |
+| `permissions.py` | The one permission matrix: which role may do what, checked by every staff route and Socket.IO |
 | `interviewer_routes.py` | Hiring review API — candidate review, scheduling, results, decisions |
 | `interviewee_routes.py` | Composes the candidate blueprint from `interviewee_session.py` (token verify/start, remaining time), `interviewee_answers.py` (answers, code runs, completion), and `interviewee_monitoring.py` (violations, time sync) |
 | `resume_routes.py` | Public application upload (`/api/resume/upload`) |

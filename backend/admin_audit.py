@@ -9,10 +9,9 @@ has no route that changes it, and audit_trail.record() only inserts.
 import logging
 
 from flask import Blueprint, jsonify, request
-from flask_jwt_extended import jwt_required
 from psycopg2.extras import RealDictCursor
 
-from admin_middleware import require_admin_role
+from permissions import require_permission
 from datetime_utils import parse_client_datetime
 from db_config import db_connection
 
@@ -134,8 +133,7 @@ def fetch_entries(cursor, query):
 
 
 @admin_audit_bp.route('/audit-log', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('audit:view')
 def list_audit_log():
     try:
         query = parse_query(request.args)

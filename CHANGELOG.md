@@ -25,6 +25,9 @@ versioned; its history is in the merged pull requests.
   corrects and approves the questions before a bank goes live, and sees how often
   each one is answered correctly and how long it takes. A bank uploaded earlier
   is used again once it is attached to a role. Needs database migration 0007.
+- One permission table (`backend/permissions.py`, shown in `docs/ROLES.md`) decides
+  what each staff role may do, for every route and the live video connection. The
+  last super admin can no longer be deleted or given another role.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

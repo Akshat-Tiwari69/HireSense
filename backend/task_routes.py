@@ -12,9 +12,9 @@ import logging
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 
-from admin_middleware import _ADMIN_ROLES, require_admin_role
 from background_tasks import STATUSES, TASK_KINDS, can_retry, retry_task
 from db_config import db_connection
+from permissions import can, require_permission
 
 logger = logging.getLogger(__name__)
 
@@ -121,10 +121,6 @@ def _bulk_progress(cursor, task_view):
     }, items
 
 
-def _is_admin(claims):
-    return claims.get("role") in _ADMIN_ROLES
-
-
 @tasks_bp.route("/<int:task_id>", methods=["GET"])
 @jwt_required()
 def get_task(task_id):
@@ -134,7 +130,7 @@ def get_task(task_id):
         with db_connection() as conn:
             cursor = conn.cursor()
             row = _load_task(cursor, task_id)
-            if not row or (row[14] != user_id and not _is_admin(get_jwt())):
+            if not row or (row[14] != user_id and not can(get_jwt(), 'tasks:manage')):
                 return jsonify({"status": "error", "message": "Task not found"}), 404
             view = _task_view(row)
             if view["kind"] == "bulk_upload":
@@ -146,8 +142,7 @@ def get_task(task_id):
 
 
 @admin_tasks_bp.route("/tasks", methods=["GET"])
-@jwt_required()
-@require_admin_role
+@require_permission('tasks:manage')
 def list_tasks():
     """Recent tasks, newest first. Filters: state, kind, before (an id, for paging), limit."""
     state = request.args.get("state") or None
@@ -202,8 +197,7 @@ def list_tasks():
 
 
 @admin_tasks_bp.route("/tasks/<int:task_id>/retry", methods=["POST"])
-@jwt_required()
-@require_admin_role
+@require_permission('tasks:manage')
 def retry(task_id):
     """Queue a failed task again with a fresh set of attempts."""
     try:

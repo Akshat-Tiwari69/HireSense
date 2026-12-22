@@ -2,11 +2,10 @@
 
 import logging
 from flask import Blueprint, jsonify
-from flask_jwt_extended import jwt_required
 from psycopg2.extras import RealDictCursor
 from assessment_db import START_WINDOW_MINUTES
 from db_config import db_connection
-from admin_middleware import require_admin_role
+from permissions import require_permission
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +46,7 @@ def _fetch_database_stats():
 
 
 @admin_analytics_bp.route('/db/stats', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('analytics:view')
 def get_db_stats():
     try:
         stats = _fetch_database_stats()
@@ -59,8 +57,7 @@ def get_db_stats():
 
 
 @admin_analytics_bp.route('/analytics', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('analytics:view')
 def get_analytics():
     try:
         with db_connection() as conn:
@@ -124,8 +121,7 @@ def get_analytics():
 
 
 @admin_analytics_bp.route('/email-logs', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('email_logs:view')
 def get_email_logs():
     try:
         with db_connection() as conn:

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from flask import Blueprint, jsonify, request, send_file
-from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
+from flask_jwt_extended import get_jwt_identity, get_jwt
 import logging
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from frontend_url import frontend_base_url
@@ -43,6 +43,7 @@ from email_service import (
     send_assessment_invitation,
     send_final_decision_email
 )
+from permissions import require_permission, sector_scope
 from session_integrity import load_integrity, violation_evidence, violation_screenshot_file
 from storage_config import get_upload_root, is_within_upload_root
 from user_db import DatabaseError
@@ -53,8 +54,6 @@ logger = logging.getLogger(__name__)
 # Create blueprint for interviewer routes
 interviewer_bp = Blueprint('interviewer', __name__)
 
-_HIRING_REVIEW_ROLES = {'interviewer', 'recruiter', 'sector_admin'}
-_SECTOR_SCOPED_REVIEW_ROLES = {'recruiter', 'sector_admin'}
 
 
 def _assessment_frontend_url():
@@ -150,18 +149,6 @@ def _application_job_title(candidate_id):
         return None
 
 
-def _reviewer_sector_id(claims):
-    if claims.get('role') not in _SECTOR_SCOPED_REVIEW_ROLES:
-        return None
-    try:
-        sector_id = int(claims.get('sector_id'))
-    except (TypeError, ValueError) as exc:
-        raise ValueError('A sector assignment is required for this role') from exc
-    if sector_id <= 0:
-        raise ValueError('A sector assignment is required for this role')
-    return sector_id
-
-
 def _candidate_access_scope(candidate_id, interviewer_id, sector_id=None):
     """Return assigned/claimable access without exposing another owner's row."""
 
@@ -214,25 +201,6 @@ def _assessment_is_assigned(assessment_id, interviewer_id, sector_id=None):
         return cursor.fetchone() is not None
 
 
-def require_interviewer_role(f):
-    """Require a hiring-review role and its mandatory sector scope."""
-
-    @wraps(f)
-    def check_interviewer_role(*args, **kwargs):
-        claims = get_jwt()
-        if claims.get('role') not in _HIRING_REVIEW_ROLES:
-            return jsonify({
-                'status': 'error',
-                'message': 'Access denied. Hiring reviewer role required.'
-            }), 403
-        try:
-            _reviewer_sector_id(claims)
-        except ValueError as exc:
-            return jsonify({'status': 'error', 'message': str(exc)}), 403
-        return f(*args, **kwargs)
-    return check_interviewer_role
-
-
 def require_candidate_assignment(f):
     @wraps(f)
     def check_candidate_assignment(*args, **kwargs):
@@ -240,7 +208,7 @@ def require_candidate_assignment(f):
         if _candidate_access_scope(
             candidate_id,
             int(get_jwt_identity()),
-            _reviewer_sector_id(get_jwt()),
+            sector_scope(get_jwt()),
         ) != 'assigned':
             return jsonify({
                 'status': 'error',
@@ -257,7 +225,7 @@ def require_candidate_schedule_access(f):
         if _candidate_access_scope(
             candidate_id,
             int(get_jwt_identity()),
-            _reviewer_sector_id(get_jwt()),
+            sector_scope(get_jwt()),
         ) not in {
             'assigned',
             'claimable',
@@ -277,7 +245,7 @@ def require_assessment_assignment(f):
         if not _assessment_is_assigned(
             assessment_id,
             int(get_jwt_identity()),
-            _reviewer_sector_id(get_jwt()),
+            sector_scope(get_jwt()),
         ):
             return jsonify({
                 'status': 'error',
@@ -288,8 +256,7 @@ def require_assessment_assignment(f):
 
 
 @interviewer_bp.route('/candidates', methods=['GET'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('candidates:review')
 def get_candidates():
     """
     Get all candidates with their resume analysis
@@ -321,7 +288,7 @@ def get_candidates():
         logger.info("[QUERY] Querying database for candidates...")
         candidates = get_interviewer_candidates(
             int(get_jwt_identity()),
-            sector_id=_reviewer_sector_id(get_jwt()),
+            sector_id=sector_scope(get_jwt()),
         )
         
         if not candidates:
@@ -373,8 +340,7 @@ def get_candidates():
 
 
 @interviewer_bp.route('/candidates/<int:candidate_id>', methods=['GET'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('candidates:review')
 @require_candidate_schedule_access
 def get_candidate_details(candidate_id):
     """
@@ -418,7 +384,7 @@ def get_candidate_details(candidate_id):
             candidate['assessment'] = assessment
 
         # The same person's applications for other jobs, within the reviewer's scope.
-        attach_other_applications([candidate], _reviewer_sector_id(get_jwt()))
+        attach_other_applications([candidate], sector_scope(get_jwt()))
         
         return jsonify({
             'status': 'success',
@@ -434,8 +400,7 @@ def get_candidate_details(candidate_id):
 
 
 @interviewer_bp.route('/candidates/<int:candidate_id>/resume', methods=['GET'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('candidates:review')
 @require_candidate_schedule_access
 def download_resume(candidate_id):
     """
@@ -489,8 +454,7 @@ def download_resume(candidate_id):
 
 
 @interviewer_bp.route('/candidates/<int:candidate_id>/reject', methods=['POST'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('candidates:decide')
 @require_candidate_schedule_access
 def reject_candidate(candidate_id):
     """
@@ -550,8 +514,7 @@ def reject_candidate(candidate_id):
 
 
 @interviewer_bp.route('/candidates/<int:candidate_id>/schedule', methods=['POST'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('assessments:schedule')
 @require_candidate_schedule_access
 def schedule_assessment(candidate_id):
     """
@@ -616,7 +579,7 @@ def schedule_assessment(candidate_id):
         candidate_skills = _normalise_skill_values(
             candidate.get('skills') or candidate.get('parsed_skills')
         )
-        reviewer_sector_id = _reviewer_sector_id(get_jwt())
+        reviewer_sector_id = sector_scope(get_jwt())
         job_context = _get_schedule_job_context(
             candidate_id,
             requested_job_id,
@@ -867,8 +830,7 @@ def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None)
 
 
 @interviewer_bp.route('/candidates/<int:candidate_id>/schedule/reschedule', methods=['POST'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('assessments:schedule')
 @require_candidate_schedule_access
 def reschedule_assessment(candidate_id):
     """Move an unstarted (or missed) assessment to a new time with a new link."""
@@ -885,8 +847,7 @@ def reschedule_assessment(candidate_id):
 
 
 @interviewer_bp.route('/candidates/<int:candidate_id>/schedule/resend', methods=['POST'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('assessments:schedule')
 @require_candidate_schedule_access
 def resend_assessment_invitation(candidate_id):
     """Email a fresh link for the same time; the previous link stops working."""
@@ -906,8 +867,7 @@ def resend_assessment_invitation(candidate_id):
 
 
 @interviewer_bp.route('/candidates/<int:candidate_id>/schedule/cancel', methods=['POST'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('assessments:schedule')
 @require_candidate_schedule_access
 def cancel_assessment(candidate_id):
     """Cancel an unstarted (or missed) assessment so the candidate can be rescheduled."""
@@ -953,8 +913,7 @@ def cancel_assessment(candidate_id):
 
 
 @interviewer_bp.route('/assessments/<int:candidate_id>', methods=['GET'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('candidates:review')
 @require_candidate_assignment
 def get_assessment_results(candidate_id):
     """
@@ -992,8 +951,7 @@ def _interviewer_screenshot_url(violation_id):
 
 
 @interviewer_bp.route('/violations/<int:violation_id>/screenshot', methods=['GET'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('candidates:review')
 def get_violation_screenshot(violation_id):
     """
     The image kept with an integrity event, for the reviewer of its assessment.
@@ -1004,7 +962,7 @@ def get_violation_screenshot(violation_id):
     try:
         evidence = violation_evidence(violation_id)
         if evidence is None or not _assessment_is_assigned(
-            evidence[0], int(get_jwt_identity()), _reviewer_sector_id(get_jwt())
+            evidence[0], int(get_jwt_identity()), sector_scope(get_jwt())
         ):
             file_path = None
         else:
@@ -1018,8 +976,7 @@ def get_violation_screenshot(violation_id):
 
 
 @interviewer_bp.route('/assessments/<int:assessment_id>/review', methods=['GET'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('candidates:review')
 @require_assessment_assignment
 def get_assessment_review(assessment_id):
     """
@@ -1046,8 +1003,7 @@ def get_assessment_review(assessment_id):
 
 
 @interviewer_bp.route('/assessments/<int:assessment_id>/final-decision', methods=['POST'])
-@jwt_required()
-@require_interviewer_role
+@require_permission('candidates:decide')
 @require_assessment_assignment
 def make_final_decision(assessment_id):
     """

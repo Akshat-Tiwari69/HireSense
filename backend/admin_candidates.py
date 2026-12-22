@@ -6,9 +6,9 @@ import logging
 
 import psycopg2
 from flask import Blueprint, request, jsonify
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import get_jwt_identity
 from db_config import db_connection, get_connection, return_connection
-from admin_middleware import require_admin_role
+from permissions import require_permission
 import audit_trail
 from assessment_db import (
     START_WINDOW_MINUTES,
@@ -44,8 +44,7 @@ def _remove_resume_file(resume_path):
 
 
 @admin_candidates_bp.route('/absence-of-details', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:manage')
 def get_absence_of_details():
     conn = None
     try:
@@ -94,8 +93,7 @@ def get_absence_of_details():
 
 
 @admin_candidates_bp.route('/candidates', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:manage')
 def get_all_candidates():
     conn = None
     try:
@@ -144,8 +142,7 @@ def get_all_candidates():
 
 
 @admin_candidates_bp.route('/candidates/<int:candidate_id>', methods=['PUT'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:manage')
 def update_candidate(candidate_id):
     conn = None
     try:
@@ -265,8 +262,7 @@ def update_candidate(candidate_id):
 
 
 @admin_candidates_bp.route('/candidates/<int:candidate_id>', methods=['DELETE'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:manage')
 def delete_candidate(candidate_id):
     try:
         admin_id = get_jwt_identity()
@@ -330,8 +326,7 @@ def delete_candidate(candidate_id):
 
 
 @admin_candidates_bp.route('/reset-candidate-status/<int:candidate_id>', methods=['POST'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:manage')
 def reset_candidate_status(candidate_id):
     try:
         admin_id = get_jwt_identity()

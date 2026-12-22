@@ -526,7 +526,7 @@ def test_sector_reviewers_without_sector_are_rejected(
     )
 
     assert response.status_code == 403
-    assert response.get_json()["message"] == "A sector assignment is required for this role"
+    assert response.get_json()["message"] == "No sector assigned to your account"
 
 
 def test_non_reviewer_role_is_rejected_by_interviewer_api(interviewer_app):

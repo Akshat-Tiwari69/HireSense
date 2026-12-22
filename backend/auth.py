@@ -18,6 +18,7 @@ from functools import lru_cache
 from eventlet import patcher, tpool
 from werkzeug.security import generate_password_hash, check_password_hash
 from demo_mode import DEMO_ACCOUNTS, demo_mode_enabled
+from permissions import ROLE_PERMISSIONS
 from user_db import (
     get_user_by_email,
     get_user_by_id,
@@ -33,8 +34,7 @@ auth_bp = Blueprint('auth', __name__)
 # Email validation pattern
 EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$'
 
-# Valid roles (expanded for RBAC)
-VALID_ROLES = ['interviewer', 'admin', 'proctor', 'super_admin', 'sector_admin', 'recruiter']
+VALID_ROLES = tuple(ROLE_PERMISSIONS)
 
 # Cache compiled regex pattern for validation (avoids recompiling on each request)
 _EMAIL_PATTERN_COMPILED = re.compile(EMAIL_PATTERN)

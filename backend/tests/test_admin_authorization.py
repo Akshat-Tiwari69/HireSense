@@ -32,7 +32,7 @@ def test_question_bank_routes_reject_non_admin_users(method, path, non_admin_hea
     response = getattr(app.test_client(), method)(path, headers=non_admin_headers)
 
     assert response.status_code == 403
-    assert response.get_json()["message"] == "Access denied. Admin role required."
+    assert response.get_json()["message"] == "Access denied. Your role does not allow this."
 
 
 def test_regular_admin_cannot_create_another_admin():
@@ -237,7 +237,7 @@ def test_admin_cannot_delete_own_account():
 
 def test_assigned_staff_account_cannot_be_deleted(monkeypatch):
     class Cursor:
-        def execute(self, query, params):
+        def execute(self, query, params=None):
             if query.startswith("DELETE"):
                 raise psycopg2.errors.ForeignKeyViolation(
                     "scheduled assessments still reference this user"
@@ -246,6 +246,10 @@ def test_assigned_staff_account_cannot_be_deleted(monkeypatch):
         @staticmethod
         def fetchone():
             return ("interviewer",)
+
+        @staticmethod
+        def fetchall():
+            return [(1,)]
 
     class Connection:
         def __init__(self):

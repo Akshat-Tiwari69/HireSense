@@ -29,7 +29,7 @@ approximate (December 2026). Request and response details are in
 | `admin_analytics.py` | ~140 | Analytics, database stats, email logs |
 | `admin_audit.py` | ~170 | `GET /api/admin/audit-log`: the audit trail with filters and paging (#71) |
 | `admin_privacy.py` | ~90 | A candidate's data summary, export and erase (#81) |
-| `admin_middleware.py` | ~40 | `require_admin_role`, `require_super_admin_role` |
+| `permissions.py` | ~150 | The permission matrix: `ROLE_PERMISSIONS`, `require_permission()`, `can()`, `sector_scope()` (#84) |
 | `task_routes.py` | ~230 | `GET /api/tasks/<id>`, the admin task list and retry |
 | `ops_routes.py` | ~120 | `GET /api/health/metrics` (loopback only) and `POST /api/client-errors` |
 | `privacy_routes.py` | ~20 | `GET /api/privacy`: the notice version and retention periods |
@@ -255,8 +255,8 @@ scenarios.
 
 ## Admin sub-blueprints
 
-Registered under `/api/admin` by `admin_routes.py`; all require
-`require_admin_role`.
+Registered under `/api/admin` by `admin_routes.py`; each route names its
+permission with `@require_permission` (see [ROLES.md](ROLES.md#permission-matrix)).
 
 | File | Routes |
 |------|--------|
@@ -274,8 +274,7 @@ prefix (its own blueprint, `admin_tasks_bp`).
 
 ## job_routes.py and proctor_routes.py
 
-See [API.md](API.md) for the full route lists. `job_routes.py` defines
-`ROLE_HIERARCHY` and `require_role(min_role)`; recruiters and sector admins
+See [API.md](API.md) for the full route lists. Recruiters and sector admins
 only see their own sector's jobs and people. `POST /match-candidate` queues a
 `candidate_match` task. `proctor_routes.py` restricts every route to the
 `proctor` role and to assessments assigned to the proctor or still unassigned;

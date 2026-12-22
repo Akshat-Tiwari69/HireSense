@@ -10,7 +10,7 @@ from functools import wraps
 
 import psycopg2
 from flask import Blueprint, jsonify, request, send_file
-from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
+from flask_jwt_extended import get_jwt_identity
 from psycopg2.extras import RealDictCursor
 
 import audit_trail
@@ -26,6 +26,7 @@ from assessment_db import (
 )
 from assessment_settings import duration_seconds_sql
 from db_config import get_connection, return_connection
+from permissions import require_permission
 from session_integrity import (
     VerdictRefused,
     load_verdict,
@@ -90,17 +91,6 @@ def get_current_user_id():
     if user_id <= 0:
         raise RequestError("Invalid user identity", 401)
     return user_id
-
-
-def proctor_required(function):
-    @wraps(function)
-    @jwt_required()
-    def decorated_function(*args, **kwargs):
-        if get_jwt().get("role") != "proctor":
-            return jsonify({"status": "error", "message": "Proctor access required"}), 403
-        return function(*args, **kwargs)
-
-    return decorated_function
 
 
 def database_endpoint(function):
@@ -202,7 +192,7 @@ def _completed_assessments(limit, user_id, days=None):
 
 
 @proctor_bp.route("/dashboard-stats", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_dashboard_stats():
     """Return a consistent dashboard snapshot from canonical sources."""
@@ -245,7 +235,7 @@ def get_dashboard_stats():
 
 
 @proctor_bp.route("/active-assessments", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_active_assessments():
     user_id = get_current_user_id()
@@ -284,7 +274,7 @@ def get_active_assessments():
 
 
 @proctor_bp.route("/scheduled-assessments", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_scheduled_assessments():
     days_ahead = _integer_query("days", 7, 1, 90)
@@ -314,7 +304,7 @@ def get_scheduled_assessments():
 
 
 @proctor_bp.route("/completed-assessments", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_completed_assessments():
     limit = _integer_query("limit", 50, 1, 200)
@@ -323,7 +313,7 @@ def get_completed_assessments():
 
 
 @proctor_bp.route("/assessments/<int:assessment_id>/violations", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_assessment_violations(assessment_id):
     user_id = get_current_user_id()
@@ -360,7 +350,7 @@ def get_assessment_violations(assessment_id):
 
 
 @proctor_bp.route("/assessments/<int:assessment_id>/verdict", methods=["PUT"])
-@proctor_required
+@require_permission('proctoring:record')
 @database_endpoint
 def put_assessment_verdict(assessment_id):
     """Record the session verdict that the hiring reviewer sees (#66).
@@ -387,7 +377,7 @@ def put_assessment_verdict(assessment_id):
 
 
 @proctor_bp.route("/violations/<int:violation_id>/screenshot", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_violation_screenshot(violation_id):
     user_id = get_current_user_id()
@@ -411,7 +401,7 @@ def get_violation_screenshot(violation_id):
 
 
 @proctor_bp.route("/violations/flagged", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_flagged_violations():
     user_id = get_current_user_id()
@@ -453,7 +443,7 @@ def get_flagged_violations():
 
 
 @proctor_bp.route("/anomaly-detection", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def detect_anomalies():
     user_id = get_current_user_id()
@@ -493,7 +483,7 @@ def detect_anomalies():
 
 
 @proctor_bp.route("/quality-metrics", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_quality_metrics():
     user_id = get_current_user_id()
@@ -530,7 +520,7 @@ def get_quality_metrics():
 
 
 @proctor_bp.route("/job-performance", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_job_performance_metrics():
     user_id = get_current_user_id()
@@ -565,7 +555,7 @@ def get_job_performance_metrics():
 
 
 @proctor_bp.route("/assign-assessment", methods=["POST"])
-@proctor_required
+@require_permission('proctoring:record')
 @database_endpoint
 def assign_assessment():
     user_id = get_current_user_id()
@@ -620,7 +610,7 @@ def assign_assessment():
 
 
 @proctor_bp.route("/violation-statistics", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_violation_statistics():
     period_days = _integer_query("days", 30, 1, 365)
@@ -652,7 +642,7 @@ def get_violation_statistics():
 
 
 @proctor_bp.route("/shift-summary", methods=["GET"])
-@proctor_required
+@require_permission('proctoring:view')
 @database_endpoint
 def get_shift_summary():
     user_id = get_current_user_id()
