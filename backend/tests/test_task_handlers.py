@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import task_handlers
+from ai_provider import AIUnavailable
 from background_tasks import PermanentTaskError, RetryableTaskError, Task, TaskCancelled
 from candidate_db import DuplicateApplicationError
 from document_text import DocumentTextError
@@ -711,6 +712,9 @@ def test_ai_writing_help_explains_provider_problems(monkeypatch):
         task_handlers.enhance_text_task(_task("text_enhance", {"title": "Dev"}))
     assert "private provider detail" not in str(raised.value)
 
-    monkeypatch.delenv("OPENAI_API_KEY")
-    with pytest.raises(PermanentTaskError, match="not configured"):
+    def paused(*_args):
+        raise AIUnavailable("AI is paused because this month's budget is used.")
+
+    monkeypatch.setattr(task_handlers, "enhance_text", paused)
+    with pytest.raises(PermanentTaskError, match="budget is used"):
         task_handlers.enhance_text_task(_task("text_enhance", {"title": "Dev"}))

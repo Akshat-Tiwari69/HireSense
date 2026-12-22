@@ -581,6 +581,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_question_bank_links_sector_unique
 CREATE INDEX IF NOT EXISTS idx_question_bank_links_job ON question_bank_links(job_id);
 CREATE INDEX IF NOT EXISTS idx_question_bank_links_sector ON question_bank_links(sector_id);
 
+-- Requests to the AI provider, for the monthly budget. No text, nobody's data.
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id SERIAL PRIMARY KEY,
+    task TEXT NOT NULL,
+    model TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    cost_usd NUMERIC(12, 6),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ai_usage_outcome_check CHECK (outcome IN ('ok', 'unusable', 'failed'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_usage_created_at ON ai_usage(created_at);
+
 -- Staff sessions ended by signing out, kept until their tokens have expired
 -- (backend/user_db.py).
 CREATE TABLE IF NOT EXISTS revoked_sessions (
@@ -735,7 +752,7 @@ BEGIN
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
         'audit_log', 'custom_question_bank', 'background_tasks',
         'proctoring_verdicts', 'question_bank_links', 'revoked_sessions',
-        'coding_drafts'
+        'coding_drafts', 'ai_usage'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN

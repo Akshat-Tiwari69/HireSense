@@ -120,7 +120,7 @@ def _generate(monkeypatch, available, **settings):
             for number in range(1, min(count, available) + 1)
         ]
 
-    monkeypatch.setattr(assessment_questions, "get_ai_question_generator", lambda: generator)
+    monkeypatch.setattr(assessment_questions, "AIQuestionGenerator", lambda: generator)
     monkeypatch.setattr(assessment_questions, "sample_questions", sample)
     questions = assessment_questions.generate_assessment_questions(
         ["Sales"], ["Sales"], "Sales lead", False, settings=settings, job_id=12,

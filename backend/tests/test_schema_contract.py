@@ -31,6 +31,7 @@ def test_contract_lists_only_runtime_tables():
         "question_bank_links",
         "revoked_sessions",
         "coding_drafts",
+        "ai_usage",
         "email_logs",
         "job_descriptions",
         "mcq_responses",

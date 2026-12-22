@@ -40,6 +40,11 @@ versioned; its history is in the merged pull requests.
 - Code a candidate has typed but not saved is also kept on the server, so they can
   go on from another device. Drafts are never scored and are removed when the
   assessment is finished. Needs database migration 0009.
+- Every AI request goes through one place, with a switch to turn AI off
+  (`AI_ENABLED`), an optional monthly cost limit (`AI_MONTHLY_BUDGET_USD`), a model per
+  kind of work and a record of tokens, time and estimated cost. Answers must follow a
+  fixed structure. `scripts/ai_eval.py` checks a new model against a small set of
+  made-up resumes and jobs. Needs database migration 0010.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

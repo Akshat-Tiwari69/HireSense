@@ -171,6 +171,7 @@ JWT and email settings above, the main groups are:
 | `CODE_RUNNER_ENABLED`, `CODE_RUNNER_URL` | Running candidate code for coding questions |
 | `FRONTEND_URL`, `CORS_ORIGINS`, `DEFAULT_TIME_ZONE` | Links in emails, allowed browser origins, the fallback time zone for invitations |
 | `OPENAI_*` | AI resume analysis, matching and question generation (optional) |
+| `AI_ENABLED`, `AI_MONTHLY_BUDGET_USD` | Switch every AI feature off, or stop at a monthly cost (optional) |
 | `BACKGROUND_TASKS_ENABLED`, `BACKGROUND_TASK_CONCURRENCY`, `DOCUMENT_PARSE_*` | Slow AI and document work, and limits for reading uploaded documents |
 | `PROCTORING_STUN_URLS`, `PROCTORING_TURN_*`, `PROCTORING_ICE_TRANSPORT_POLICY` | Live proctoring video, and a TURN relay for strict networks |
 | `RETENTION_EVIDENCE_DAYS`, `RETENTION_RESUME_DAYS` | How long proctoring screenshots and resume files are kept |

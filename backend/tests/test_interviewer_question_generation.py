@@ -21,7 +21,7 @@ def _offline_generator(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     generator = AIQuestionGenerator()
     monkeypatch.setattr(
-        assessment_questions, "get_ai_question_generator", lambda: generator
+        assessment_questions, "AIQuestionGenerator", lambda: generator
     )
     return generator
 
@@ -87,7 +87,7 @@ def test_question_generation_is_concurrent_and_bounded(monkeypatch):
         worker_limits.append(max_workers)
         return RealThreadPoolExecutor(max_workers=max_workers, **kwargs)
 
-    monkeypatch.setattr(assessment_questions, "get_ai_question_generator", lambda: Generator())
+    monkeypatch.setattr(assessment_questions, "AIQuestionGenerator", lambda: Generator())
     monkeypatch.setattr(assessment_questions, "ThreadPoolExecutor", executor)
 
     result = assessment_questions.generate_assessment_questions(
@@ -123,7 +123,7 @@ def test_question_generation_failures_fall_back_independently(monkeypatch):
         def generate_psychometric_scenarios(*_args, **_kwargs):
             return []
 
-    monkeypatch.setattr(assessment_questions, "get_ai_question_generator", lambda: Generator())
+    monkeypatch.setattr(assessment_questions, "AIQuestionGenerator", lambda: Generator())
 
     result = assessment_questions.generate_assessment_questions(
         candidate_skills=["Python"],
@@ -154,7 +154,7 @@ def test_short_generated_sets_are_filled_from_the_bank(monkeypatch):
         def generate_psychometric_scenarios(*_args, **_kwargs):
             return questions_bank.sample_psychometric_scenarios(1, rng=random.Random(2))
 
-    monkeypatch.setattr(assessment_questions, "get_ai_question_generator", lambda: Generator())
+    monkeypatch.setattr(assessment_questions, "AIQuestionGenerator", lambda: Generator())
 
     result = assessment_questions.generate_assessment_questions(
         candidate_skills=["Python"], job_skills=[], job_title="Engineer", is_technical_role=True
@@ -168,7 +168,7 @@ def test_generator_outage_still_gives_a_full_set(monkeypatch):
     def broken():
         raise RuntimeError("generator unavailable")
 
-    monkeypatch.setattr(assessment_questions, "get_ai_question_generator", broken)
+    monkeypatch.setattr(assessment_questions, "AIQuestionGenerator", broken)
 
     result = assessment_questions.generate_assessment_questions(
         candidate_skills=[], job_skills=[], job_title="", is_technical_role=False

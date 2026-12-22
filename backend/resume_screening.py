@@ -77,24 +77,25 @@ def screen_resume(filepath, requirements):
     Returns ``{"text_found": bool, "parsed": {...}, "analysis": {...}}``. parsed
     holds name, email, phone, skills, experience, education and match_score.
     """
+    return assess_resume_text(read_resume_text(filepath), requirements)
+
+
+def assess_resume_text(resume_text, requirements):
+    """screen_resume for text that has already been read."""
     requirements = requirements or NO_REQUIREMENTS
-    resume_text = read_resume_text(filepath)
     parsed = {"skills": [], "experience": 0, "education": "", "name": "", "email": "", "phone": ""}
     if len(resume_text.strip()) < MIN_RESUME_TEXT_CHARS:
         parsed["match_score"] = 0
         return {"text_found": False, "parsed": parsed, "analysis": None}
 
-    analyzer = ResumeAnalyzer()
     try:
-        extracted = analyzer.extract_resume_data(
+        extracted = ResumeAnalyzer().extract_resume_data(
             resume_text,
             requirements.get("skills", []) + requirements.get("preferred_skills", []),
         )
     except Exception as error:
         logger.warning("Resume extraction failed (%s)", type(error).__name__)
         extracted = None
-    finally:
-        analyzer.close()
     if extracted:
         for field in ("skills", "education", "name", "email", "phone"):
             if extracted.get(field):

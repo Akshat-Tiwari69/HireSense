@@ -72,6 +72,10 @@ TABLE_COLUMNS = {
     },
     "question_bank_links": {"id", "bank_id", "job_id", "sector_id"},
     "revoked_sessions": {"id", "session_id", "expires_at"},
+    "ai_usage": {
+        "id", "task", "model", "outcome", "input_tokens", "cached_tokens", "output_tokens",
+        "latency_ms", "cost_usd", "created_at",
+    },
     "coding_drafts": {"id", "assessment_id", "problem_id", "language", "code", "updated_at"},
     "background_tasks": {
         "id", "kind", "status", "priority", "parent_id", "subject_type",
@@ -115,6 +119,7 @@ FORBIDDEN_COLUMNS = {
 }
 
 TIMESTAMP_COLUMNS = {
+    ("ai_usage", "created_at"),
     ("assessments", "started_at"),
     ("assessments", "completed_at"),
     ("assessments", "created_at"),
@@ -167,6 +172,7 @@ REQUIRED_UNIQUE_INDEXES = {
 }
 
 REQUIRED_INDEXES = REQUIRED_UNIQUE_INDEXES | {
+    "idx_ai_usage_created_at",
     "idx_assessments_candidate",
     "idx_assessments_job",
     "idx_assessments_status",
@@ -240,6 +246,7 @@ REQUIRED_CHECK_CONSTRAINTS = {
     "candidates_match_score_check",
     "candidates_shortlist_status_check",
     "candidates_status_check",
+    "ai_usage_outcome_check",
     "coding_drafts_code_check",
     "candidates_years_experience_check",
     "coding_submissions_counts_check",
@@ -302,6 +309,14 @@ REQUIRED_FOREIGN_KEYS = {
 REQUIRED_NOT_NULL_COLUMNS = {
     (table_name, "id") for table_name in APP_TABLES
 } | {
+    ("ai_usage", "cached_tokens"),
+    ("ai_usage", "created_at"),
+    ("ai_usage", "input_tokens"),
+    ("ai_usage", "latency_ms"),
+    ("ai_usage", "model"),
+    ("ai_usage", "outcome"),
+    ("ai_usage", "output_tokens"),
+    ("ai_usage", "task"),
     ("assessments", "candidate_id"),
     ("assessments", "created_at"),
     ("assessments", "proctoring_violations"),

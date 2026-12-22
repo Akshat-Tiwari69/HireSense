@@ -44,7 +44,7 @@ graph TD
     end
 
     subgraph "Services"
-        OpenAI[OpenAI GPT-4o-mini]
+        OpenAI[OpenAI]
         SMTP[SMTP / Resend]
         Runner[Sandboxed Code Runner]
         TURN[TURN Relay, optional]
@@ -171,12 +171,24 @@ The backend includes several optimizations for production workloads:
 
 ### AI integration
 
-OpenAI is optional. Every AI feature takes its model from `ai_provider.py`:
-`gpt-6-luna` by default, `OPENAI_MODEL` to change it, and `OPENAI_RESUME_MODEL`
-for resume analysis only. `ai_provider.chat_params` sends `max_completion_tokens`
-and `reasoning_effort` (`OPENAI_REASONING_EFFORT`, default `none`) to reasoning
-models and the older `max_tokens`/`temperature` to gpt-4-era models. Every feature
-falls back to deterministic logic when no key is set or a call fails. The main uses are:
+OpenAI is optional. Every request goes through `ai_provider.ask_json`, which:
+
+- picks the task's model: `gpt-6-luna` by default, `OPENAI_MODEL` to change it, and
+  `OPENAI_RESUME_MODEL`, `OPENAI_MATCHING_MODEL`, `OPENAI_QUESTIONS_MODEL` or
+  `OPENAI_WRITING_MODEL` for one kind of work. Reasoning models get
+  `max_completion_tokens` and `reasoning_effort` (`OPENAI_REASONING_EFFORT`, default
+  `none`), gpt-4-era models `max_tokens` and `temperature`.
+- makes the reply follow a JSON schema. The features still check every value.
+- applies the timeout and retries, with a longer wait before each retry.
+- logs and stores (`ai_usage`) the task, tokens, time and estimated cost, never text.
+- refuses to start when `AI_ENABLED=false`, or when the month's estimated cost has
+  reached `AI_MONTHLY_BUDGET_USD`.
+
+Every feature falls back to deterministic logic when AI is off, has no key, is out of
+budget or fails. Because a fallback is silent, check a new model or prompt with
+`python scripts/ai_eval.py --model <name>`: it runs a small golden set of made-up
+resumes and jobs and fails when an answer is wrong or did not come from the AI. The
+test suite runs the same set against the local rules. The main uses are:
 
 1. **Resume Analyzer** — Evaluates candidate resumes against job
    requirements. Generates structured analysis with pros, cons,

@@ -73,8 +73,8 @@ the arbiter instead of the worker.
 | `questions_bank.py` | ~1,100 | The offline question bank (below) |
 | `question_banks.py` | ~260 | Uploaded question banks: validation, links to jobs and sectors, sampling, statistics |
 | `coding_problem_check.py` | ~85 | Runs an AI-written coding problem's reference solution on the code runner and keeps only the test cases it agrees with; the solution is never stored |
-| `ai_provider.py` | ~80 | The one OpenAI model setting (`OPENAI_MODEL`, default `gpt-6-luna`) and `chat_params()`, which builds request parameters for reasoning and older models |
-| `ai_question_generator.py` | ~760 | OpenAI question generation (model from `ai_provider.py`) |
+| `ai_provider.py` | ~360 | The only module that calls OpenAI. `ask_json()` sends one request shaped by a JSON schema; model, timeout and retries per task, on/off switch, monthly budget, usage and cost records |
+| `ai_question_generator.py` | ~680 | Question generation and its checks, with the question bank as fallback |
 | `mcq_answers.py` | ~100 | `resolve_correct_index()`: the one way to read an MCQ answer key, so an option whose text is "C" or "3" is never mistaken for a letter or position (#56) |
 | `code_harness.py` | ~160 | Wraps candidate code, reads its JSON result line, and compares parsed values, so `[0, 1]` equals `[0,1]` and `None` equals `null` (#57) |
 | `code_runner_config.py` | ~110 | `code_runner_enabled()`, `code_runner_endpoint()` (a Piston v2-compatible runner, see `deploy/runner`), and `code_runner_status()` for readiness |
@@ -96,10 +96,10 @@ the arbiter instead of the worker.
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `resume_analyzer.py` | ~640 | OpenAI resume analysis (`OPENAI_RESUME_MODEL`, else the shared model) with a rule-based fallback; `analyze_resume()` always returns the same shape |
+| `resume_analyzer.py` | ~520 | AI resume analysis with a rule-based fallback; `analyze_resume()` always returns the same shape |
 | `resume_name.py` | ~160 | The candidate's name from the top of a resume without AI, or none when nothing looks like one |
 | `resume_parser.py` | ~90 | `job_skill_list()`, `read_resume_text()`, `parse_resume()`, `calculate_match_score()` |
-| `job_matcher.py` | ~460 | Rule-based scoring plus AI re-ranking of the top 5 matches |
+| `job_matcher.py` | ~380 | Rule-based scoring plus AI re-ranking of the top 5 matches |
 | `email_service.py` | ~1,250 | Email through Resend or SMTP (`EMAIL_PROVIDER` `auto`, `resend` or `smtp`): invitations, cancellations, rejections, decisions, password resets |
 | `calendar_invite.py` | ~70 | The `assessment.ics` file attached to invitations; it never holds the assessment link |
 | `frontend_url.py` | ~30 | The web app's public address (`FRONTEND_URL`) for emailed links |
@@ -121,6 +121,7 @@ the arbiter instead of the worker.
 |------|---------|
 | `scripts/run_migration.py` | `--schema` for an empty database, `--upgrade` to apply pending numbered migrations, `--status` to list them |
 | `scripts/rescore_mcq_answers.py` | Re-grades saved MCQ answers with the canonical answer key (#56). A dry run by default; `--apply` writes the changes |
+| `scripts/ai_eval.py` | Runs the AI features on the golden set in `scripts/ai_golden.json`, to check a new model or prompt; `--rules` checks the local rules instead |
 | `scripts/check_coverage.py` | Fails CI when coverage of the grading and scoring modules, or of the backend as a whole, drops below its floor |
 | `scripts/send_test_email.py` | Manual check that email delivery is configured |
 | `scripts/_bootstrap.py` | Adds `backend/` to `sys.path` for the scripts |
@@ -345,7 +346,7 @@ python scripts/run_migration.py --status
 ```
 
 Migrations live in `database/migrations` (`0001_baseline.sql` to
-`0009_coding_drafts.sql`). Each runs once, in order, and is recorded with
+`0010_ai_usage.sql`). Each runs once, in order, and is recorded with
 its checksum in `schema_migrations`. A database installed before migrations
 were tracked is refused.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a

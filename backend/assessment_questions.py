@@ -21,7 +21,7 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
-from ai_question_generator import get_ai_question_generator
+from ai_question_generator import AIQuestionGenerator
 from assessment_settings import DEFAULT_SETTINGS, bank_question_count, stored_settings
 from question_banks import sample_questions
 from questions_bank import (
@@ -83,7 +83,7 @@ def generate_assessment_questions(
     try:
         if not use_ai:
             raise _BankOnly
-        generator = get_ai_question_generator()
+        generator = AIQuestionGenerator()
         tasks = {}
         if written_count:
             tasks["mcq_questions"] = lambda: generator.generate_mcq_questions(

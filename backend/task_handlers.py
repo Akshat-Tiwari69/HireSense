@@ -21,6 +21,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from ai_provider import AIUnavailable
 from admin_content import (
     enhance_text,
     extract_resume_zip,
@@ -484,13 +485,13 @@ def match_application(task):
 @handler("text_enhance")
 def enhance_text_task(task):
     """Polish a job or sector text with the AI provider (AI writing help)."""
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise PermanentTaskError("AI enhancement is not configured.")
     payload = task.payload
     try:
         return enhance_text(
             payload.get("type", "job"), payload.get("title", ""), payload.get("description", "")
         )
+    except AIUnavailable as error:
+        raise PermanentTaskError(str(error)) from error
     except Exception as error:
         logger.warning("[AI ENHANCE] Provider request failed (%s)", type(error).__name__)
         raise PermanentTaskError(
