@@ -104,7 +104,7 @@ the arbiter instead of the worker.
 | `demo_mode.py` | ~20 | `demo_mode_enabled()` and the demo account emails |
 | `datetime_utils.py` | ~80 | `parse_client_datetime()` (rejects times without an offset) and `resolve_time_zone()` |
 | `json_provider.py` | ~20 | JSON responses that write dates as ISO 8601 |
-| `rate_limiter.py` | ~140 | Per-endpoint limits (Flask-Limiter, in memory). `REDIS_URL` is not supported yet: the `redis` package is missing (#82) |
+| `rate_limiter.py` | ~140 | Per-endpoint limits (Flask-Limiter). In memory, or in Redis when `REDIS_URL` is set |
 | `security_headers.py` | ~160 | HTTP security headers, proxy headers, CORS origin validation |
 | `request_logger.py` | ~120 | Request logging with timing; gives each request its `X-Request-ID` |
 | `log_setup.py` | ~120 | JSON log lines in production (`LOG_FORMAT`), each with the request id; assessment tokens are removed |

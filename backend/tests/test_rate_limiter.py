@@ -202,6 +202,22 @@ def test_limiter_initializes_with_redis_url(monkeypatch):
     assert limiter is not None
 
 
+def test_requests_still_work_and_count_while_redis_is_down(monkeypatch):
+    # Nothing listens on port 1, so every storage call fails at once.
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    test_app = Flask(__name__)
+    test_app.add_url_rule(
+        "/login", endpoint="auth.login", view_func=lambda: {"status": "ok"}, methods=["POST"]
+    )
+    init_rate_limiting(test_app)
+    client = test_app.test_client()
+
+    statuses = [client.post("/login").status_code for _ in range(11)]
+
+    assert statuses[:10] == [200] * 10
+    assert statuses[10] == 429
+
+
 def test_redis_url_query_string_secret_is_not_logged(monkeypatch, caplog):
     """The Redis URL's query string and userinfo must never reach the log."""
     secret_url = "redis://:defaultpw@redis-host:6379/0?password=supersecret"

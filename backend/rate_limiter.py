@@ -97,6 +97,8 @@ def init_rate_limiting(app):
         key_func=_client_key,
         default_limits=["5000 per day", "1000 per hour"],
         storage_uri=storage_uri,
+        # While Redis is unreachable, count in memory instead of failing every request.
+        in_memory_fallback_enabled=bool(redis_url),
     )
 
     # Auth endpoints - stricter limits

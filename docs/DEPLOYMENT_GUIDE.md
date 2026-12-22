@@ -144,9 +144,8 @@ describes them. Production must set at least:
 Optional: `OPENAI_API_KEY`, `DEMO_MODE`, `DEFAULT_TIME_ZONE`, the
 `PROCTORING_TURN_*` relay settings (set them with `hiresense-set-turn`), the
 retention periods `RETENTION_EVIDENCE_DAYS` and `RETENTION_RESUME_DAYS`, and
-`SENTRY_DSN` for error tracking without personal data. `REDIS_URL` is not
-supported yet: the `redis` package is not installed
-([#82](https://github.com/Akshat-Tiwari69/HireSense/issues/82)).
+`SENTRY_DSN` for error tracking without personal data. `REDIS_URL`
+keeps rate limits in Redis; the single production worker does not need it.
 
 Generate a JWT secret with:
 

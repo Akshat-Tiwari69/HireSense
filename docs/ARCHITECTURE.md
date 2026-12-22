@@ -335,8 +335,9 @@ detector's WebAssembly can compile.
 | Browser error report | 10/minute, 60/hour |
 | ICE servers (Socket.IO) | 10/minute per socket |
 
-Limits are kept in memory in the single worker. `REDIS_URL` is meant for shared
-storage but is not supported yet ([#82](https://github.com/Akshat-Tiwari69/HireSense/issues/82)).
+Limits are kept in memory in the single worker and reset on every restart. Set
+`REDIS_URL` to keep them in Redis instead, which several workers need; while
+Redis is unreachable, each worker counts in memory.
 
 ## Real-time architecture
 
