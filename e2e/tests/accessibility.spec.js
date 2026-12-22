@@ -174,8 +174,8 @@ test('a keyboard alone completes an assessment, without axe violations', async (
   });
 
   // Tab, as a keyboard user would, until the wanted control has the focus.
-  const tabTo = async (locator) => {
-    for (let presses = 0; presses < 40; presses += 1) {
+  const tabTo = async (locator, limit = 40) => {
+    for (let presses = 0; presses < limit; presses += 1) {
       if (await locator.evaluate((element) => element === document.activeElement)) return;
       await page.keyboard.press('Tab');
     }
@@ -225,7 +225,10 @@ test('a keyboard alone completes an assessment, without axe violations', async (
   await press('Continue');
 
   await expect(page.getByRole('heading', { name: 'Scenario 1 of 1' })).toBeFocused();
-  await tabTo(page.getByRole('radio').first());
+  // Past the last control and the "Solution saved" toast, Tab starts over at the top.
+  await expect(page.getByText('Solution saved').first()).toBeVisible();
+  await tabTo(page.getByRole('button', { name: 'Submit assessment' }).last());
+  await tabTo(page.getByRole('radio').first(), 12);
   await page.keyboard.press('Space');
   await expectAccessible(page, 'work style section');
   await expect(page.getByRole('status').filter({ hasText: 'Less than 5 minutes remaining.' })).toBeAttached();
