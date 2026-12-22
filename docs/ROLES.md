@@ -205,8 +205,10 @@ take the assessment through an emailed, time-limited link.
   lobby lists every check before the candidate agrees
 
 ### Scoring
-- Technical score: 60% MCQ + 40% coding
+- Technical score: 60% MCQ + 40% coding, or MCQ alone without a coding exercise
 - Overall score: 70% technical + 30% psychometric
+- Each role can change these weights, the recommendation thresholds, the time
+  limit, the number of questions and whether the assessment is proctored
 - The system produces an automated recommendation; the hiring reviewer makes
   the final decision, which is emailed to the candidate
 

@@ -25,6 +25,7 @@ import IntegritySummary from './IntegritySummary';
 import RoleSuggestions from './RoleSuggestions';
 import StatusBadge from '../workspace/StatusBadge';
 import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
+import { assessmentSettings, describeScoring } from '../../lib/assessmentSettings';
 import { formatLocalDate } from '../../lib/datetime';
 import { integrityWarning } from '../../lib/integrity';
 
@@ -139,6 +140,7 @@ const CandidateDetailsModal = ({
     ? selectedCandidate.otherApplications
     : [];
   const sectionScores = describeSectionScores(assessmentDetails || {});
+  const scoring = assessmentSettings(assessmentDetails?.assessment_settings);
   const warning = integrityWarning(assessmentDetails?.integrity);
   const canMakeDecision = selectedCandidate?.status === 'Completed'
     && assessmentDetails
@@ -277,7 +279,9 @@ const CandidateDetailsModal = ({
                   <div className="space-y-4 rounded-xl border border-slate-200 p-5">
                     <ScoreRow label="Overall" value={assessmentDetails.overall_score} />
                     <ScoreRow label="Technical" value={assessmentDetails.technical_score} />
-                    <ScoreRow label="Psychometric" value={assessmentDetails.psychometric_score} />
+                    {scoring.scenario_count ? (
+                      <ScoreRow label="Psychometric" value={assessmentDetails.psychometric_score} />
+                    ) : null}
                     <div className="grid grid-cols-2 gap-4 border-t border-slate-200 pt-4">
                       {[
                         ['MCQ', sectionScores.mcq],
@@ -291,6 +295,9 @@ const CandidateDetailsModal = ({
                       ))}
                     </div>
                     <p className="border-t border-slate-200 pt-4 text-xs leading-5 text-slate-600">
+                      {describeScoring(scoring, assessmentDetails.is_technical_role)}
+                    </p>
+                    <p className="text-xs leading-5 text-slate-600">
                       {describeRulesAcceptance(assessmentDetails.rules_acceptance)}
                     </p>
                   </div>
@@ -349,6 +356,7 @@ const CandidateDetailsModal = ({
               <IntegritySummary
                 integrity={assessmentDetails.integrity}
                 startedAt={assessmentDetails.started_at}
+                proctored={scoring.proctoring}
               />
             ) : null}
 

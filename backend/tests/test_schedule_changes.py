@@ -9,6 +9,7 @@ from flask_jwt_extended import JWTManager, create_access_token
 
 import assessment_db
 import interviewer_routes
+from assessment_settings import DEFAULT_SETTINGS
 
 SCHEDULE_TIME = datetime(2026, 12, 20, 5, 0, tzinfo=timezone.utc)
 
@@ -52,7 +53,7 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
     install, holder = fake_db
     new_time = SCHEDULE_TIME + timedelta(days=1)
     cursor = install([
-        (11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst"),
+        (11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst", None),
         (new_time,),
     ])
 
@@ -84,7 +85,7 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
 
 def test_resend_without_a_new_time_needs_an_open_start_window(fake_db):
     install, holder = fake_db
-    install([(11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst")])
+    install([(11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst", None)])
 
     with pytest.raises(assessment_db.AssessmentStateError, match="start window has passed"):
         assessment_db.reissue_assessment_invitation(5, 7, "new-token")
@@ -100,7 +101,7 @@ def test_started_or_missing_schedules_cannot_be_changed(fake_db):
 
 def test_cancel_invalidates_the_link_frees_the_candidate_and_audits(fake_db):
     install, holder = fake_db
-    cursor = install([(11, SCHEDULE_TIME, False, "Asha", "asha@example.test", True, None, None)])
+    cursor = install([(11, SCHEDULE_TIME, False, "Asha", "asha@example.test", True, None, None, None)])
 
     schedule = assessment_db.cancel_scheduled_assessment(5, 7, ip_address="203.0.113.9")
 
@@ -159,7 +160,7 @@ def test_overdue_lookup_adds_the_grace_period_to_the_time_limit(monkeypatch):
 
     assert assessment_db.find_overdue_assessment_ids(grace_seconds=60) == [3, 8]
     assert "status IN ('started', 'in_progress')" in captured["query"]
-    assert captured["params"] == (assessment_db.ASSESSMENT_DURATION_SECONDS + 60, 100)
+    assert captured["params"] == (60, 100)
 
 
 @pytest.fixture
@@ -196,6 +197,7 @@ def test_reschedule_emails_a_new_link_for_the_new_time(monkeypatch, interviewer_
             "schedule_id": 11, "scheduled_time": scheduled_time, "window_passed": True,
             "candidate_name": "Asha", "candidate_email": "asha@example.test",
             "is_technical_role": False, "job_title": "Data Analyst",
+            "settings": {**DEFAULT_SETTINGS, "duration_minutes": 90},
             "questions_data": {"mcq_questions": [{}] * 10, "psychometric_scenarios": [{}] * 3},
         }
 
@@ -229,6 +231,7 @@ def test_reschedule_emails_a_new_link_for_the_new_time(monkeypatch, interviewer_
     assert email["time_zone"] == "America/New_York"
     assert email["job_title"] == "Data Analyst"
     assert email["schedule_id"] == 11
+    assert email["duration_minutes"] == 90
     assert email["sections"] == [
         {"key": "knowledge", "count": 10}, {"key": "workstyle", "count": 3},
     ]
@@ -268,6 +271,7 @@ def test_resend_keeps_the_time_and_returns_the_link_when_email_fails(monkeypatch
         return {
             "schedule_id": 11, "scheduled_time": SCHEDULE_TIME, "window_passed": False,
             "candidate_name": "Asha", "candidate_email": "asha@example.test",
+            "settings": DEFAULT_SETTINGS,
         }
 
     sent = {}

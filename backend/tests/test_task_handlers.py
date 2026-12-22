@@ -572,7 +572,7 @@ def _questions_task():
     return _task(
         "assessment_questions",
         {"candidate_skills": ["Python"], "job_skills": ["SQL"], "job_title": "Analyst",
-         "is_technical_role": False},
+         "is_technical_role": False, "settings": {"mcq_count": 5}},
         subject_type="scheduled_assessment", subject_id=12,
     )
 
@@ -596,7 +596,7 @@ def test_assessment_questions_are_generated_and_stored_before_the_start(monkeypa
 
     assert generated == [{
         "candidate_skills": ["Python"], "job_skills": ["SQL"], "job_title": "Analyst",
-        "is_technical_role": False,
+        "is_technical_role": False, "settings": {"mcq_count": 5},
     }]
     assert stored == [(12, questions)]
     assert result == {

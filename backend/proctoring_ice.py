@@ -48,14 +48,14 @@ DEFAULT_STUN_URLS = (
 )
 PROVIDERS = ("none", "shared-secret", "cloudflare")
 POLICIES = ("all", "relay")
-DEFAULT_TTL_SECONDS = 7_200
+DEFAULT_TTL_SECONDS = 18_000
 MIN_TTL_SECONDS = 600
 # Cloudflare refuses credentials that last more than 48 hours.
 MAX_TTL_SECONDS = 172_800
 MIN_SECRET_LENGTH = 16
 # Cloudflare credentials are reused while they have at least this long left:
-# longer than a whole assessment (60 minutes) plus a margin.
-CLOUDFLARE_REUSE_SECONDS = 70 * 60
+# longer than the longest assessment (240 minutes) plus a margin.
+CLOUDFLARE_REUSE_SECONDS = 250 * 60
 CLOUDFLARE_URL = (
     "https://rtc.live.cloudflare.com/v1/turn/keys/{key_id}"
     "/credentials/generate-ice-servers"
@@ -300,7 +300,7 @@ def _cloudflare_servers(settings, assessment_id, side, now, post) -> tuple[list[
     key = (assessment_id, side)
     with _cloudflare_lock:
         cached = _cloudflare_cache.get(key)
-        if cached and cached[0] - now >= min(CLOUDFLARE_REUSE_SECONDS, settings.ttl // 2):
+        if cached and cached[0] - now >= min(CLOUDFLARE_REUSE_SECONDS, settings.ttl * 5 // 6):
             return cached[1], cached[0]
 
     payload = post(

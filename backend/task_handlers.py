@@ -447,6 +447,7 @@ def prepare_assessment_questions(task):
         job_skills=payload.get("job_skills") or [],
         job_title=payload.get("job_title") or "",
         is_technical_role=technical,
+        settings=payload.get("settings"),
     )
     if not store_prepared_questions(task.subject_id, questions):
         raise TaskCancelled(

@@ -15,7 +15,6 @@ from datetime_utils import parse_client_datetime
 from candidate_db import get_candidate_by_id
 from assessment_db import (
     START_WINDOW_MINUTES,
-    ASSESSMENT_DURATION_SECONDS,
     ASSESSMENT_RULES_VERSION,
     AssessmentRulesNotAccepted,
     AssessmentStateError,
@@ -31,6 +30,7 @@ from assessment_db import (
     get_saved_coding_submission,
     verify_assessment_access_token,
 )
+from assessment_settings import stored_settings
 from assessment_questions import generate_assessment_questions, section_outline
 from questions_bank import normalize_starter_code
 
@@ -51,18 +51,18 @@ interviewee_session_bp = Blueprint('interviewee_session', __name__)
 
 
 def _load_scheduled_configuration(scheduled_assessment_id):
-    """Load cached questions while keeping the relational role authoritative."""
+    """The schedule's (questions, role, settings); its role column is authoritative."""
     conn = get_connection()
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT questions_data, is_technical_role "
+            "SELECT questions_data, is_technical_role, assessment_settings "
             "FROM scheduled_assessments WHERE id = %s",
             (scheduled_assessment_id,),
         )
         row = cur.fetchone()
         if not row:
-            return None, True
+            return None, True, stored_settings(None)
 
         questions_data = row[0]
         if isinstance(questions_data, str):
@@ -71,7 +71,7 @@ def _load_scheduled_configuration(scheduled_assessment_id):
             questions_data = None
 
         is_technical_role = row[1] if row[1] is not None else True
-        return questions_data, bool(is_technical_role)
+        return questions_data, bool(is_technical_role), stored_settings(row[2])
     finally:
         return_connection(conn)
 
@@ -93,13 +93,13 @@ def get_remaining_time(assessment_id):
             return jsonify({'status': 'error', 'message': 'Assessment is not active'}), 400
 
         elapsed = get_assessment_time_elapsed(assessment_id)
-        remaining = max(0, ASSESSMENT_DURATION_SECONDS - elapsed)
+        remaining = max(0, assessment['duration_seconds'] - elapsed)
         return jsonify({
             'status': 'success',
             'data': {
                 'elapsed_seconds': elapsed,
                 'remaining_seconds': remaining,
-                'total_seconds': ASSESSMENT_DURATION_SECONDS,
+                'total_seconds': assessment['duration_seconds'],
             }
         }), 200
     except Exception:
@@ -149,7 +149,7 @@ def verify_assessment_token():
             'proctoring_enabled': assessment['proctoring_enabled'],
             'assessment_status': 'expired' if window_passed else assessment['status'],
             'already_started': already_started,
-            'duration_minutes': ASSESSMENT_DURATION_SECONDS // 60,
+            'duration_minutes': assessment['duration_seconds'] // 60,
             'start_window': _start_window(seconds_until),
             'rules_version': ASSESSMENT_RULES_VERSION,
         }
@@ -265,6 +265,7 @@ def start_assessment_with_token():
         time_elapsed = 0
         stored_questions = None
         is_technical_role = True
+        settings = stored_settings(None)
 
         if is_resume:
             time_elapsed = get_assessment_time_elapsed(assessment_id)
@@ -272,7 +273,7 @@ def start_assessment_with_token():
         ai_generated = not stored_questions
 
         try:
-            pre_generated, is_technical_role = _load_scheduled_configuration(
+            pre_generated, is_technical_role, settings = _load_scheduled_configuration(
                 assessment['id']
             )
         except Exception as pre_err:
@@ -294,6 +295,7 @@ def start_assessment_with_token():
                     job_title=applied_job_title,
                     is_technical_role=is_technical_role,
                     use_ai=False,
+                    settings=settings,
                 )
             # A concurrent start may have stored its set first; serve that one.
             stored_questions = save_assessment_questions(assessment_id, questions)
@@ -305,7 +307,7 @@ def start_assessment_with_token():
 
         mcq_for_frontend = _strip_answers(mcq_questions)
         psychometric_scenarios = _strip_optimal_choice(psychometric_scenarios)
-        remaining_seconds = max(0, ASSESSMENT_DURATION_SECONDS - time_elapsed)
+        remaining_seconds = max(0, assessment['duration_seconds'] - time_elapsed)
 
         saved_mcq_answers, saved_psychometric_answers, saved_coding = {}, {}, None
         if is_resume:
@@ -327,7 +329,7 @@ def start_assessment_with_token():
                             'coding_problem': _format_coding_problem(coding_problem),
                             'psychometric_scenarios': psychometric_scenarios,
                             'is_technical_role': is_technical_role,
-                            'duration_minutes': ASSESSMENT_DURATION_SECONDS // 60,
+                            'duration_minutes': assessment['duration_seconds'] // 60,
                             'remaining_seconds': remaining_seconds,
                             'is_resume': is_resume,
                             'ai_generated': ai_generated,

@@ -14,6 +14,7 @@ import logging
 import psycopg2
 import audit_trail
 
+from assessment_settings import stored_settings, validate_settings
 from background_tasks import enqueue as enqueue_task
 from candidate_db import shortlist_for_score
 from db_config import db_connection
@@ -258,6 +259,13 @@ def _validate_job_data(data, current=None, partial=False):
         result['sector_id'] = (
             None if data['sector_id'] is None
             else _positive_int(data['sector_id'], 'sector_id')
+        )
+    if 'assessment_settings' in data:
+        # null puts the job back on the defaults.
+        value = data['assessment_settings']
+        result['assessment_settings'] = json.dumps(
+            stored_settings(None) if value is None
+            else validate_settings(value, current.get('assessment_settings'))
         )
     if 'closes_at' in data:
         value = data['closes_at']
@@ -574,6 +582,10 @@ def get_job_postings():
             job['preferred_skills_list'] = _parse_skills(job.get('preferred_skills', ''))
             job['required_skills'] = ', '.join(job['required_skills_list'])
             job['preferred_skills'] = ', '.join(job['preferred_skills_list'])
+            # Applicants must not learn how they will be tested and scored.
+            settings = job.pop('assessment_settings', None)
+            if is_job_staff:
+                job['assessment_settings'] = stored_settings(settings)
 
         return jsonify({'status': 'success', 'data': jobs})
     except ValueError as exc:
@@ -583,6 +595,18 @@ def get_job_postings():
     except Exception:
         logger.exception("[JOBS] Failed to fetch postings")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+
+
+def _job_changes(current, data):
+    """The audited changes of an edit, with changed assessment settings one by one."""
+    data = dict(data)
+    settings = data.pop('assessment_settings', None)
+    changes = audit_trail.changes(current, data, hidden=('description',))
+    if settings is not None:
+        changes.update(audit_trail.changes(
+            stored_settings(current.get('assessment_settings')), stored_settings(settings)
+        ))
+    return changes
 
 
 @jobs_bp.route('/postings', methods=['POST'])
@@ -616,8 +640,8 @@ def create_job_posting():
                 INSERT INTO job_descriptions
                 (title, description, required_skills, preferred_skills, min_experience, max_experience,
                  department, work_mode, sector_id, status, employment_type, experience_level,
-                 salary_range, closes_at, created_by, role_complexity_level)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 salary_range, closes_at, created_by, role_complexity_level, assessment_settings)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
             """, (
                 data['title'], data.get('description', ''), data['required_skills'],
@@ -627,6 +651,7 @@ def create_job_posting():
                 data.get('employment_type', 'full-time'), data.get('experience_level', 'mid'),
                 data.get('salary_range', ''), data.get('closes_at'), creator_id,
                 data.get('role_complexity_level', 'intermediate'),
+                data.get('assessment_settings'),
             ))
             job_id = cursor.fetchone()[0]
             audit_trail.record(
@@ -706,7 +731,7 @@ def update_job_posting(job_id):
             audit_trail.record(
                 cursor, 'update_job_posting', entity_type='job_posting', entity_id=job_id,
                 actor_id=get_jwt_identity(),
-                changes=audit_trail.changes(current, data, hidden=('description',)),
+                changes=_job_changes(current, data),
             )
             conn.commit()
 

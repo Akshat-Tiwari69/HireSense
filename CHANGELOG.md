@@ -16,6 +16,10 @@ versioned; its history is in the merged pull requests.
 - Screen readers hear when 5 minutes and 1 minute of an assessment are left, and
   the focus moves to each new question. The browser tests scan every page for
   accessibility problems and complete an assessment with the keyboard alone.
+- Each role sets its own assessment: time limit, number and difficulty of
+  questions, coding exercise, score weights, recommendation thresholds and
+  proctoring. An assessment keeps the settings it was scheduled with, so editing
+  a role never changes one that exists. Needs database migration 0006.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

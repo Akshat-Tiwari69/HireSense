@@ -25,7 +25,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from assessment_db import ASSESSMENT_DURATION_SECONDS, START_WINDOW_MINUTES
+from assessment_db import START_WINDOW_MINUTES
 from calendar_invite import assessment_event
 from datetime_utils import (
     format_clock_time,
@@ -711,6 +711,7 @@ This is an automated message. Please do not reply to this email.
         sections=None,
         job_title: Optional[str] = None,
         schedule_id=None,
+        duration_minutes: int = 60,
     ) -> bool:
         """Invite a candidate to an assessment, with a calendar file attached.
 
@@ -727,6 +728,7 @@ This is an automated message. Please do not reply to this email.
             sections: The assessment's sections, as section_outline() lists them
             job_title: The role the assessment is for, when known
             schedule_id: Keeps the calendar event the same when it is rescheduled
+            duration_minutes: How long the assessment lasts
 
         Returns:
             bool: True if sent successfully
@@ -755,7 +757,6 @@ This is an automated message. Please do not reply to this email.
             return False
 
         zone = resolve_time_zone(time_zone)
-        duration_minutes = ASSESSMENT_DURATION_SECONDS // 60
         window = timedelta(minutes=START_WINDOW_MINUTES)
         when_text = format_meeting_time(start, zone)
         window_text = (
@@ -1220,12 +1221,14 @@ def send_assessment_invitation(
     sections=None,
     job_title: Optional[str] = None,
     schedule_id=None,
+    duration_minutes: int = 60,
 ) -> bool:
     """Send assessment invitation - convenience function"""
     return get_email_service().send_assessment_invitation(
         candidate_email, candidate_name, assessment_link, scheduled_time,
         interviewer_name, additional_info,
         time_zone=time_zone, sections=sections, job_title=job_title, schedule_id=schedule_id,
+        duration_minutes=duration_minutes,
     )
 
 

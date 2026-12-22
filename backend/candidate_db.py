@@ -11,6 +11,7 @@ from collections import defaultdict
 import psycopg2
 
 from assessment_db import START_WINDOW_MINUTES
+from assessment_settings import stored_settings
 from db_config import db_connection
 from user_db import DatabaseError
 
@@ -441,7 +442,8 @@ def get_interviewer_candidates(interviewer_id, sector_id=None):
                        assignment.assessment_id, assignment.scheduled_time,
                        assignment.assessment_status,
                        c.applied_job_id, applied_job.title,
-                       analysis.analysis_task_status, analysis.analysis_task_error
+                       analysis.analysis_task_status, analysis.analysis_task_error,
+                       applied_job.assessment_settings
                 FROM candidates c
                 LEFT JOIN job_descriptions applied_job
                   ON applied_job.id = c.applied_job_id
@@ -531,6 +533,8 @@ def _interviewer_candidate(row):
         'assessment_status': row[17],
         'applied_job_id': row[18],
         'applied_job_title': row[19],
+        # The schedule dialog shows what the job's assessment holds.
+        'assessment_settings': stored_settings(row[22]),
         'analysis_status': analysis_status,
         'analysis_error': analysis_error,
     }

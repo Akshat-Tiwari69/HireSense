@@ -24,6 +24,7 @@ from assessment_db import (
     rules_acceptance,
     section_scores_for_display,
 )
+from assessment_settings import duration_seconds_sql
 from db_config import get_connection, return_connection
 from session_integrity import (
     VerdictRefused,
@@ -33,6 +34,10 @@ from session_integrity import (
     violation_screenshot_file,
 )
 
+
+# Sessions whose job turned proctoring off need no proctor and are not offered.
+PROCTORED = "COALESCE((sa.assessment_settings->>'proctoring')::BOOLEAN, TRUE)"
+TIME_LIMIT = duration_seconds_sql("a.assessment_settings")
 
 logger = logging.getLogger(__name__)
 proctor_bp = Blueprint("proctor", __name__)
@@ -204,18 +209,20 @@ def get_dashboard_stats():
 
     user_id = get_current_user_id()
     with _db_cursor() as cursor:
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT
                 (SELECT COUNT(*)
                  FROM assessments a
                  JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
                  WHERE a.status = 'in_progress'
+                   AND {PROCTORED}
                    AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)) AS active_assessments,
                 (SELECT COUNT(*)
                  FROM scheduled_assessments sa
                  WHERE sa.scheduled_time >= CURRENT_DATE
                    AND sa.scheduled_time < CURRENT_DATE + INTERVAL '1 day'
                    AND sa.status = 'scheduled'
+                   AND {PROCTORED}
                    -- A no-show whose start window has passed is no longer upcoming.
                    AND sa.scheduled_time >= NOW() - make_interval(mins => %s)
                    AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)) AS scheduled_today,
@@ -243,7 +250,7 @@ def get_dashboard_stats():
 def get_active_assessments():
     user_id = get_current_user_id()
     with _db_cursor() as cursor:
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT
                 a.id AS assessment_id,
                 sa.id AS scheduled_assessment_id,
@@ -255,8 +262,8 @@ def get_active_assessments():
                 COALESCE(v.violation_count, 0) AS proctoring_violations,
                 sa.proctor_id,
                 CASE
-                    WHEN EXTRACT(EPOCH FROM (NOW() - a.started_at)) / 60 > 60 THEN 'overdue'
-                    WHEN EXTRACT(EPOCH FROM (NOW() - a.started_at)) / 60 > 45 THEN 'near_end'
+                    WHEN EXTRACT(EPOCH FROM (NOW() - a.started_at)) > {TIME_LIMIT} THEN 'overdue'
+                    WHEN EXTRACT(EPOCH FROM (NOW() - a.started_at)) > {TIME_LIMIT} * 0.75 THEN 'near_end'
                     ELSE 'in_progress'
                 END AS time_status
             FROM assessments a
@@ -269,6 +276,7 @@ def get_active_assessments():
                 WHERE pv.assessment_id = a.id
             ) v ON TRUE
             WHERE a.status = 'in_progress'
+              AND {PROCTORED}
               AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)
             ORDER BY a.started_at ASC
         """, (user_id,))
@@ -282,7 +290,7 @@ def get_scheduled_assessments():
     days_ahead = _integer_query("days", 7, 1, 90)
     user_id = get_current_user_id()
     with _db_cursor() as cursor:
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT
                 sa.id,
                 c.name AS candidate_name,
@@ -296,6 +304,7 @@ def get_scheduled_assessments():
             JOIN candidates c ON sa.candidate_id = c.id
             LEFT JOIN job_descriptions jd ON sa.job_id = jd.id
             WHERE sa.status = 'scheduled'
+              AND {PROCTORED}
               AND sa.scheduled_time <= NOW() + (%s || ' days')::INTERVAL
               AND sa.scheduled_time > NOW()
               AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)

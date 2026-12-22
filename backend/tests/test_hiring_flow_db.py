@@ -236,7 +236,7 @@ def test_a_candidate_goes_from_application_to_hire(flow):
     assert client.post("/api/proctor/assign-assessment", headers=staff["interviewer"], json=claim).status_code == 403
 
     # Start: the link alone is the credential, and the rules must be accepted first.
-    from assessment_db import ASSESSMENT_RULES_VERSION, PSYCHOMETRIC_SCORE_WEIGHT, TECHNICAL_SCORE_WEIGHT
+    from assessment_db import ASSESSMENT_RULES_VERSION
 
     candidate_headers = {"X-Assessment-Token": access_token}
     start = "/api/interviewee/assessment/start"
@@ -285,7 +285,7 @@ def test_a_candidate_goes_from_application_to_hire(flow):
     assert float(result["technical_score"]) == pytest.approx(100 * right / len(mcqs))
     assert float(result["psychometric_score"]) == pytest.approx(100)
     assert float(result["overall_score"]) == pytest.approx(
-        100 * right / len(mcqs) * TECHNICAL_SCORE_WEIGHT + 100 * PSYCHOMETRIC_SCORE_WEIGHT
+        100 * right / len(mcqs) * 0.7 + 100 * 0.3
     )
     assert client.post(start, headers=candidate_headers,
                        json={"rules_version": ASSESSMENT_RULES_VERSION}).status_code == 400

@@ -12,6 +12,7 @@ from flask import Flask
 import assessment_db
 import interviewee_answers
 import questions_bank
+from assessment_settings import DEFAULT_SETTINGS
 
 
 ACCEPTED_AT = datetime(2026, 12, 14, 4, 32, tzinfo=timezone.utc)
@@ -170,7 +171,7 @@ def test_start_is_atomic_and_copies_scheduled_job(monkeypatch):
         [
             {
                 "contains": "FROM scheduled_assessments WHERE access_token_hash = %s FOR UPDATE",
-                "fetchone": (7, 3, 42, "scheduled"),
+                "fetchone": (7, 3, 42, "scheduled", None),
             },
             {
                 "contains": "FROM assessments WHERE scheduled_assessment_id = %s",
@@ -200,7 +201,8 @@ def test_start_is_atomic_and_copies_scheduled_job(monkeypatch):
         hashlib.sha256(b"secure-token").hexdigest(),
     )
     insert_params = connection.cursor_instance.executions[2][1]
-    assert insert_params == (3, 42, 7)
+    assert insert_params[:3] == (3, 42, 7)
+    assert json.loads(insert_params[3]) == DEFAULT_SETTINGS
     # The rules acceptance is recorded in the same transaction as the start.
     audit_params = connection.cursor_instance.executions[3][1]
     assert audit_params[2:5] == (
@@ -227,7 +229,7 @@ def test_a_new_assessment_never_starts_without_accepted_rules(monkeypatch):
         [
             {
                 "contains": "FROM scheduled_assessments WHERE access_token_hash = %s FOR UPDATE",
-                "fetchone": (7, 3, 42, "scheduled"),
+                "fetchone": (7, 3, 42, "scheduled", None),
             },
             {
                 "contains": "FROM assessments WHERE scheduled_assessment_id = %s",
@@ -249,7 +251,7 @@ def test_resume_needs_no_new_rules_acceptance(monkeypatch):
         [
             {
                 "contains": "FROM scheduled_assessments WHERE access_token_hash = %s FOR UPDATE",
-                "fetchone": (7, 3, 42, "in_progress"),
+                "fetchone": (7, 3, 42, "in_progress", None),
             },
             {
                 "contains": "FROM assessments WHERE scheduled_assessment_id = %s",
@@ -276,7 +278,7 @@ def test_resume_rejects_assessment_after_deadline(monkeypatch):
         [
             {
                 "contains": "FROM scheduled_assessments WHERE access_token_hash = %s FOR UPDATE",
-                "fetchone": (7, 3, 42, "in_progress"),
+                "fetchone": (7, 3, 42, "in_progress", None),
             },
             {
                 "contains": "FROM assessments WHERE scheduled_assessment_id = %s",
@@ -328,7 +330,8 @@ def test_schedule_creation_persists_job_token_and_candidate_state(monkeypatch):
     assert "jd.id = %s OR ( %s IS NULL" in " ".join(job_sql.split())
     insert_params = connection.cursor_instance.executions[3][1]
     assert insert_params[0:4] == (3, 5, 42, "2026-07-14T10:00:00")
-    assert insert_params[-1] == hashlib.sha256(b"secure-token").hexdigest()
+    assert insert_params[-2] == hashlib.sha256(b"secure-token").hexdigest()
+    assert json.loads(insert_params[-1]) == DEFAULT_SETTINGS
     assert "secure-token" not in insert_params
     assert connection.cursor_instance.executions[4][1] == (3,)
     # The scheduling interviewer is audited in the same commit, without the token.
@@ -740,6 +743,7 @@ def test_final_decision_updates_assessment_and_candidate_in_one_commit(monkeypat
                     "Ada Candidate",
                     "ada@example.com",
                     "completed",
+                    None,
                 ),
             },
             {"contains": "UPDATE assessments", "rowcount": 1},
@@ -801,6 +805,7 @@ def test_final_decision_retry_does_not_request_duplicate_email(monkeypatch):
                     "Ada Candidate",
                     "ada@example.com",
                     "hired",
+                    None,
                 ),
             },
             {"contains": "UPDATE assessments", "rowcount": 1},
@@ -830,6 +835,7 @@ def test_final_decision_cannot_be_changed_after_it_is_recorded(monkeypatch):
                     "Ada Candidate",
                     "ada@example.com",
                     "hired",
+                    None,
                 ),
             },
         ],
@@ -871,6 +877,7 @@ def test_finalize_scores_and_transitions_every_link_in_one_commit(monkeypatch):
                         ],
                     },
                     4_200,
+                    None,
                 ),
             },
             {
@@ -905,8 +912,8 @@ def test_finalize_scores_and_transitions_every_link_in_one_commit(monkeypatch):
     assert result["recommended_next_step"] == "Proceed to HR discussion"
     update_params = connection.cursor_instance.executions[4][1]
     assert update_params[5] == "Proceed to HR discussion"
-    assert update_params[6] == assessment_db.ASSESSMENT_DURATION_SECONDS
-    assert result["time_elapsed_seconds"] == assessment_db.ASSESSMENT_DURATION_SECONDS
+    assert update_params[6] == 3_600
+    assert result["time_elapsed_seconds"] == 3_600
     schedule_update_sql, schedule_update_params = connection.cursor_instance.executions[5]
     assert "assessment_id" not in schedule_update_sql
     assert schedule_update_params == (7,)
@@ -940,6 +947,7 @@ def test_finalize_counts_unanswered_assigned_questions_as_zero(monkeypatch):
                         ],
                     },
                     600,
+                    None,
                 ),
             },
             {"contains": "FROM mcq_responses", "fetchone": (1, 1)},
@@ -996,7 +1004,7 @@ def test_staff_views_show_the_section_scores_behind_the_official_result(
                 "contains": "FROM assessments a LEFT JOIN scheduled_assessments",
                 "fetchone": (
                     3, 7, "in_progress", None, None, None, None, None, None,
-                    is_technical, 42, questions, 600,
+                    is_technical, 42, questions, 600, None,
                 ),
             },
             {"contains": "FROM mcq_responses", "fetchone": (answered, correct)},
@@ -1025,8 +1033,8 @@ def test_staff_views_show_the_section_scores_behind_the_official_result(
     if is_technical:
         assert shown["coding_score"] == official["coding"]
         assert official["technical"] == round(
-            official["mcq"] * assessment_db.MCQ_SCORE_WEIGHT
-            + official["coding"] * assessment_db.CODING_SCORE_WEIGHT,
+            official["mcq"] * 0.6
+            + official["coding"] * 0.4,
             2,
         )
     else:
@@ -1095,6 +1103,7 @@ def test_repeated_finalize_preserves_terminal_candidate_status(monkeypatch):
                         "psychometric_scenarios": [],
                     },
                     4_200,
+                    None,
                 ),
             },
             {"contains": "FROM mcq_responses", "fetchone": (4, 3)},
@@ -1323,6 +1332,7 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
             None,
             11,
             "Proceed to interview",
+            {"scenario_count": 0},
             # The candidate accepted the rules when the assessment started.
             ACCEPTED_AT,
             "2026-12-14",
@@ -1344,6 +1354,7 @@ def test_latest_completed_assessment_ignores_newer_incomplete_attempts(monkeypat
     assert result["id"] == 17
     assert result["scheduled_assessment_id"] == 11
     assert result["recommended_next_step"] == "Proceed to interview"
+    assert result["assessment_settings"] == {**DEFAULT_SETTINGS, "scenario_count": 0}
     assert captured["params"] == (3,)
     assert "WHERE a.candidate_id = %s AND a.status = 'completed'" in captured["query"]
     assert "ORDER BY a.completed_at DESC NULLS LAST, a.created_at DESC" in captured["query"]
@@ -1393,7 +1404,7 @@ def test_coding_save_that_arrived_in_time_counts_after_slow_scoring(monkeypatch)
 
     # The time limit is checked as of when the solution arrived.
     deadline_params = connection.cursor_instance.executions[0][1]
-    assert deadline_params == (assessment_db.ASSESSMENT_DURATION_SECONDS + 7, 9)
+    assert deadline_params == (7, 9)
     assert connection.commits == 1
 
 
@@ -1412,6 +1423,4 @@ def test_other_answers_get_no_extra_time(monkeypatch):
             test_cases_passed=0, total_test_cases=3,
         )
 
-    assert connection.cursor_instance.executions[0][1] == (
-        assessment_db.ASSESSMENT_DURATION_SECONDS, 9
-    )
+    assert connection.cursor_instance.executions[0][1] == (0, 9)

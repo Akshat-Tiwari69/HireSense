@@ -8,6 +8,7 @@ from flask import Flask
 
 import assessment_db
 import interviewee_session
+from assessment_settings import DEFAULT_SETTINGS
 
 
 class _Cursor:
@@ -69,17 +70,18 @@ def test_relational_role_overrides_legacy_question_json(monkeypatch):
         "coding_problem": {"title": "Legacy coding question"},
         "is_technical_role": True,
     }
-    connection = _Connection((json.dumps(payload), False))
+    connection = _Connection((json.dumps(payload), False, {"duration_minutes": 90}))
     returned = []
     monkeypatch.setattr(interviewee_session, "get_connection", lambda: connection)
     monkeypatch.setattr(
         interviewee_session, "return_connection", lambda conn: returned.append(conn)
     )
 
-    questions, is_technical = interviewee_session._load_scheduled_configuration(17)
+    questions, is_technical, settings = interviewee_session._load_scheduled_configuration(17)
 
     assert questions == payload
     assert is_technical is False
+    assert settings == {**DEFAULT_SETTINGS, "duration_minutes": 90}
     assert connection.cursor_instance.executed[1] == (17,)
     assert returned == [connection]
 
@@ -92,10 +94,11 @@ def test_missing_schedule_uses_safe_default_and_releases_connection(monkeypatch)
         interviewee_session, "return_connection", lambda conn: returned.append(conn)
     )
 
-    questions, is_technical = interviewee_session._load_scheduled_configuration(404)
+    questions, is_technical, settings = interviewee_session._load_scheduled_configuration(404)
 
     assert questions is None
     assert is_technical is True
+    assert settings == DEFAULT_SETTINGS
     assert returned == [connection]
 
 
@@ -108,6 +111,7 @@ def _schedule(status="scheduled", minutes_from_now=10):
         "scheduled_time": datetime.now(timezone.utc) + timedelta(minutes=minutes_from_now),
         "candidate_name": "Ada Candidate",
         "proctoring_enabled": True,
+        "duration_seconds": 3_600,
         "deadline_reached": False,
     }
 
@@ -119,7 +123,7 @@ def session_client(monkeypatch):
         monkeypatch.setattr(
             interviewee_session,
             "_load_scheduled_configuration",
-            lambda schedule_id: (stored_questions, is_technical_role),
+            lambda schedule_id: (stored_questions, is_technical_role, DEFAULT_SETTINGS),
         )
         return _session_app().test_client()
 

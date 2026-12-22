@@ -65,7 +65,7 @@ def test_provider_request_bounds_parameters_and_rejects_empty_content():
     assert len(request["messages"][1]["content"]) == 20_000
     assert request["model"] == "gpt-6-luna"
     assert "temperature" not in request
-    assert request["max_completion_tokens"] == 4_000
+    assert request["max_completion_tokens"] == 8_000
 
     create.return_value = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=""))]
@@ -88,8 +88,8 @@ def test_fallbacks_have_exact_sizes_and_inputs_are_bounded():
         first = generator.generate_mcq_questions(["Python"], count=999, difficulty="wrong")
         second = generator.generate_mcq_questions(["Python"], count=999, difficulty="wrong")
 
-    assert len(first) == len(second) == 10
-    assert [question["id"] for question in first] == list(range(1, 11))
+    assert len(first) == len(second) == 30
+    assert [question["id"] for question in first] == list(range(1, 31))
     # Each offline candidate gets their own sample of the bank.
     assert [q["question"] for q in first] != [q["question"] for q in second]
     assert generator.generate_coding_problem(["Python"], difficulty="wrong")[

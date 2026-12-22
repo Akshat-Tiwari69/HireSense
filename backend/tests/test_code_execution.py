@@ -88,6 +88,7 @@ def test_code_execution_rejects_expired_assessment_before_provider_call(monkeypa
             "id": 1,
             "status": "in_progress",
             "deadline_reached": True,
+            "duration_seconds": 3_600,
         },
     )
 

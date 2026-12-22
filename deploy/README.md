@@ -470,7 +470,7 @@ not up after 30 seconds counts as failed.
 | `PROCTORING_TURN_PROVIDER` | `none` (default), `cloudflare` or `shared-secret` |
 | `PROCTORING_TURN_KEY_ID`, `PROCTORING_TURN_KEY_SECRET` | Cloudflare: the TURN key's ID and secret |
 | `PROCTORING_TURN_URLS`, `PROCTORING_TURN_SECRET` | shared-secret: comma-separated `turn:`/`turns:` URLs, and the server's `static-auth-secret` |
-| `PROCTORING_TURN_TTL_SECONDS` | Credential lifetime, 600 to 172800 (default 7200). Keep it longer than an assessment: a relay will not renew expired credentials. |
+| `PROCTORING_TURN_TTL_SECONDS` | Credential lifetime, 600 to 172800 (default 18000, 5 hours). Keep it longer than your longest assessment, which a job can set to 4 hours: a relay will not renew expired credentials. |
 | `PROCTORING_STUN_URLS` | Comma-separated `stun:` URLs, or `none`. Unset means Google's public STUN servers, as before. |
 | `PROCTORING_ICE_TRANSPORT_POLICY` | `all` (default) or `relay`: every connection goes through the relay, so neither side learns the other's IP address. Video then cannot connect at all without a working relay. |
 

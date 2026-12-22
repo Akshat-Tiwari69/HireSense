@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 
+import { assessmentSettingsForm, assessmentSettingsPayload } from '../lib/assessmentSettings';
 import { isoToLocalInputValue, localInputValueToIso } from '../lib/datetime';
 import { api } from '../services/api';
 
@@ -19,6 +20,7 @@ const EMPTY_JOB_FORM = Object.freeze({
   salary_range: '',
   closes_at: '',
   role_complexity_level: 'intermediate',
+  assessment_settings: assessmentSettingsForm(),
 });
 
 const formFromJob = (job) => ({
@@ -38,6 +40,7 @@ const formFromJob = (job) => ({
   // The form shows local time; the API stores the instant.
   closes_at: isoToLocalInputValue(job.closes_at),
   role_complexity_level: job.role_complexity_level || 'intermediate',
+  assessment_settings: assessmentSettingsForm(job.assessment_settings),
 });
 
 // What the API receives for the form. Staff limited to one sector send no
@@ -49,6 +52,7 @@ export const jobPayload = (form, { sectorScoped = false } = {}) => {
     min_experience: parseInt(form.min_experience, 10) || 0,
     max_experience: form.max_experience ? parseInt(form.max_experience, 10) : null,
     closes_at: localInputValueToIso(form.closes_at),
+    assessment_settings: assessmentSettingsPayload(form.assessment_settings),
   };
   if (!sectorScoped) {
     payload.sector_id = sectorId && sectorId !== 'none' ? parseInt(sectorId, 10) : null;

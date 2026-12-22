@@ -13,7 +13,6 @@ import urllib.request
 from flask import Blueprint, request, jsonify
 
 from assessment_db import (
-    ASSESSMENT_DURATION_SECONDS,
     MAX_SCORED_TEST_CASES,
     AssessmentStateError,
     finalize_assessment,
@@ -336,7 +335,7 @@ def run_code():
             'status': 'error',
             'message': (
                 'Assessment time limit has expired after '
-                f'{ASSESSMENT_DURATION_SECONDS // 60} minutes'
+                f'{assessment_record["duration_seconds"] // 60} minutes'
             ),
         }), 409
     if not code_runner_enabled():

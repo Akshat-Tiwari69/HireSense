@@ -298,7 +298,7 @@ offline question bank instead.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `scheduled_time` | string | Yes | ISO 8601 datetime |
-| `is_technical_role` | boolean | No | Default `true`. Disables coding section when `false`. A technical assessment answers 503 while the code runner is disabled |
+| `is_technical_role` | boolean | No | Default `true`. Disables coding section when `false`. The job's `coding` setting decides instead when it is `always` or `never`. A technical assessment answers 503 while the code runner is disabled |
 | `job_id` | number | No | Defaults to the application's own job. Only an older application without a job may name another open job it was matched to |
 | `additional_info` | string | No | Extra context for AI question generation |
 | `time_zone` | string | No | The interviewer's IANA time zone, such as `Europe/London`. The invitation shows the time in it and in UTC. Default: `DEFAULT_TIME_ZONE`, else `Asia/Kolkata` |
@@ -311,7 +311,7 @@ with `scheduled_time` in ISO 8601 UTC.
 it could mean any time zone.
 
 The invitation email names the role, the time with its zone, the start window,
-the 60-minute limit and the sections, and attaches `assessment.ics`. The calendar
+the time limit and the sections, and attaches `assessment.ics`. The calendar
 file never contains the assessment link.
 
 | Method | Path | Body | Description |
@@ -531,6 +531,26 @@ already the same).
 | `POST` | `/api/jobs/postings` | `recruiter`+ | Create a job posting |
 | `PUT` | `/api/jobs/postings/:job_id` | `recruiter`+ | Update a job posting |
 | `DELETE` | `/api/jobs/postings/:job_id` | `recruiter`+ | Delete a job posting |
+
+`POST` and `PUT` accept `assessment_settings`, an object with how the job's
+assessments are run and scored. Settings left out keep their value, and `null`
+puts the job back on the defaults. Staff get the complete object with every
+posting; public responses never include it. An assessment keeps the settings
+its job had when it was scheduled.
+
+| Setting | Values | Default |
+|---------|--------|---------|
+| `duration_minutes` | 10 to 240 | 60 |
+| `mcq_count` | 1 to 30 | 10 |
+| `mcq_difficulty` | `mixed`, `easy`, `medium`, `hard` | `mixed` |
+| `scenario_count` | 0 to 5; 0 leaves the section out | 3 |
+| `coding` | `optional` (whoever schedules decides), `always`, `never` | `optional` |
+| `coding_difficulty` | `easy`, `medium`, `hard` | `medium` |
+| `technical_weight` | 0 to 100: percent of the overall score; work style is the rest | 70 |
+| `mcq_weight` | 0 to 100: percent of the technical score; coding is the rest | 60 |
+| `hire_threshold` | 1 to 100: overall score that recommends hiring | 70 |
+| `review_threshold` | 0 to 100, below `hire_threshold`: recommends an interview | 50 |
+| `proctoring` | `true`, `false` | `true` |
 
 **Job posting fields:**
 

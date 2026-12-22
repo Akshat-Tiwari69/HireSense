@@ -611,12 +611,49 @@ def _validate_proctoring_verdicts(cursor, check_violation, unique_violation) -> 
         raise ValidationError("deleting a candidate left its proctoring verdict behind")
 
 
+def _validate_assessment_settings(cursor, check_violation) -> None:
+    """Elapsed time stops at the assessment's own limit (migration 0006)."""
+
+    cursor.execute(
+        "INSERT INTO candidates (name, email, phone, resume_path) "
+        "VALUES ('Timed', 'timed@example.invalid', '0', '/dev/null') RETURNING id"
+    )
+    candidate = cursor.fetchone()[0]
+    for settings, limit in ((None, 3600), ('{"duration_minutes": 90}', 5400)):
+        # The release before 0006 names no settings, which means 60 minutes.
+        cursor.execute(
+            "INSERT INTO assessments (candidate_id, assessment_settings, time_elapsed_seconds) "
+            "VALUES (%s, %s, %s) RETURNING id",
+            (candidate, settings, limit),
+        )
+        assessment = cursor.fetchone()[0]
+        try:
+            cursor.execute(
+                "UPDATE assessments SET time_elapsed_seconds = %s WHERE id = %s",
+                (limit + 1, assessment),
+            )
+        except check_violation:
+            continue
+        raise ValidationError(f"assessments accepted more than {limit} seconds")
+    try:
+        cursor.execute(
+            "INSERT INTO assessments (candidate_id, assessment_settings) VALUES (%s, '[]')",
+            (candidate,),
+        )
+    except check_violation:
+        pass
+    else:
+        raise ValidationError("assessments accepted settings that are not an object")
+    cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate,))
+
+
 def validate_against_postgres(database_url: str, found: tuple) -> None:
     """Run the schema on real PostgreSQL.
 
     schema_postgres.sql twice (idempotence), the contract, the
     one-application-per-job rules, the background task constraints, the
-    shape of stored coding test results and the proctor verdict rules.
+    shape of stored coding test results, the proctor verdict rules and the
+    per-assessment time limit.
     """
 
     try:
@@ -660,6 +697,7 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
             _validate_proctoring_verdicts(
                 cursor, errors.CheckViolation, errors.UniqueViolation
             )
+            _validate_assessment_settings(cursor, errors.CheckViolation)
 
     finally:
         cursor.execute("RESET search_path")

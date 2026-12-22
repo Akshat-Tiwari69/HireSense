@@ -86,13 +86,14 @@ for (const role of ['admin', 'interviewer', 'proctor']) {
 }
 
 /** Open a dialog from the keyboard, scan it, and check that Escape returns focus to its button. */
-const checkDialog = async (page, button, label) => {
+const checkDialog = async (page, button, label, explore) => {
   await button.focus();
   await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.locator(':focus'), `${label} takes the focus`).toHaveCount(1);
   await expectAccessible(page, label);
+  if (explore) await explore(dialog);
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(button, `${label} gives the focus back`).toBeFocused();
@@ -123,7 +124,11 @@ test('staff dialogs keep keyboard focus and have no axe violations', async ({ br
   }
   await admin.getByRole('tab', { name: 'Roles' }).click();
   await settled();
-  await checkDialog(admin, admin.getByRole('button', { name: `Edit ${job.title}` }), 'edit role');
+  await checkDialog(admin, admin.getByRole('button', { name: `Edit ${job.title}` }), 'edit role', async (dialog) => {
+    await dialog.locator('summary').click();
+    await expect(dialog.getByLabel('Time limit (minutes)')).toHaveValue('60');
+    await expectAccessible(admin, 'edit role, assessment settings');
+  });
   await admin.getByRole('tab', { name: 'Staff' }).click();
   await settled();
   await checkDialog(admin, admin.getByRole('button', { name: 'Add staff member' }), 'add staff');

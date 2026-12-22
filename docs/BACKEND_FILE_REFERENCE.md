@@ -302,11 +302,23 @@ The one offline question bank, and the starter-code helpers the code harness use
 
 Randomness comes from `random.SystemRandom` and is never seeded. Tests pass their own `rng`.
 
+## assessment_settings.py
+
+The settings each job can change: time limit, question counts and difficulty,
+score weights, recommendation thresholds and proctoring. `validate_settings`
+checks a request, `stored_settings` completes a stored value (NULL means the
+defaults), and `technical_score`, `overall_score` and `recommendation` are the
+only place scores are combined. A job's settings are copied to the schedule and
+from there to the assessment, so later edits change neither.
+
+---
+
 ## assessment_questions.py
 
-`generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role)`
-builds the stored question set for one assessment: 10 MCQs, 3 psychometric
-scenarios and, for technical roles, one coding problem. It runs the AI
+`generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role, settings=None)`
+builds the stored question set for one assessment: the MCQs and psychometric
+scenarios its settings ask for (10 and 3 by default) and, for technical roles,
+one coding problem. It runs the AI
 generator's three parts concurrently; each part falls back to the bank on its
 own, and short results are filled from the bank. The MCQ and scenario options
 are then shuffled once for this assessment. Scheduling queues an
@@ -330,7 +342,7 @@ python scripts/run_migration.py --status
 ```
 
 Migrations live in `database/migrations` (`0001_baseline.sql` to
-`0005_proctoring_verdicts.sql`). Each runs once, in order, and is recorded with
+`0006_assessment_settings.sql`). Each runs once, in order, and is recorded with
 its checksum in `schema_migrations`. A database installed before migrations
 were tracked is refused.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a

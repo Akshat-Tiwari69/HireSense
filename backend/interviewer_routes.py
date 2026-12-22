@@ -22,6 +22,7 @@ from candidate_db import (
     get_interviewer_candidates,
 )
 from assessment_questions import section_outline
+from assessment_settings import includes_coding, stored_settings
 from assessment_review import AssessmentNotFinished, load_assessment_review
 from background_tasks import enqueue as enqueue_task, wake as wake_task_runner
 from code_runner_config import code_runner_enabled as _code_runner_enabled
@@ -94,7 +95,7 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT jd.id, jd.title, jd.required_skills
+            SELECT jd.id, jd.title, jd.required_skills, jd.assessment_settings
             FROM candidates c
             JOIN job_descriptions jd
               ON jd.id = COALESCE(%s, c.applied_job_id, c.best_match_job_id)
@@ -132,6 +133,7 @@ def _get_schedule_job_context(candidate_id, requested_job_id, reviewer_sector_id
             'id': row[0],
             'title': row[1] or '',
             'required_skills': _normalise_skill_values(row[2]),
+            'settings': stored_settings(row[3]),
         }
     finally:
         if conn:
@@ -596,12 +598,6 @@ def schedule_assessment(candidate_id):
                 'status': 'error',
                 'message': 'is_technical_role must be a boolean'
             }), 400
-        if is_technical_role and not _code_runner_enabled():
-            return jsonify({
-                'status': 'error',
-                'message': 'Technical assessments are temporarily unavailable.'
-            }), 503
-
         requested_job_id = data.get('job_id')
         if requested_job_id is not None:
             try:
@@ -639,6 +635,15 @@ def schedule_assessment(candidate_id):
                 'message': 'Selected job is not open or authorized for this candidate',
             }), 400
 
+        # The job may decide whether there is a coding exercise.
+        settings = job_context['settings'] if job_context else stored_settings(None)
+        is_technical_role = includes_coding(settings, is_technical_role)
+        if is_technical_role and not _code_runner_enabled():
+            return jsonify({
+                'status': 'error',
+                'message': 'Technical assessments are temporarily unavailable.'
+            }), 503
+
         # Get interviewer ID from JWT
         interviewer_id = int(get_jwt_identity())
 
@@ -653,6 +658,7 @@ def schedule_assessment(candidate_id):
                     'job_skills': job_required_skills,
                     'job_title': applied_job_title,
                     'is_technical_role': is_technical_role,
+                    'settings': settings,
                 },
                 subject=('scheduled_assessment', schedule_id),
                 created_by=interviewer_id,
@@ -671,6 +677,7 @@ def schedule_assessment(candidate_id):
             reviewer_sector_id=reviewer_sector_id,
             access_token=access_token,
             on_created=queue_question_preparation,
+            settings=settings,
         )
         wake_task_runner()
         # FRONTEND_URL was validated before any schedule state was created.
@@ -693,7 +700,8 @@ def schedule_assessment(candidate_id):
                 interviewer_name=interviewer_name,
                 additional_info=additional_info,
                 time_zone=data.get('time_zone'),
-                sections=section_outline(None, is_technical_role),
+                sections=section_outline(None, is_technical_role, settings),
+                duration_minutes=settings['duration_minutes'],
                 job_title=applied_job_title or None,
                 schedule_id=scheduled_assessment_id,
             )
@@ -822,8 +830,10 @@ def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None)
             interviewer_name=get_jwt().get('name', 'The Hiring Team'),
             time_zone=time_zone,
             sections=section_outline(
-                schedule.get('questions_data'), schedule.get('is_technical_role')
+                schedule.get('questions_data'), schedule.get('is_technical_role'),
+                schedule['settings'],
             ),
+            duration_minutes=schedule['settings']['duration_minutes'],
             job_title=schedule.get('job_title'),
             schedule_id=schedule['schedule_id'],
         )
@@ -1107,9 +1117,10 @@ def make_final_decision(assessment_id):
         # Prepare scores for email
         scores = {
             'technical': round(result['technical_score'], 2),
-            'psychometric': round(result['psychometric_score'], 2),
             'overall': round(result['overall_score'], 2),
         }
+        if result['psychometric_score'] is not None:
+            scores['psychometric'] = round(result['psychometric_score'], 2)
         
         # Send final decision email
         email_sent = False

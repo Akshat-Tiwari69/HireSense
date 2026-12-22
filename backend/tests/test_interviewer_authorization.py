@@ -8,6 +8,7 @@ from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
 
 import interviewer_routes
+from assessment_settings import DEFAULT_SETTINGS
 
 
 @pytest.fixture
@@ -607,9 +608,13 @@ def test_production_rejects_technical_schedule_when_runner_is_disabled(
     monkeypatch.setattr(
         interviewer_routes,
         "get_candidate_by_id",
-        lambda _candidate_id: (_ for _ in ()).throw(
-            AssertionError("disabled runner loaded candidate data")
-        ),
+        lambda _candidate_id: {"id": 3, "name": "Candidate", "email": "c@example.test"},
+    )
+    monkeypatch.setattr(interviewer_routes, "_get_schedule_job_context", lambda *_args: None)
+    monkeypatch.setattr(
+        interviewer_routes,
+        "create_scheduled_assessment",
+        lambda **_kwargs: pytest.fail("scheduled a coding exercise nothing can run"),
     )
 
     response = interviewer_app.test_client().post(
@@ -761,7 +766,7 @@ def test_successful_invitation_preserves_schedule_response(monkeypatch, intervie
     monkeypatch.setattr(
         interviewer_routes,
         "_get_schedule_job_context",
-        lambda *_args: {"id": 4, "title": "Data Analyst", "required_skills": []},
+        lambda *_args: {"id": 4, "title": "Data Analyst", "required_skills": [], "settings": DEFAULT_SETTINGS},
     )
     monkeypatch.setattr(interviewer_routes, "generate_assessment_token", lambda: "secret")
     queued, woken = [], []
@@ -823,6 +828,7 @@ def test_successful_invitation_preserves_schedule_response(monkeypatch, intervie
                 "job_skills": [],
                 "job_title": "Data Analyst",
                 "is_technical_role": False,
+                "settings": DEFAULT_SETTINGS,
             },
             "subject": ("scheduled_assessment", 17),
             "created_by": 7,
