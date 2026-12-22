@@ -39,6 +39,7 @@ from demo_mode import DEMO_ACCOUNTS, demo_mode_enabled
 from email_service import send_password_reset
 from frontend_url import frontend_base_url
 from user_db import user_auth_version
+from public_errors import InputError
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ SAME_PASSWORD = "Choose a password different from your current one."
 DEMO_ACCOUNT = "The demo accounts' passwords cannot be changed."
 
 
-class PasswordChangeRefused(ValueError):
+class PasswordChangeRefused(InputError):
     """A reset or change that cannot go ahead. The message is for the user."""
 
 

@@ -21,6 +21,7 @@ from assessment_db import (
 from auth import validate_email
 from candidate_db import ANALYSIS_JOIN, analysis_state
 from storage_config import remove_stored_upload
+from public_errors import public_message
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ def get_absence_of_details():
             )
             rows = cursor.fetchall()
     except ListQueryError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception:
         logger.exception("Could not list candidates with missing details")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -151,7 +152,7 @@ def get_all_candidates():
             )
             rows = cursor.fetchall()
     except ListQueryError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception:
         logger.exception("Could not list candidates for the admin dashboard")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500

@@ -12,6 +12,7 @@ from auth import VALID_ROLES, hash_password, validate_email
 from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
 from permissions import PRIVILEGED_ROLES, SECTOR_SCOPED_ROLES, can, require_permission
 from demo_mode import demo_mode_enabled
+from public_errors import InputError, public_message
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +50,9 @@ def _sector_id_for_role(value, role):
     try:
         sector_id = int(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError('sector_id is required for this role') from exc
+        raise InputError('sector_id is required for this role') from exc
     if isinstance(value, bool) or sector_id <= 0:
-        raise ValueError('sector_id is required for this role')
+        raise InputError('sector_id is required for this role')
     return sector_id
 
 
@@ -81,7 +82,7 @@ def get_all_users():
             )
             rows = cursor.fetchall()
     except ListQueryError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception:
         logger.exception("[ADMIN ERROR] Failed to fetch users")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -137,7 +138,7 @@ def create_user():
         try:
             sector_id = _sector_id_for_role(data.get('sector_id'), role)
         except ValueError as exc:
-            return jsonify({'status': 'error', 'message': str(exc)}), 400
+            return jsonify({'status': 'error', 'message': public_message(exc)}), 400
 
         actor_id = get_jwt_identity()
         logger.info("[ADMIN ACTION] user %s creating role %s", actor_id, role)
@@ -262,7 +263,7 @@ def update_user(user_id):
                     requested_role,
                 )
             except ValueError as exc:
-                return jsonify({'status': 'error', 'message': str(exc)}), 400
+                return jsonify({'status': 'error', 'message': public_message(exc)}), 400
             field_names.append('sector_id')
             values.append(sector_id)
         if 'password' in data and data['password']:

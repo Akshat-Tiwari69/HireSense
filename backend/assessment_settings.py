@@ -14,6 +14,7 @@ question banks attached to the job; without one it changes nothing.
 """
 
 import json
+from public_errors import InputError
 
 # Never change a setting that scoring or timing uses: NULL rows were run and
 # scored with these.
@@ -75,24 +76,24 @@ def validate_settings(value, current=None):
     Settings the request leaves out keep their ``current`` value.
     """
     if not isinstance(value, dict):
-        raise ValueError("assessment_settings must be an object")
+        raise InputError("assessment_settings must be an object")
     unknown = sorted(str(name) for name in set(value) - set(DEFAULT_SETTINGS))
     if unknown:
-        raise ValueError(f"Unknown assessment setting: {', '.join(unknown)[:200]}")
+        raise InputError(f"Unknown assessment setting: {', '.join(unknown)[:200]}")
     settings = {**stored_settings(current), **value}
     for name, (lowest, highest) in _RANGES.items():
         number = settings[name]
         if isinstance(number, bool) or not isinstance(number, int):
-            raise ValueError(f"{name} must be a whole number")
+            raise InputError(f"{name} must be a whole number")
         if not lowest <= number <= highest:
-            raise ValueError(f"{name} must be between {lowest} and {highest}")
+            raise InputError(f"{name} must be between {lowest} and {highest}")
     for name, choices in _CHOICES.items():
         if settings[name] not in choices:
-            raise ValueError(f"{name} must be one of: {', '.join(choices)}")
+            raise InputError(f"{name} must be one of: {', '.join(choices)}")
     if not isinstance(settings["proctoring"], bool):
-        raise ValueError("proctoring must be true or false")
+        raise InputError("proctoring must be true or false")
     if settings["review_threshold"] >= settings["hire_threshold"]:
-        raise ValueError("review_threshold must be lower than hire_threshold")
+        raise InputError("review_threshold must be lower than hire_threshold")
     return settings
 
 

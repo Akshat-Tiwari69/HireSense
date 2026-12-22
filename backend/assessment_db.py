@@ -13,6 +13,7 @@ import audit_trail
 from db_config import db_connection
 from mcq_answers import with_canonical_mcq_keys
 from user_db import DatabaseError
+from public_errors import InputError, PublicError
 
 
 ACTIVE_ASSESSMENT_STATUSES = ('started', 'in_progress')
@@ -45,7 +46,7 @@ _TIME_LIMIT = assessment_settings.duration_seconds_sql('assessment_settings')
 _A_TIME_LIMIT = assessment_settings.duration_seconds_sql('a.assessment_settings')
 
 
-class AssessmentStateError(DatabaseError):
+class AssessmentStateError(PublicError, DatabaseError):
     """Raised when an assessment operation is invalid for its current state."""
 
 
@@ -65,9 +66,9 @@ def _normalise_score(value, field_name):
     try:
         score = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field_name} must be a number") from exc
+        raise InputError(f"{field_name} must be a number") from exc
     if not 0 <= score <= 100:
-        raise ValueError(f"{field_name} must be between 0 and 100")
+        raise InputError(f"{field_name} must be between 0 and 100")
     return score
 
 
@@ -2130,7 +2131,7 @@ def update_assessment_time_elapsed(assessment_id, time_elapsed_seconds):
     try:
         time_elapsed_seconds = int(time_elapsed_seconds)
         if time_elapsed_seconds < 0:
-            raise ValueError("time_elapsed_seconds cannot be negative")
+            raise InputError("time_elapsed_seconds cannot be negative")
         with db_connection() as conn:
             cursor = conn.cursor()
             _lock_active_assessment(cursor, assessment_id)

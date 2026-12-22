@@ -20,6 +20,7 @@ from candidate_privacy import (
     export_person,
     summarize_person,
 )
+from public_errors import public_message
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ def erase_candidate_data(candidate_id):
             actor_id=get_jwt_identity(), ip_address=request.remote_addr,
         )
     except ConfirmationMismatch as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 400
+        return jsonify({'status': 'error', 'message': public_message(error)}), 400
     except Exception:
         logger.exception('[PRIVACY] Could not erase the data of candidate %s', candidate_id)
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500

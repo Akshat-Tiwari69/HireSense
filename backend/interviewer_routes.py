@@ -51,6 +51,7 @@ from permissions import require_permission, sector_scope
 from session_integrity import load_integrity, violation_evidence, violation_screenshot_file
 from storage_config import get_upload_root, is_within_upload_root
 from user_db import DatabaseError
+from public_errors import InputError, public_message
 
 # Setup logger
 logger = logging.getLogger(__name__)
@@ -272,7 +273,7 @@ def get_candidates():
             int(get_jwt_identity()), query, sector_id=sector_scope(get_jwt())
         )
     except ListQueryError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception:
         logger.exception("Failed to fetch candidates")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -453,7 +454,7 @@ def reject_candidate(candidate_id):
     except AssessmentStateError as error:
         return jsonify({
             'status': 'error',
-            'message': str(error),
+            'message': public_message(error),
         }), 409
     except Exception:
         logger.exception("Could not reject candidate %s", candidate_id)
@@ -493,7 +494,7 @@ def schedule_assessment(candidate_id):
         try:
             scheduled_time = _parse_future_schedule_time(data['scheduled_time'])
         except ValueError as error:
-            return jsonify({'status': 'error', 'message': str(error)}), 400
+            return jsonify({'status': 'error', 'message': public_message(error)}), 400
 
         try:
             frontend_url = _assessment_frontend_url()
@@ -670,7 +671,7 @@ def schedule_assessment(candidate_id):
     except AssessmentStateError as error:
         return jsonify({
             'status': 'error',
-            'message': str(error),
+            'message': public_message(error),
         }), 409
     except Exception as e:
         logger.error(
@@ -691,17 +692,17 @@ def _parse_future_schedule_time(value):
     offset is refused: it could mean any time zone.
     """
     if not isinstance(value, str) or not value.strip():
-        raise ValueError('scheduled_time must be a valid ISO datetime string')
+        raise InputError('scheduled_time must be a valid ISO datetime string')
     try:
         scheduled_time = parse_client_datetime(value)
     except NaiveDatetimeError:
-        raise ValueError(
+        raise InputError(
             'scheduled_time must include a UTC offset, such as 2026-12-15T05:00:00Z'
         ) from None
     except ValueError:
-        raise ValueError('scheduled_time must be a valid ISO datetime string') from None
+        raise InputError('scheduled_time must be a valid ISO datetime string') from None
     if scheduled_time <= datetime.now(timezone.utc):
-        raise ValueError('scheduled_time must be in the future')
+        raise InputError('scheduled_time must be in the future')
     return scheduled_time
 
 
@@ -715,7 +716,7 @@ def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None,
         try:
             scheduled_time = _parse_future_schedule_time(scheduled_time_input)
         except ValueError as error:
-            return jsonify({'status': 'error', 'message': str(error)}), 400
+            return jsonify({'status': 'error', 'message': public_message(error)}), 400
     try:
         frontend_url = _assessment_frontend_url()
     except RuntimeError:
@@ -737,7 +738,7 @@ def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None,
             candidate_email=email,
         )
     except AssessmentStateError as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 409
+        return jsonify({'status': 'error', 'message': public_message(error)}), 409
 
     # The token travels only in the URL fragment and is never logged.
     assessment_link = f"{frontend_url}/assessment#token={access_token}"
@@ -840,7 +841,7 @@ def cancel_assessment(candidate_id):
             ip_address=request.remote_addr,
         )
     except AssessmentStateError as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 409
+        return jsonify({'status': 'error', 'message': public_message(error)}), 409
     except Exception as error:
         logger.error(
             "Cancelling failed for candidate id=%s (%s)", candidate_id, type(error).__name__
@@ -1071,7 +1072,7 @@ def make_final_decision(assessment_id):
     except AssessmentStateError as error:
         return jsonify({
             'status': 'error',
-            'message': str(error)
+            'message': public_message(error)
         }), 409
     except Exception:
         logger.exception("Could not record the decision for assessment %s", assessment_id)

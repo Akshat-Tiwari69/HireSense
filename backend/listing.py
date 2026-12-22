@@ -12,6 +12,7 @@ else is refused with a ListQueryError, which routes answer with a 400.
 """
 
 from dataclasses import dataclass, field
+from public_errors import InputError
 
 DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 100
@@ -20,7 +21,7 @@ MAX_PAGE = 10_000
 MAX_SEARCH_CHARS = 200
 
 
-class ListQueryError(ValueError):
+class ListQueryError(InputError):
     """A query parameter the list cannot apply; the message is safe to show."""
 
 

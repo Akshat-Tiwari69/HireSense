@@ -7,6 +7,7 @@ from assessment_db import START_WINDOW_MINUTES
 from db_config import db_connection
 from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
 from permissions import require_permission
+from public_errors import public_message
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,7 @@ def get_email_logs():
             )
             logs = [dict(row) for row in cursor.fetchall()]
     except ListQueryError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception:
         logger.exception("[ADMIN ERROR] Failed to fetch email logs")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
