@@ -4,7 +4,7 @@ import { api } from '../services/api';
 import { getStaffSession, sessionFromResponse } from '../services/session';
 
 const MINUTE = 60_000;
-export const WARNING_MS = 2 * MINUTE;
+const WARNING_MS = 2 * MINUTE;
 // Someone who did something this recently is working, not away.
 const ACTIVE_MS = 5 * MINUTE;
 const RETRY_MS = 15_000;

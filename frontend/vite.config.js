@@ -6,7 +6,7 @@ import path from 'path'
 // Face detection (#54) runs MediaPipe's wasm runtime, which must be served from
 // our own origin under the production CSP. Rather than committing ~15 MB of
 // binaries, serve them from node_modules in dev and copy them into the build.
-const MEDIAPIPE_WASM_DIR = path.resolve(__dirname, 'node_modules/@mediapipe/tasks-vision/wasm')
+const MEDIAPIPE_WASM_DIR = path.resolve(import.meta.dirname, 'node_modules/@mediapipe/tasks-vision/wasm')
 const MEDIAPIPE_FILES = ['vision_wasm_internal.js', 'vision_wasm_internal.wasm']
 const MEDIAPIPE_PUBLIC_PATH = 'mediapipe'
 
@@ -77,28 +77,13 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
-      "events": "events/",
-      "util": "util/",
+      "@": path.resolve(import.meta.dirname, "./src"),
     },
     extensions: ['.js', '.jsx', '.json'],
-  },
-  define: {
-    // Polyfill for simple-peer (expects Node.js global)
-    global: 'globalThis',
-    'process.env': '{}',
   },
   build: {
     outDir: 'dist',
     sourcemap: false,
-    rollupOptions: {
-      output: {
-        manualChunks: undefined,
-      },
-    },
-  },
-  ssr: {
-    noExternal: [],
   },
   test: {
     environment: 'jsdom',

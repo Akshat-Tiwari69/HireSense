@@ -1,18 +1,16 @@
 import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
-import '../lib/nodeProcessShim';
-import SimplePeer from 'simple-peer';
 
 import { API_BASE_URL } from '../services/api';
 import {
   CONNECT_TIMEOUT_MS,
   RETRY_DELAYS_MS,
   iceSettingsAreFresh,
-  peerRoute,
   requestIceSettings,
   rtcConfiguration,
   summarizeConnections,
 } from '../lib/proctoringVideo';
+import { openVideoConnection } from '../lib/videoConnection';
 
 const CAMERA_CONSTRAINTS = {
   video: {
@@ -85,15 +83,13 @@ export const useProctorStream = (assessmentId, accessToken, enabled) => {
       return icePromise;
     };
 
-    // Forget the connection first: simple-peer reports 'close' a moment after
-    // destroy(), and a connection that is no longer in the map is ignored.
     const dropConnection = (viewer) => {
       const entry = connections.get(viewer);
       if (!entry) return;
       connections.delete(viewer);
       clearTimeout(entry.retryTimer);
       clearTimeout(entry.connectTimer);
-      entry.peer?.destroy();
+      entry.peer?.close();
     };
 
     const closeAll = () => {
@@ -114,51 +110,13 @@ export const useProctorStream = (assessmentId, accessToken, enabled) => {
       const settings = await getIceSettings();
       if (cancelled || connections.get(viewer) !== entry) return;
 
-      const peer = new SimplePeer({
-        initiator: true,
-        trickle: true,
-        stream: localStream,
-        config: rtcConfiguration(settings),
-      });
-      entry.peer = peer;
-
-      peer.on('signal', (signal) => {
-        if (signal.type === 'offer') {
-          socket.emit('webrtc_offer', {
-            assessment_id: assessmentId,
-            ...viewerFields(viewer),
-            offer: signal,
-          });
-        } else {
-          socket.emit('ice_candidate', {
-            assessment_id: assessmentId,
-            ...viewerFields(viewer),
-            candidate: signal,
-            target: 'interviewer',
-          });
-        }
-      });
-      peer.on('connect', async () => {
+      const lose = () => {
+        if (connections.get(viewer) !== entry || entry.state === 'failed') return;
         clearTimeout(entry.connectTimer);
-        const route = await peerRoute(peer);
-        if (connections.get(viewer) !== entry) return;
-        entry.state = 'connected';
-        entry.route = route;
-        entry.attempt = 0;
-        publish();
-        report(viewer, 'connected', route);
-      });
-
-      // An error comes before 'close', so the first of the two decides. A
-      // clean close usually means the viewer left, and the server's notice
-      // then cancels the retry.
-      const lose = (state) => {
-        if (connections.get(viewer) !== entry || entry.state === 'failed' || entry.state === 'closed') return;
-        clearTimeout(entry.connectTimer);
-        entry.state = state;
+        entry.state = 'failed';
         entry.route = null;
         publish();
-        report(viewer, state);
+        report(viewer, 'failed');
         const delay = RETRY_DELAYS_MS[entry.attempt];
         if (delay !== undefined) {
           entry.retryTimer = setTimeout(() => {
@@ -166,12 +124,43 @@ export const useProctorStream = (assessmentId, accessToken, enabled) => {
           }, delay);
         }
       };
-      peer.on('error', () => lose('failed'));
-      peer.on('close', () => lose('closed'));
+      const peer = openVideoConnection({
+        stream: localStream,
+        config: rtcConfiguration(settings),
+        onSignal: (signal) => {
+          if (signal.type === 'offer') {
+            socket.emit('webrtc_offer', {
+              assessment_id: assessmentId,
+              ...viewerFields(viewer),
+              offer: signal,
+            });
+          } else {
+            socket.emit('ice_candidate', {
+              assessment_id: assessmentId,
+              ...viewerFields(viewer),
+              candidate: signal,
+              target: 'interviewer',
+            });
+          }
+        },
+        onConnect: async () => {
+          clearTimeout(entry.connectTimer);
+          const route = await peer.route();
+          // It can fail, or the viewer leave, in the meantime.
+          if (connections.get(viewer) !== entry || entry.state === 'failed') return;
+          entry.state = 'connected';
+          entry.route = route;
+          entry.attempt = 0;
+          publish();
+          report(viewer, 'connected', route);
+        },
+        onLost: lose,
+      });
+      entry.peer = peer;
       entry.connectTimer = setTimeout(() => {
         if (connections.get(viewer) !== entry || entry.state !== 'connecting') return;
-        lose('failed');
-        peer.destroy();
+        lose();
+        peer.close();
       }, CONNECT_TIMEOUT_MS);
     };
 

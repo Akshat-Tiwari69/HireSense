@@ -21,7 +21,7 @@ graph TD
         Pages[Page Components]
         UI[shadcn/ui + Radix UI]
         Editor[Code Editor]
-        WebRTC[simple-peer WebRTC]
+        WebRTC[WebRTC video]
         SIO_Client[Socket.IO Client]
     end
 
@@ -217,7 +217,7 @@ questions from uploaded question-bank documents.
 
 ## Frontend architecture
 
-The frontend is a single-page application built with React 18 and Vite 6.
+The frontend is a single-page application built with React 19 and Vite 8.
 
 ### Routing structure
 
@@ -275,7 +275,7 @@ src/
   runs through the backend. Unsaved code is kept on the device
   (`lib/codeDrafts.js`), and a plain text area takes over if the editor cannot
   load. Both carry `data-code-editor="true"`.
-- **Real-time proctoring** — Socket.IO client + simple-peer for WebRTC
+- **Real-time proctoring** — Socket.IO client + the browser's `RTCPeerConnection` (`src/lib/videoConnection.js`)
   video streaming from candidate to proctor, with ICE servers (and short-lived
   TURN credentials) fetched per session.
 - **Face checks** — `hooks/useFaceDetection.js` lazy-loads MediaPipe's

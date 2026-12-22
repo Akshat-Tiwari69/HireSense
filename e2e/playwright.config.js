@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { SECOND_FRONTEND } from './support/staff.js';
 // and /socket.io to the backend on 127.0.0.1:5000 (see frontend/vite.config.js),
 // the same split as Caddy in production. See README.md for running it locally.
 const FRONTEND = 'http://127.0.0.1:4173';
+const runAddress = `198.18.${randomInt(256)}.${randomInt(256)}`;
 const ci = Boolean(process.env.CI);
 
 const databaseUrl = process.env.E2E_DATABASE_URL;
@@ -55,7 +57,8 @@ function backend({ port, log, env = {} }) {
 
 function preview({ address, port }) {
   return {
-    command: `npm run preview -- --host 127.0.0.1 --port ${new URL(address).port} --strictPort`,
+    // Two previews of one build run at once, which Vite otherwise refuses.
+    command: `npm run preview -- --host 127.0.0.1 --port ${new URL(address).port} --strictPort --bypass-lock`,
     cwd: '../frontend',
     url: address,
     reuseExistingServer: false,
@@ -76,6 +79,8 @@ export default defineConfig({
   reporter: ci ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: FRONTEND,
+    // An address of its own for each run: Redis keeps the rate limits of earlier runs.
+    extraHTTPHeaders: { 'X-Forwarded-For': runAddress },
     timezoneId: 'Asia/Kolkata',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',

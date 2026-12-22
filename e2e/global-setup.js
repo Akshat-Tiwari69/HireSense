@@ -5,7 +5,8 @@ import { SESSIONS_FILE, STAFF, STAFF_PASSWORD } from './support/staff.js';
 
 // Sign every staff role in once through the API (see support/staff.js).
 export default async function globalSetup(config) {
-  const api = await playwrightRequest.newContext({ baseURL: config.projects[0].use.baseURL });
+  const { baseURL, extraHTTPHeaders } = config.projects[0].use;
+  const api = await playwrightRequest.newContext({ baseURL, extraHTTPHeaders });
   try {
     const sessions = {};
     for (const [role, account] of Object.entries(STAFF)) {

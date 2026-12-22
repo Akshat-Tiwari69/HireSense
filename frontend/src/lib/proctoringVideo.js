@@ -1,7 +1,7 @@
 // Live proctoring video (#74). The server hands out the ICE servers, with TURN
 // credentials that expire, so no relay secret ever ships in this bundle.
 
-export const ICE_REQUEST_TIMEOUT_MS = 8000;
+const ICE_REQUEST_TIMEOUT_MS = 8000;
 // Settings are fetched again when their credentials have less than this left.
 const RENEW_BEFORE_MS = 10 * 60 * 1000;
 // A failed video connection is tried again after these delays, then left.
@@ -80,15 +80,6 @@ export const routeFromStats = (reports) => {
   if (types.includes('relay')) return 'relay';
   return types.some(Boolean) ? 'direct' : null;
 };
-
-/** The route of a connected simple-peer connection; null when it cannot tell. */
-export const peerRoute = (peer) => new Promise((resolve) => {
-  try {
-    peer.getStats((error, reports) => resolve(error ? null : routeFromStats(reports || [])));
-  } catch {
-    resolve(null);
-  }
-});
 
 const STATE_ORDER = ['connected', 'connecting', 'failed'];
 

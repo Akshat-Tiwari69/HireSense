@@ -4,7 +4,6 @@ import {
   candidateVideoText,
   iceSettingsAreFresh,
   normalizeIceSettings,
-  peerRoute,
   requestIceSettings,
   routeFromStats,
   rtcConfiguration,
@@ -142,16 +141,6 @@ describe('the route of a connected peer', () => {
   it('says nothing without a selected pair', () => {
     expect(routeFromStats([])).toBeNull();
     expect(routeFromStats([{ id: 'P', type: 'candidate-pair', state: 'in-progress' }])).toBeNull();
-  });
-
-  it('never throws for a peer that is already gone', async () => {
-    await expect(peerRoute({ getStats: () => { throw new TypeError('no pc'); } })).resolves.toBeNull();
-    await expect(peerRoute({ getStats: (callback) => callback(new Error('closed')) })).resolves.toBeNull();
-    const reports = [
-      { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', state: 'succeeded', selected: true },
-      ...candidates('host', 'host'),
-    ];
-    await expect(peerRoute({ getStats: (callback) => callback(null, reports) })).resolves.toBe('direct');
   });
 });
 

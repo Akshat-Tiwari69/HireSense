@@ -67,8 +67,9 @@ Optional settings:
 Every run adds candidates with new names, so the tests can run again without
 step 3; run it when you want an empty database. Staff sign in through the API
 once per run (`global-setup.js`), and the hiring flow and the password test sign
-in through the form: 8 sign-ins a run, under the limit of 10 a minute. Repeating the hiring flow
-(`--repeat-each`) or starting runs back to back can pass that limit; a refused
+in through the form: 8 sign-ins a run, under the limit of 10 a minute. Each run
+comes from an address of its own, so earlier runs do not count. Repeating the hiring
+flow (`--repeat-each`) can pass that limit; a refused
 sign-in fails within 20 seconds and says which role it was.
 
 The backend's log is in `e2e/logs/backend.log`. A failed test keeps a trace and

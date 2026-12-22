@@ -84,6 +84,11 @@ versioned; its history is in the merged pull requests.
   Several workers can now serve the same live proctoring session when `REDIS_URL`
   is set. Restarting the server while sessions are live takes under a second instead
   of 30.
+- Live proctoring video uses the browser's own `RTCPeerConnection` instead of
+  simple-peer, which nobody maintains.
+- Major upgrades: React 19, Vite 8, ESLint 9, sonner 2, lucide-react 1, gunicorn 27,
+  Flask-Limiter 4, the Redis client 7 and pytest 9. Building the frontend needs
+  Node 22.12 or newer.
 
 ### Removed
 

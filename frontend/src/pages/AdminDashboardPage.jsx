@@ -169,7 +169,7 @@ const AdminDashboardPage = () => {
     try {
       const res = await api.get('/api/admin/analytics');
       setAnalytics(res.data.data || { candidates: {}, assessments: {} });
-    } catch (err) {
+    } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'Failed to load analytics' });
     }
   }, [toast]);
@@ -177,7 +177,7 @@ const AdminDashboardPage = () => {
   const fetchOpenRoles = useCallback(async () => {
     try {
       setOpenRoles(await fetchAllPages('/api/jobs/postings', { status: 'active' }));
-    } catch (err) {
+    } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'Failed to load the open roles' });
     }
   }, [toast]);
@@ -374,7 +374,7 @@ const AdminDashboardPage = () => {
       await api.delete(`/api/admin/question-bank/${id}`);
       questionBankList.reload({ silent: true });
       toast({ title: 'Deleted', description: 'Question bank removed' });
-    } catch (err) {
+    } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'Failed to delete' });
     }
   };
@@ -392,7 +392,7 @@ const AdminDashboardPage = () => {
     try {
       const res = await api.get('/api/jobs/sectors');
       setSectors(res.data.data || []);
-    } catch (err) {
+    } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'Failed to load sectors' });
     }
   };
