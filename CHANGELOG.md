@@ -32,6 +32,18 @@ versioned; its history is in the merged pull requests.
 
 ### Fixed
 
+- AI-written coding problems reach candidates again: test inputs that the model
+  wrote as objects were all dropped, so every problem came from the bank.
+- An AI-written coding problem is now run before it is used. Its reference
+  solution must pass on the code runner, test cases it disagrees with are
+  dropped, and starter code that does not load is rejected.
+- AI questions vary between candidates again. Each request draws its own
+  subjects, because the new model takes no temperature setting.
+- Question banks longer than 12,000 characters are read to the end. Before, the
+  rest was silently left out.
+- AI enhance keeps the spelling of skills such as AWS and PostgreSQL.
+- The AI job matcher treats the resume as untrusted text, so a resume cannot ask
+  for its own score.
 - The scheduled production health check failed behind the Cloudflare proxy,
   because Cloudflare sends its own `Server` header; it now accepts that header
   on answers that came through Cloudflare.
