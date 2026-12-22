@@ -71,6 +71,17 @@ describe('LoginPage workspaces', () => {
   });
 });
 
+describe('LoginPage after a session ended', () => {
+  it('says why the user is back here', () => {
+    api.get.mockResolvedValue({ data: { demo_mode: false } });
+    auth.notice = 'Your session expired. Please sign in again.';
+    renderLogin();
+    auth.notice = '';
+
+    expect(screen.getByRole('status')).toHaveTextContent('Your session expired.');
+  });
+});
+
 describe('LoginPage password help', () => {
   beforeEach(() => {
     api.get.mockReset();

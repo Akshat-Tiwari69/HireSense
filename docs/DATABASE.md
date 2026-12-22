@@ -64,6 +64,7 @@ values.
 | `assessments` | Candidate session, timer, scoring, and decision record | `id`, `candidate_id`, `job_id`, `technical_score`, `psychometric_score`, `overall_score`, `automated_recommendation`, `automated_rationale`, `recommended_next_step`, `final_decision`, `final_rationale`, `proctoring_violations`, `status`, `scheduled_assessment_id`, `started_at`, `completed_at`, `created_at`, `questions_data`, `time_elapsed_seconds`, `assessment_settings` |
 | `mcq_responses` | Latest answer per assessment question | `id`, `assessment_id`, `question_id`, `selected_answer`, `is_correct`, `time_spent`, `created_at` |
 | `coding_submissions` | Latest code per assessment problem, with each scored test's result for reviewers | `id`, `assessment_id`, `problem_id`, `language`, `code`, `test_cases_passed`, `total_test_cases`, `submitted_at`, `test_results` |
+| `coding_drafts` | Code typed but not saved yet, one row per assessment and language. Never scored; removed when the assessment is finished | `id`, `assessment_id`, `problem_id`, `language`, `code`, `updated_at` |
 | `psychometric_responses` | Latest response and score per scenario | `id`, `assessment_id`, `question_id`, `trait`, `score`, `scenario_response`, `created_at` |
 | `proctoring_violations` | Canonical monitoring event and optional evidence path | `id`, `assessment_id`, `violation_type`, `description`, `screenshot_path`, `timestamp`, `severity` |
 | `proctoring_verdicts` | The assigned proctor's current conclusion about a finished session, with notes for the hiring reviewer | `id`, `assessment_id`, `verdict`, `notes`, `proctor_id`, `created_at`, `updated_at` |
@@ -72,6 +73,7 @@ values.
 | `audit_log` | Immutable-style staff action trail | `id`, `user_id`, `user_email`, `action`, `entity_type`, `entity_id`, `details`, `ip_address`, `created_at` |
 | `custom_question_bank` | Uploaded source file, extracted text, and parsed questions | `id`, `original_filename`, `file_path`, `questions_text`, `parsed_questions`, `uploaded_by`, `description`, `tags`, `is_active`, `created_at`, `updated_at` |
 | `question_bank_links` | The jobs and sectors a question bank is attached to; each row names one or the other | `id`, `bank_id`, `job_id`, `sector_id` |
+| `revoked_sessions` | Staff sessions ended by signing out, kept until their tokens have expired | `id`, `session_id`, `expires_at` |
 | `background_tasks` | Slow work queued by a request and run outside it: resume screening, bulk uploads (a parent task per archive, a child per resume), question banks and sets, role matching, AI writing help | `id`, `kind`, `status`, `priority`, `parent_id`, `subject_type`, `subject_id`, `payload`, `result`, `last_error`, `attempts`, `max_attempts`, `run_after`, `locked_by`, `heartbeat_at`, `created_by`, `created_at`, `started_at`, `finished_at`, `updated_at` |
 
 `parsed_skills`, `required_skills`, and `preferred_skills` are text fields whose

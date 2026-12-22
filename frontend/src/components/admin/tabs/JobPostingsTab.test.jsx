@@ -2,11 +2,12 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { Tabs } from '../../ui/tabs';
+import { pagedList } from '../../../test/pagedList';
 import JobPostingsTab from './JobPostingsTab';
 
 const renderTab = (overrides = {}) => {
   const props = {
-    jobPostings: [],
+    list: pagedList([]),
     sectors: [],
     expandedJob: null,
     setExpandedJob: vi.fn(),
@@ -94,7 +95,7 @@ describe('JobPostingsTab scope', () => {
   const jobPostings = [{ id: 10, title: 'Backend Engineer', status: 'paused', sector_name: 'Engineering' }];
 
   it('lets admins add sectors and create roles', () => {
-    const props = renderTab({ sectors, jobPostings, selectedJobForCandidates: null });
+    const props = renderTab({ sectors, list: pagedList(jobPostings), selectedJobForCandidates: null });
 
     expect(screen.getByText('Open roles')).toBeInTheDocument();
     expect(screen.getByText('Sales')).toBeInTheDocument();
@@ -108,7 +109,7 @@ describe('JobPostingsTab scope', () => {
   it("shows sector staff only their sector's roles, without sector tools", () => {
     const props = renderTab({
       sectors,
-      jobPostings,
+      list: pagedList(jobPostings),
       sectorName: 'Engineering',
       setSectorModalOpen: undefined,
       selectedJobForCandidates: null,
@@ -125,7 +126,7 @@ describe('JobPostingsTab scope', () => {
   });
 
   it('names the role whose matches are shown', () => {
-    renderTab({ jobPostings });
+    renderTab({ list: pagedList(jobPostings), selectedJobTitle: 'Backend Engineer' });
 
     expect(screen.getByRole('region', { name: 'Matched candidates' })).toHaveTextContent('Results for Backend Engineer.');
   });

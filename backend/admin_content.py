@@ -18,12 +18,13 @@ import logging
 import stat
 from pathlib import PurePosixPath
 from flask import Blueprint, request, jsonify
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import get_jwt_identity
 from psycopg2.extras import Json
 from werkzeug.utils import secure_filename
 from ai_provider import chat_model, chat_params
 from db_config import get_connection, return_connection, db_connection
-from admin_middleware import require_admin_role
+from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
+from permissions import require_permission
 import question_banks
 import audit_trail
 from background_tasks import enqueue as enqueue_task, wake as wake_tasks
@@ -396,8 +397,7 @@ def _task_response(task_id, kind, message, extra=None):
 
 
 @admin_content_bp.route('/bulk-upload', methods=['POST'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:import')
 def bulk_upload_resumes():
     """Check the archive and queue it; a bulk_upload task unpacks and screens it."""
     logger.info("[BULK] BULK RESUME UPLOAD REQUEST RECEIVED")
@@ -594,8 +594,7 @@ def enhance_text(text_type, title, description):
 
 
 @admin_content_bp.route('/ai-enhance', methods=['POST'])
-@jwt_required()
-@require_admin_role
+@require_permission('jobs:enhance')
 def ai_enhance_text():
     """Queue AI writing help; the text_enhance task's result holds the polished text."""
     request_input, error = _enhance_input(request.get_json(silent=True))
@@ -617,8 +616,7 @@ def ai_enhance_text():
 
 
 @admin_content_bp.route('/question-bank/upload', methods=['POST'])
-@jwt_required()
-@require_admin_role
+@require_permission('question_banks:manage')
 def upload_question_bank():
     """Save the file and queue it; a question_bank task reads and parses it."""
     filepath = None
@@ -672,21 +670,33 @@ def upload_question_bank():
                 os.remove(filepath)
 
 
+QUESTION_BANKS = ListSpec(
+    key='qb.id',
+    source='custom_question_bank qb',
+    search=('qb.original_filename', 'qb.description', 'qb.tags'),
+    sorts={'created_at': 'qb.created_at', 'filename': 'LOWER(qb.original_filename)'},
+    default_sort='created_at',
+    filters={'status': {'active': 'qb.is_active', 'inactive': 'NOT qb.is_active'}},
+)
+
+
 @admin_content_bp.route('/question-bank', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('question_banks:manage')
 def list_question_banks():
     try:
+        query = parse_list_query(request.args, QUESTION_BANKS)
         with db_connection() as conn:
             cur = conn.cursor()
+            ids, total = page_ids(cur, QUESTION_BANKS, query)
             cur.execute("""
                 SELECT qb.id, qb.original_filename, qb.description, qb.tags,
                        qb.is_active, qb.created_at, u.name as uploaded_by_name,
                        qb.parsed_questions
                 FROM custom_question_bank qb
                 LEFT JOIN users u ON qb.uploaded_by = u.id
-                ORDER BY qb.created_at DESC
-            """)
+                WHERE qb.id = ANY(%s::int[])
+                ORDER BY array_position(%s::int[], qb.id)
+            """, (ids, ids))
             rows = cur.fetchall()
             links = question_banks.bank_links(cur, [row[0] for row in rows])
 
@@ -702,16 +712,17 @@ def list_question_banks():
                 **links[row[0]],
             })
 
-        return jsonify({'status': 'success', 'data': items})
+        return jsonify(list_response(items, total, query))
 
+    except ListQueryError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
     except Exception as e:
         logger.error(f"[CUSTOM QB] List failed: {e}")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
 
 
 @admin_content_bp.route('/question-bank/<int:qb_id>', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('question_banks:manage')
 def get_question_bank(qb_id):
     try:
         with db_connection() as conn:
@@ -755,8 +766,7 @@ def get_question_bank(qb_id):
 
 
 @admin_content_bp.route('/question-bank/<int:qb_id>', methods=['PUT'])
-@jwt_required()
-@require_admin_role
+@require_permission('question_banks:manage')
 def update_question_bank(qb_id):
     """Save the reviewed questions, where the bank is used and whether it is active.
 
@@ -836,8 +846,7 @@ def update_question_bank(qb_id):
 
 
 @admin_content_bp.route('/question-bank/<int:qb_id>', methods=['DELETE'])
-@jwt_required()
-@require_admin_role
+@require_permission('question_banks:manage')
 def delete_question_bank(qb_id):
     try:
         with db_connection() as conn:
@@ -877,8 +886,7 @@ def delete_question_bank(qb_id):
 
 
 @admin_content_bp.route('/question-bank/<int:qb_id>/toggle', methods=['PATCH'])
-@jwt_required()
-@require_admin_role
+@require_permission('question_banks:manage')
 def toggle_question_bank(qb_id):
     try:
         with db_connection() as conn:

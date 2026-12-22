@@ -26,9 +26,15 @@ All responses follow a standard envelope:
 Authorization: Bearer <access_token>
 ```
 
-Tokens expire after `JWT_ACCESS_TOKEN_MINUTES` (default 60 minutes). A token
-is also rejected once the user's account is updated or deleted (a new password
-or role, for example). Obtain a token via the login endpoint.
+Tokens expire after `JWT_ACCESS_TOKEN_MINUTES` (default 60 minutes).
+[`POST /api/auth/refresh`](#sessions) exchanges a valid token for a new one until
+`STAFF_SESSION_MAX_HOURS` (default 12) after signing in. A token is also rejected
+once its session was signed out, or the user's account is updated or deleted (a
+new password or role, for example). Obtain a token via the login endpoint.
+
+A token problem always answers 401 with
+`{"status": "error", "code": "...", "message": "..."}`, where `code` is
+`token_missing`, `token_invalid`, `token_expired` or `session_ended`.
 
 **Request ids:** every response carries an `X-Request-ID` header. An unexpected
 failure answers 500 with `{"status": "error", "message": "Internal server error",
@@ -38,24 +44,30 @@ error-tracking event, so quote it when reporting a problem.
 **Rate limits:** limited routes answer 429 when called too often. The limits
 are listed in [ARCHITECTURE.md](ARCHITECTURE.md#rate-limiting).
 
+**Lists:** every route described as a *paged list* answers one page:
+
+```json
+{"status": "success", "data": [], "total": 134, "page": 2, "page_size": 25, "next_cursor": 3}
+```
+
+`next_cursor` is the `page` to ask for next, or `null` on the last one. All of
+them take `page`, `page_size` (default 25, at most 100), `q` (a search of at most
+200 characters), `sort` and `order` (`asc` or `desc`). Each route names its sorts,
+default first, and its filters, where `all` or nothing means no filter. A value a
+list cannot use answers 400. Search and filters never reach past what the caller
+may see.
+
 **Background tasks:** slow work (AI matching and writing help, bulk uploads,
 question bank parsing) answers `202 Accepted` with
 `data.task.{id, kind, state}`. Poll [`GET /api/tasks/:task_id`](#background-tasks)
 until `state` is `succeeded` (read `result`) or `failed` (read `message`).
 
-## Role hierarchy
+## Roles
 
-Job and sector endpoints use this minimum-level hierarchy. Other blueprints
-check an explicit set of roles instead (see each section).
-
-| Role | Level | Description |
-|------|-------|-------------|
-| `super_admin` | 100 | Full system control |
-| `admin` | 90 | Treated as `super_admin` by job and sector endpoints |
-| `sector_admin` | 70 | Sector-scoped management |
-| `recruiter` | 50 | Job postings and matching |
-| `interviewer` | 30 | Candidate management |
-| `proctor` | 20 | Live session monitoring |
+Each staff endpoint needs one permission, and 403 means the caller's role does
+not hold it. [ROLES.md](ROLES.md#permission-matrix) lists the roles and what
+each one may do. `sector_admin` and `recruiter` accounts only reach records in
+their own sector.
 
 ---
 
@@ -114,7 +126,18 @@ GET /api/auth/verify
 
 Validate that the current JWT token is still valid. Requires JWT.
 
-**Response:** `data.{user_id, role, name}`
+**Response:** `data.{user_id, role, name, expires_in, session_ends_in}`, with
+the seconds left on the token and on the session.
+
+### Sessions
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `POST` | `/api/auth/refresh` | JWT | A new token for the same session. Answers like login: `data.{access_token, expires_in, session_ends_in, user}` |
+| `POST` | `/api/auth/logout` | JWT | Ends the session on the server; every token it was given stops working |
+
+The tokens travel only in the `Authorization` header, never in a cookie, so
+another site cannot use them.
 
 ### Passwords
 
@@ -142,7 +165,7 @@ cannot change their password (403). Reset links need an email provider and
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/admin/users` | List all users |
+| `GET` | `/api/admin/users` | Paged list of staff. `q`: name, email. `sort`: `created_at` (oldest first), `name`, `email`, `role`. Filter: `role` |
 | `POST` | `/api/admin/users` | Create a user (`name`, `email`, `password`, `role`) |
 | `PUT` | `/api/admin/users/:user_id` | Update user fields |
 | `DELETE` | `/api/admin/users/:user_id` | Delete a user |
@@ -151,8 +174,8 @@ cannot change their password (403). Reset links need an email provider and
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/admin/candidates` | List all candidates with scores and status |
-| `GET` | `/api/admin/absence-of-details` | Find candidates missing key information |
+| `GET` | `/api/admin/candidates` | Paged list of applications with scores and status. `q`: name, email, role. `sort`: `created_at`, `name`, `match_score`. Filters: `status`, `job_id` |
+| `GET` | `/api/admin/absence-of-details` | Paged list of candidates missing key information, with the same `q` and `sort`. Filter: `job_id` |
 | `PUT` | `/api/admin/candidates/:candidate_id` | Update candidate fields |
 | `DELETE` | `/api/admin/candidates/:candidate_id` | Delete candidate and related data |
 | `POST` | `/api/admin/reset-candidate-status/:candidate_id` | Reset status to "Applied" |
@@ -179,7 +202,7 @@ The audit trail stays after an erase, without names, emails or phone numbers.
 |--------|------|-------------|
 | `GET` | `/api/admin/db/stats` | Aggregate database statistics |
 | `GET` | `/api/admin/analytics` | System-wide analytics (candidates, assessments, scores) |
-| `GET` | `/api/admin/email-logs` | Email audit log (limit 100) |
+| `GET` | `/api/admin/email-logs` | Paged list of the emails sent. `q`: recipient, subject. `sort`: `sent_at`, `recipient`, `status`. Filter: `status` (`sent`, or `failed` for everything not delivered) |
 
 ### Audit trail
 
@@ -257,7 +280,7 @@ Use AI to polish job or sector descriptions.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `POST` | `/api/admin/question-bank/upload` | `admin` | Upload question bank (PDF/DOCX) |
-| `GET` | `/api/admin/question-bank` | `admin` | List all question banks |
+| `GET` | `/api/admin/question-bank` | `admin` | Paged list of question banks. `q`: file, description, tags. `sort`: `created_at`, `filename`. Filter: `status` (`active`, `inactive`) |
 | `GET` | `/api/admin/question-bank/:qb_id` | `admin` | Get question bank with parsed questions, what each still needs, and its statistics |
 | `PUT` | `/api/admin/question-bank/:qb_id` | `admin` | Save the reviewed questions, the jobs and sectors, and whether the bank is active |
 | `DELETE` | `/api/admin/question-bank/:qb_id` | `admin` | Delete question bank |
@@ -290,7 +313,7 @@ options or answer starts its statistics again.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/interviewer/candidates` | List applications (filterable by `status`, sortable by `name`/`date`/`match_score`) |
+| `GET` | `/api/interviewer/candidates` | Paged list of applications. `q`: name, email, role. `sort`: `date`, `name`, `match_score`. Filters: `status` (the one shown, such as `scheduled` or `expired`), `score` (`high` 85+, `medium` 70 to 84, `low`), `job_id`. `summary` counts everyone the caller sees: `total`, `high_match`, `scheduled`, `completed`, `hired` |
 | `GET` | `/api/interviewer/candidates/:candidate_id` | Application detail with assessment data |
 | `GET` | `/api/interviewer/candidates/:candidate_id/resume` | Download resume file; 410 once the retention policy deleted it |
 | `POST` | `/api/interviewer/candidates/:candidate_id/reject` | Reject candidate and send email notification |
@@ -429,6 +452,25 @@ The server runs the stored test cases itself; client-reported results are ignore
 
 The trait and score are looked up server-side from the stored scenario.
 
+### Coding draft
+
+```
+PUT /api/interviewee/assessment/:assessment_id/code-draft
+```
+
+Keeps code the candidate has typed but not saved, one draft per language. It is
+never scored, and finishing the assessment removes it. The page sends it every 45
+seconds while it changes and when the page is left.
+
+| Field | Type |
+|-------|------|
+| `problem_id` | number |
+| `language` | `"python"` or `"javascript"` |
+| `code` | string (max 100,000 characters, may be empty) |
+
+Resuming returns `code_drafts`, newest first: `problem_id`, `language`, `code` and
+`age_seconds`. Drafts older than the saved solution are left out.
+
 ### Run code
 
 ```
@@ -487,14 +529,14 @@ it is logged (`video_state`, below) and never recorded as a violation.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/proctor/scheduled-assessments` | List scheduled assessments available to the current proctor |
-| `GET` | `/api/proctor/active-assessments` | List assigned or unassigned in-progress assessments with violation counts |
-| `GET` | `/api/proctor/completed-assessments` | List the current proctor's completed assessments with scores |
+| `GET` | `/api/proctor/scheduled-assessments` | Paged list of the assessments of the next `days` (default 7) available to the current proctor. `q`: candidate, email, role. `sort`: `scheduled_time` (soonest first), `name` |
+| `GET` | `/api/proctor/active-assessments` | Paged list of assigned or unassigned in-progress assessments with violation counts. The same `q`; `sort`: `started_at` (oldest first), `name` |
+| `GET` | `/api/proctor/completed-assessments` | Paged list of the current proctor's completed assessments of the last `days` (default 7) with scores. The same `q`; `sort`: `completed_at`, `name` |
 | `GET` | `/api/proctor/assessments/:assessment_id/violations` | Get all violations for an assessment, with `rules_acceptance`, `assessment_status`, `decision_recorded` and the current `verdict` |
 | `PUT` | `/api/proctor/assessments/:assessment_id/verdict` | Record the session verdict (below) |
 | `GET` | `/api/proctor/dashboard-stats` | Dashboard statistics scoped to the current proctor |
 | `GET` | `/api/proctor/violations/:violation_id/screenshot` | Retrieve authorized violation evidence |
-| `GET` | `/api/proctor/violations/flagged` | List flagged violations |
+| `GET` | `/api/proctor/violations/flagged` | Paged list of flagged violations. The same `q`; `sort`: `severity`, `timestamp` |
 | `GET` | `/api/proctor/violation-statistics` | Violation counts by type and severity over a period (`days`, default 30) |
 | `GET` | `/api/proctor/anomaly-detection` | Assessments whose violation counts or scores look unusual |
 | `GET` | `/api/proctor/quality-metrics` | Proctoring quality metrics |
@@ -540,7 +582,7 @@ already the same).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/api/jobs/postings` | Public | List postings (filter by `status`, `sector_id`) |
+| `GET` | `/api/jobs/postings` | Public | Paged list of postings. `q`: title, department, work mode, skills. `sort`: `created_at`, `title`, `status`, `closes_at`. Filters: `status` (default `active`; staff may ask for the others or `all`), `level`, `sector_id` |
 | `GET` | `/api/jobs/postings/:job_id` | Public | Get a single posting |
 | `POST` | `/api/jobs/postings` | `recruiter`+ | Create a job posting |
 | `PUT` | `/api/jobs/postings/:job_id` | `recruiter`+ | Update a job posting |

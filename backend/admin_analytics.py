@@ -1,12 +1,12 @@
 """Admin analytics routes — system-wide stats and email logs."""
 
 import logging
-from flask import Blueprint, jsonify
-from flask_jwt_extended import jwt_required
+from flask import Blueprint, jsonify, request
 from psycopg2.extras import RealDictCursor
 from assessment_db import START_WINDOW_MINUTES
 from db_config import db_connection
-from admin_middleware import require_admin_role
+from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
+from permissions import require_permission
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +47,7 @@ def _fetch_database_stats():
 
 
 @admin_analytics_bp.route('/db/stats', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('analytics:view')
 def get_db_stats():
     try:
         stats = _fetch_database_stats()
@@ -59,8 +58,7 @@ def get_db_stats():
 
 
 @admin_analytics_bp.route('/analytics', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('analytics:view')
 def get_analytics():
     try:
         with db_connection() as conn:
@@ -123,22 +121,35 @@ def get_analytics():
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
 
 
+EMAIL_LOGS = ListSpec(
+    key='id',
+    source='email_logs',
+    search=('recipient_name', 'recipient_email', 'subject'),
+    sorts={'sent_at': 'sent_at', 'recipient': 'LOWER(recipient_email)', 'status': 'status'},
+    default_sort='sent_at',
+    filters={
+        # Everything that is not "sent" needs a look, whatever the provider called it.
+        'status': {'sent': "status = 'sent'", 'failed': "status IS DISTINCT FROM 'sent'"},
+    },
+)
+
+
 @admin_analytics_bp.route('/email-logs', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('email_logs:view')
 def get_email_logs():
     try:
+        query = parse_list_query(request.args, EMAIL_LOGS)
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
-            cursor.execute("SELECT * FROM email_logs ORDER BY sent_at DESC LIMIT 100")
-            logs = cursor.fetchall()
-
-        formatted_logs = [
-            {**log, 'sent_at': log['sent_at'].isoformat() if log.get('sent_at') else None}
-            for log in logs
-        ]
-
-        return jsonify({'status': 'success', 'data': formatted_logs})
-    except Exception as e:
-        logger.error(f"[ADMIN ERROR] Failed to fetch email logs: {str(e)}")
+            ids, total = page_ids(cursor, EMAIL_LOGS, query)
+            cursor.execute(
+                "SELECT * FROM email_logs WHERE id = ANY(%s::int[]) ORDER BY array_position(%s::int[], id)",
+                (ids, ids),
+            )
+            logs = [dict(row) for row in cursor.fetchall()]
+    except ListQueryError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
+    except Exception:
+        logger.exception("[ADMIN ERROR] Failed to fetch email logs")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+    return jsonify(list_response(logs, total, query))

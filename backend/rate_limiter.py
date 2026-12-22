@@ -136,6 +136,14 @@ def init_rate_limiting(app):
         exempt_when=_not_a_coding_submission,
         override_defaults=False,
     )
+    # The page sends a draft every 45 seconds at most, and once when it is left.
+    _limit_if_present(
+        limiter,
+        app,
+        'interviewee.interviewee_answers.keep_code_draft',
+        "10 per minute; 240 per hour",
+        key_func=_assessment_submission_key,
+    )
     _limit_if_present(
         limiter,
         app,

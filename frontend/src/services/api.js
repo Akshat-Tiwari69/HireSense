@@ -29,7 +29,7 @@ api.interceptors.request.use((config) => {
   const isIntervieweeRequest = normalizedUrl.startsWith('/api/interviewee/');
   const staffSession = getStaffSession();
 
-  if (staffSession?.token && !isIntervieweeRequest) {
+  if (staffSession?.token && !isIntervieweeRequest && !config.headers.Authorization) {
     config.headers.Authorization = `Bearer ${staffSession.token}`;
   }
 
@@ -44,12 +44,14 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (
-      error?.response?.status === 401
-      && error?.config?.headers?.Authorization
-    ) {
+    // Only the current token's refusal ends the session: a slow answer to a
+    // request sent before a renewal, or before a new sign-in, says nothing about it.
+    const refused = error?.response?.status === 401 && error.config?.headers?.Authorization;
+    if (refused && refused === `Bearer ${getStaffSession()?.token}`) {
       clearStaffSession();
-      window.dispatchEvent(new CustomEvent('hiresense:session-expired'));
+      window.dispatchEvent(new CustomEvent('hiresense:session-expired', {
+        detail: error.response.data?.code,
+      }));
     }
     return Promise.reject(error);
   },

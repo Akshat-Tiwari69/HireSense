@@ -27,6 +27,7 @@ from assessment_db import (
     get_assessment_time_elapsed,
     get_saved_mcq_answers,
     get_saved_psychometric_answers,
+    get_code_drafts,
     get_saved_coding_submission,
     verify_assessment_access_token,
 )
@@ -311,11 +312,13 @@ def start_assessment_with_token():
         remaining_seconds = max(0, assessment['duration_seconds'] - time_elapsed)
 
         saved_mcq_answers, saved_psychometric_answers, saved_coding = {}, {}, None
+        code_drafts = []
         if is_resume:
             try:
                 saved_mcq_answers = get_saved_mcq_answers(assessment_id)
                 saved_psychometric_answers = get_saved_psychometric_answers(assessment_id)
                 saved_coding = get_saved_coding_submission(assessment_id)
+                code_drafts = get_code_drafts(assessment_id)
             except Exception as e:
                 logger.warning(f"Failed to load saved answers: {str(e)}")
 
@@ -336,7 +339,8 @@ def start_assessment_with_token():
                             'ai_generated': ai_generated,
                             'saved_mcq_answers': saved_mcq_answers,
                             'saved_psychometric_answers': saved_psychometric_answers,
-                            'saved_coding': saved_coding
+                            'saved_coding': saved_coding,
+                            'code_drafts': code_drafts
                         }}), 200
 
     except AssessmentRulesNotAccepted:

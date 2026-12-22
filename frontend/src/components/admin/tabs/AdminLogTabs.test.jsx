@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { Tabs } from '../../ui/tabs';
+import { pagedList } from '../../../test/pagedList';
 import EmailLogsTab from './EmailLogsTab';
 
 describe('EmailLogsTab', () => {
@@ -18,7 +19,7 @@ describe('EmailLogsTab', () => {
 
     render(
       <Tabs value="email-logs">
-        <EmailLogsTab emailLogs={emailLogs} />
+        <EmailLogsTab list={pagedList(emailLogs)} />
       </Tabs>,
     );
 

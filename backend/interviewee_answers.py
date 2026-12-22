@@ -18,6 +18,7 @@ from assessment_db import (
     finalize_assessment,
     get_assessment_by_id,
     get_assessment_questions,
+    save_code_draft,
     save_mcq_response,
     save_coding_submission,
     save_psychometric_response,
@@ -279,6 +280,50 @@ def submit_answer(assessment_id):
     except Exception:
         logger.exception("Failed to save answer for assessment %s", assessment_id)
         return jsonify({'status': 'error', 'message': 'Failed to save answer'}), 500
+
+
+@interviewee_answers_bp.route('/assessment/<int:assessment_id>/code-draft', methods=['PUT'])
+def keep_code_draft(assessment_id):
+    """Keep unsaved code so the candidate can go on from another device. Never scored."""
+    try:
+        err = _check_assessment_token(assessment_id)
+        if err:
+            return err
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'status': 'error', 'message': 'A JSON request body is required'}), 400
+        code, language = data.get('code'), data.get('language')
+        if not isinstance(code, str) or '\x00' in code:
+            return jsonify({'status': 'error', 'message': 'code must be text'}), 400
+        if len(code) > 100_000:
+            return jsonify({'status': 'error', 'message': 'code exceeds 100,000 characters'}), 413
+        problem_id = _positive_integer(data.get('problem_id'), 'problem_id')
+
+        stored = get_assessment_questions(assessment_id)
+        coding_problem = stored.get('coding_problem') if stored else None
+        if not coding_problem:
+            return jsonify({'status': 'error', 'message': 'No coding problem is assigned'}), 400
+        if problem_id != _positive_integer(coding_problem.get('id'), 'coding problem id'):
+            return jsonify({'status': 'error', 'message': 'Unknown coding problem'}), 400
+        if (
+            not isinstance(language, str)
+            or language not in _LANG_RUNTIME
+            or language not in normalize_starter_code(coding_problem.get('starter_code'))
+        ):
+            return jsonify({
+                'status': 'error',
+                'message': 'Language is not available for this coding problem',
+            }), 400
+
+        save_code_draft(assessment_id, problem_id, language, code)
+        return jsonify({'status': 'success'}), 200
+    except AssessmentStateError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 409
+    except ValueError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
+    except Exception:
+        logger.exception("Failed to keep a coding draft for assessment %s", assessment_id)
+        return jsonify({'status': 'error', 'message': 'Failed to keep the draft'}), 500
 
 
 @interviewee_answers_bp.route('/assessment/<int:assessment_id>/complete', methods=['POST'])

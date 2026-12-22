@@ -393,8 +393,35 @@ describe('AssessmentPage', () => {
 
     const editor = await screen.findByRole('textbox', { name: 'Code solution' });
     expect(editor).toHaveTextContent('# unsaved');
-    expect(screen.getByText(/Restored your unsaved code from this device/)).toBeInTheDocument();
+    expect(screen.getByText(/Restored your unsaved code/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save solution' })).toBeEnabled();
+  });
+
+  it('goes on with the code typed on another device', async () => {
+    resumeWith(codingSession({
+      code_drafts: [{ problem_id: 7, language: 'python', code: 'def solve(a, b):\n    return b  # elsewhere\n', age_seconds: 20 }],
+    }));
+    renderPage();
+
+    const editor = await screen.findByRole('textbox', { name: 'Code solution' });
+    expect(editor).toHaveTextContent('# elsewhere');
+    expect(screen.getByText(/Restored your unsaved code/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save solution' })).toBeEnabled();
+  });
+
+  it('leaving an idle page does not make its code look new', async () => {
+    resumeWith(codingSession());
+    renderPage();
+    await screen.findByRole('textbox', { name: 'Code solution' });
+    const written = () => JSON.parse(window.localStorage.getItem('hiresense:code-draft:99'))?.savedAt;
+    await waitFor(() => expect(written()).toBeGreaterThan(0));
+    const before = written();
+
+    vi.spyOn(Date, 'now').mockReturnValue(before + 60_000);
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(written()).toBe(before);
+    Date.now.mockRestore();
   });
 
   it('prefers a solution saved after the draft was written, for example on another device', async () => {

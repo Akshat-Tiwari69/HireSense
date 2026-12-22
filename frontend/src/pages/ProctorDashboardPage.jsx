@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -7,7 +7,6 @@ import {
   CheckCircle,
   Eye,
   Loader2,
-  Search,
   Shield,
   UserPlus,
   Video,
@@ -16,7 +15,6 @@ import {
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
-import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
@@ -24,11 +22,14 @@ import LoadingScreen from '../components/common/LoadingScreen';
 import ProctorMonitor from '../components/ProctorMonitor';
 import EvidenceImage from '../components/proctoring/EvidenceImage';
 import SessionVerdictForm from '../components/proctoring/SessionVerdictForm';
+import ListSearch from '../components/workspace/ListSearch';
 import MetricCard from '../components/workspace/MetricCard';
+import Pager from '../components/workspace/Pager';
 import StatusBadge from '../components/workspace/StatusBadge';
 import WorkspaceShell from '../components/workspace/WorkspaceShell';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../hooks/use-toast';
+import usePagedList, { useUrlTab } from '../hooks/usePagedList';
 import { describeRulesAcceptance, describeSectionScores } from '../lib/assessment';
 import { formatEventType, verdictInfo } from '../lib/integrity';
 import { api } from '../services/api';
@@ -74,6 +75,8 @@ const severityClassName = (severity) => {
   return 'border-blue-200 bg-blue-50 text-blue-700';
 };
 
+const TABS = ['active', 'scheduled', 'completed'];
+
 const ProctorDashboardPage = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -85,10 +88,8 @@ const ProctorDashboardPage = () => {
     completed_today: 0,
     violations_today: 0,
   });
-  const [scheduledAssessments, setScheduledAssessments] = useState([]);
-  const [activeAssessments, setActiveAssessments] = useState([]);
-  const [completedAssessments, setCompletedAssessments] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [currentProctorId, setCurrentProctorId] = useState(() => Number(user?.id) || null);
   const [claimingAssessmentIds, setClaimingAssessmentIds] = useState(() => new Set());
@@ -100,40 +101,66 @@ const ProctorDashboardPage = () => {
   // The session whose event log is open: its status and verdict, once loaded.
   const [selectedSession, setSelectedSession] = useState(null);
   const [monitoringAssessmentId, setMonitoringAssessmentId] = useState(null);
-  const [searchQuery, setSearchQuery] = useState('');
 
-  const fetchAllDataRef = useRef(null);
-  const fetchingRef = useRef(false);
-  const normalizedSearch = searchQuery.trim().toLowerCase();
-
-  const matchesSearch = useCallback((assessment) => (
-    !normalizedSearch
-    || assessment.candidate_name?.toLowerCase().includes(normalizedSearch)
-    || assessment.candidate_email?.toLowerCase().includes(normalizedSearch)
-  ), [normalizedSearch]);
-
-  const filteredScheduled = useMemo(
-    () => scheduledAssessments.filter(matchesSearch),
-    [matchesSearch, scheduledAssessments],
+  // The tabs share one search; each list has a page of its own.
+  const [tab, setTab] = useUrlTab('tab', TABS, { keepOthers: true });
+  const onError = useCallback((error) => {
+    if (error?.response?.status === 403) {
+      toast({ variant: 'destructive', title: 'Access denied', description: 'Proctor role required' });
+      navigate('/dashboard');
+    } else {
+      const message = error?.response?.data?.message || 'Failed to load proctor data';
+      toast({ variant: 'destructive', title: 'Unable to load dashboard', description: message });
+    }
+  }, [navigate, toast]);
+  const activeList = usePagedList('/api/proctor/active-assessments', { pageKey: 'active_page', onError });
+  const scheduledList = usePagedList('/api/proctor/scheduled-assessments', { pageKey: 'scheduled_page', onError });
+  const completedList = usePagedList('/api/proctor/completed-assessments', { pageKey: 'completed_page', onError });
+  const activeAssessments = useMemo(
+    () => activeList.rows.map((assessment) => ({ ...assessment, id: assessment.assessment_id })),
+    [activeList.rows],
   );
-  const filteredActive = useMemo(
-    () => activeAssessments.filter(matchesSearch),
-    [activeAssessments, matchesSearch],
-  );
-  const filteredCompleted = useMemo(
-    () => completedAssessments.filter(matchesSearch),
-    [completedAssessments, matchesSearch],
-  );
+  const { filtered } = activeList;
 
+  const loadStats = useCallback(async ({ silent = false } = {}) => {
+    try {
+      const { data: dashboard } = await api.get('/api/proctor/dashboard-stats');
+      setStats({
+        scheduled_count: dashboard.scheduled_today || 0,
+        active_count: dashboard.active_assessments || 0,
+        completed_today: dashboard.completed_today || 0,
+        violations_today: dashboard.violations_today || 0,
+      });
+    } catch (error) {
+      if (!silent || error?.response?.status === 403) onError(error);
+    } finally {
+      setLoading(false);
+    }
+  }, [onError]);
+
+  const { reload: reloadActive } = activeList;
+  const { reload: reloadScheduled } = scheduledList;
+  const { reload: reloadCompleted } = completedList;
+  const refresh = useCallback(({ silent = false } = {}) => Promise.all(
+    [loadStats, reloadActive, reloadScheduled, reloadCompleted].map((load) => load({ silent })),
+  ), [loadStats, reloadActive, reloadCompleted, reloadScheduled]);
+
+  const refreshWorkspace = async () => {
+    setRefreshing(true);
+    await refresh();
+    setRefreshing(false);
+  };
+
+  // The lists load themselves.
   useEffect(() => {
-    fetchAllDataRef.current?.();
-  }, []);
+    loadStats();
+  }, [loadStats]);
 
   useEffect(() => {
     if (!autoRefresh) return undefined;
 
     const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') fetchAllDataRef.current?.(true);
+      if (document.visibilityState === 'visible') refresh({ silent: true });
     };
     const interval = setInterval(refreshWhenVisible, 30000);
     document.addEventListener('visibilitychange', refreshWhenVisible);
@@ -142,48 +169,7 @@ const ProctorDashboardPage = () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
-  }, [autoRefresh]);
-
-  const fetchAllData = useCallback(async (silent = false) => {
-    if (fetchingRef.current) return;
-    fetchingRef.current = true;
-    if (!silent) setLoading(true);
-
-    try {
-      const [statsRes, scheduledRes, activeRes, completedRes] = await Promise.all([
-        api.get('/api/proctor/dashboard-stats'),
-        api.get('/api/proctor/scheduled-assessments'),
-        api.get('/api/proctor/active-assessments'),
-        api.get('/api/proctor/completed-assessments'),
-      ]);
-
-      const dashboard = statsRes.data || {};
-      setStats({
-        scheduled_count: dashboard.scheduled_today || 0,
-        active_count: dashboard.active_assessments || 0,
-        completed_today: dashboard.completed_today || 0,
-        violations_today: dashboard.violations_today || 0,
-      });
-      setScheduledAssessments(scheduledRes.data || []);
-      setActiveAssessments((activeRes.data || []).map((assessment) => ({
-        ...assessment,
-        id: assessment.assessment_id,
-      })));
-      setCompletedAssessments(completedRes.data || []);
-    } catch (error) {
-      const message = error?.response?.data?.message || 'Failed to load proctor data';
-      if (error?.response?.status === 403) {
-        toast({ variant: 'destructive', title: 'Access denied', description: 'Proctor role required' });
-        navigate('/dashboard');
-      } else if (!silent) {
-        toast({ variant: 'destructive', title: 'Unable to load dashboard', description: message });
-      }
-    } finally {
-      fetchingRef.current = false;
-      if (!silent) setLoading(false);
-    }
-  }, [navigate, toast]);
-  fetchAllDataRef.current = fetchAllData;
+  }, [autoRefresh, refresh]);
 
   const isAssignedToCurrentProctor = useCallback((assessment) => (
     currentProctorId !== null && Number(assessment?.proctor_id) === currentProctorId
@@ -208,11 +194,11 @@ const ProctorDashboardPage = () => {
         title: 'Assessment claimed',
         description: 'You can now monitor this candidate and review their integrity events.',
       });
-      await fetchAllData(true);
+      await refresh({ silent: true });
     } catch (error) {
       const message = error?.response?.data?.message || 'Failed to claim assessment';
       toast({ variant: 'destructive', title: 'Claim failed', description: message });
-      await fetchAllData(true);
+      await refresh({ silent: true });
     } finally {
       setClaimingAssessmentIds((previous) => {
         const next = new Set(previous);
@@ -220,7 +206,7 @@ const ProctorDashboardPage = () => {
         return next;
       });
     }
-  }, [claimingAssessmentIds, fetchAllData, toast]);
+  }, [claimingAssessmentIds, refresh, toast]);
 
   const getTimeUntil = (value) => {
     if (!value) return 'Not scheduled';
@@ -269,7 +255,7 @@ const ProctorDashboardPage = () => {
   };
 
   const handleVerdictSaved = (assessmentId, saved) => {
-    setCompletedAssessments((previous) => previous.map((assessment) => (
+    completedList.setRows((previous) => previous.map((assessment) => (
       (assessment.id ?? assessment.assessment_id) === assessmentId
         ? { ...assessment, verdict: saved?.verdict ?? null }
         : assessment
@@ -301,8 +287,8 @@ const ProctorDashboardPage = () => {
       title="Assessment integrity"
       description="Claim sessions, observe active candidates, and review integrity events in context."
       user={user}
-      onRefresh={fetchAllData}
-      refreshing={loading}
+      onRefresh={refreshWorkspace}
+      refreshing={refreshing}
       onSignOut={handleLogout}
     >
       <div className="mb-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Proctoring summary">
@@ -328,7 +314,7 @@ const ProctorDashboardPage = () => {
         </Button>
       </div>
 
-      <Tabs defaultValue="active" className="space-y-5">
+      <Tabs value={tab} onValueChange={setTab} className="space-y-5">
         <TabsList aria-label="Assessment status">
           <TabsTrigger value="active">
             <Activity aria-hidden="true" />
@@ -338,7 +324,7 @@ const ProctorDashboardPage = () => {
           <TabsTrigger value="scheduled">
             <Calendar aria-hidden="true" />
             Scheduled
-            <Badge variant="secondary" className="ml-1 border-0 px-1.5 py-0">{scheduledAssessments.length}</Badge>
+            <Badge variant="secondary" className="ml-1 border-0 px-1.5 py-0">{scheduledList.total}</Badge>
           </TabsTrigger>
           <TabsTrigger value="completed">
             <CheckCircle aria-hidden="true" />
@@ -346,18 +332,13 @@ const ProctorDashboardPage = () => {
           </TabsTrigger>
         </TabsList>
 
-        <div className="relative max-w-lg">
-          <label htmlFor="candidate-search" className="sr-only">Search candidates</label>
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-          <Input
-            id="candidate-search"
-            type="search"
-            placeholder="Search by candidate name or email"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            className="pl-9"
-          />
-        </div>
+        <ListSearch
+          list={activeList}
+          id="candidate-search"
+          label="Search candidates"
+          placeholder="Search by candidate, email or role"
+          className="max-w-lg"
+        />
 
         <TabsContent value="active">
           <Card>
@@ -369,15 +350,15 @@ const ProctorDashboardPage = () => {
               <CardDescription>Live sessions available to your proctor team.</CardDescription>
             </CardHeader>
             <CardContent className="p-0">
-              {filteredActive.length === 0 ? (
+              {activeAssessments.length === 0 ? (
                 <EmptyState
                   icon={Video}
-                  title={normalizedSearch ? 'No matching active assessments' : 'No active assessments'}
-                  description={normalizedSearch ? 'Try another candidate name or email.' : 'Live sessions will appear here when candidates begin.'}
+                  title={filtered ? 'No matching active assessments' : 'No active assessments'}
+                  description={filtered ? 'Try another candidate name or email.' : 'Live sessions will appear here when candidates begin.'}
                 />
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {filteredActive.map((assessment) => {
+                  {activeAssessments.map((assessment) => {
                     const isAssigned = isAssignedToCurrentProctor(assessment);
                     const isClaiming = claimingAssessmentIds.has(assessment.scheduled_assessment_id);
 
@@ -448,6 +429,7 @@ const ProctorDashboardPage = () => {
                   })}
                 </div>
               )}
+              <Pager list={activeList} label="Active session" className="border-t border-slate-100 px-5 pb-5 sm:px-6" />
             </CardContent>
           </Card>
         </TabsContent>
@@ -457,15 +439,15 @@ const ProctorDashboardPage = () => {
             <CardHeader className="border-b border-slate-100">
               <CardTitle className="text-base text-slate-900">Upcoming assessments</CardTitle>
               <CardDescription>
-                {filteredScheduled.length} assessment{filteredScheduled.length === 1 ? '' : 's'} in this view.
+                {scheduledList.total} assessment{scheduledList.total === 1 ? '' : 's'} in this view.
               </CardDescription>
             </CardHeader>
             <CardContent className="p-0">
-              {filteredScheduled.length === 0 ? (
+              {scheduledList.rows.length === 0 ? (
                 <EmptyState
                   icon={Calendar}
-                  title={normalizedSearch ? 'No matching scheduled assessments' : 'No scheduled assessments'}
-                  description={normalizedSearch ? 'Try another candidate name or email.' : 'Upcoming sessions will appear here once they are scheduled.'}
+                  title={filtered ? 'No matching scheduled assessments' : 'No scheduled assessments'}
+                  description={filtered ? 'Try another candidate name or email.' : 'Upcoming sessions will appear here once they are scheduled.'}
                 />
               ) : (
                 <div className="overflow-x-auto">
@@ -480,7 +462,7 @@ const ProctorDashboardPage = () => {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredScheduled.map((assessment) => {
+                      {scheduledList.rows.map((assessment) => {
                         const timeUntil = getTimeUntil(assessment.scheduled_time);
                         const isClaiming = claimingAssessmentIds.has(assessment.id);
 
@@ -526,6 +508,7 @@ const ProctorDashboardPage = () => {
                   </Table>
                 </div>
               )}
+              <Pager list={scheduledList} label="Scheduled session" className="border-t border-slate-100 px-5 pb-5 sm:px-6" />
             </CardContent>
           </Card>
         </TabsContent>
@@ -535,15 +518,15 @@ const ProctorDashboardPage = () => {
             <CardHeader className="border-b border-slate-100">
               <CardTitle className="text-base text-slate-900">Completed assessments</CardTitle>
               <CardDescription>
-                {filteredCompleted.length} assessment{filteredCompleted.length === 1 ? '' : 's'} in this view.
+                {completedList.total} assessment{completedList.total === 1 ? '' : 's'} in this view.
               </CardDescription>
             </CardHeader>
             <CardContent className="p-0">
-              {filteredCompleted.length === 0 ? (
+              {completedList.rows.length === 0 ? (
                 <EmptyState
                   icon={CheckCircle}
-                  title={normalizedSearch ? 'No matching completed assessments' : 'No completed assessments'}
-                  description={normalizedSearch ? 'Try another candidate name or email.' : 'Finished sessions and their integrity summaries will appear here.'}
+                  title={filtered ? 'No matching completed assessments' : 'No completed assessments'}
+                  description={filtered ? 'Try another candidate name or email.' : 'Finished sessions and their integrity summaries will appear here.'}
                 />
               ) : (
                 <div className="overflow-x-auto">
@@ -560,7 +543,7 @@ const ProctorDashboardPage = () => {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredCompleted.map((assessment) => (
+                      {completedList.rows.map((assessment) => (
                         <TableRow key={assessment.id ?? assessment.assessment_id}>
                           <TableCell>
                             <p className="font-medium text-slate-900">{assessment.candidate_name}</p>
@@ -613,6 +596,7 @@ const ProctorDashboardPage = () => {
                   </Table>
                 </div>
               )}
+              <Pager list={completedList} label="Completed session" className="border-t border-slate-100 px-5 pb-5 sm:px-6" />
             </CardContent>
           </Card>
         </TabsContent>

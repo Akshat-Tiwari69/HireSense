@@ -107,8 +107,8 @@ const CodingSection = ({
             <div>
               <p className="text-sm font-semibold text-slate-950">Solution</p>
               <p className="text-xs text-slate-500">
-                {draftRestored ? 'Restored your unsaved code from this device. ' : ''}
-                Your code is kept on this device as you type. Save solution sends it for scoring.
+                {draftRestored ? 'Restored your unsaved code. ' : ''}
+                Your code is kept as you type, also for another device. Save solution sends it for scoring.
               </p>
             </div>
             <Select value={language} onValueChange={onLanguageChange} disabled={!languageOptions.length}>

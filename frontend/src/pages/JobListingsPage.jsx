@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,7 +9,6 @@ import {
   GraduationCap,
   MapPin,
   RotateCw,
-  Search,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 
@@ -17,9 +16,13 @@ import Logo from '../components/Logo';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
-import { Input } from '../components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import ListSearch from '../components/workspace/ListSearch';
+import Pager from '../components/workspace/Pager';
+import usePagedList from '../hooks/usePagedList';
 import { api } from '../services/api';
+
+const FILTERS = { sector_id: 'all', level: 'all' };
 
 const asSkills = (job, key) => {
   const existing = job?.[`${key}_list`];
@@ -29,39 +32,18 @@ const asSkills = (job, key) => {
 
 const JobListingsPage = () => {
   const navigate = useNavigate();
-  const [jobs, setJobs] = useState([]);
+  const list = usePagedList('/api/jobs/postings', { filters: FILTERS });
+  const { rows: jobs, loading: listLoading, failed } = list;
+  // The roles on screen stay there while another page or search loads.
+  const loading = listLoading && jobs.length === 0;
   const [sectors, setSectors] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
-  const [search, setSearch] = useState('');
-  const [sectorFilter, setSectorFilter] = useState('all');
-  const [levelFilter, setLevelFilter] = useState('all');
   const [selectedJob, setSelectedJob] = useState(null);
 
-  const loadJobs = async () => {
-    setLoading(true);
-    setLoadError('');
-    const [jobsResult, sectorsResult] = await Promise.allSettled([
-      api.get('/api/jobs/postings?status=active'),
-      api.get('/api/jobs/sectors'),
-    ]);
-    if (jobsResult.status === 'fulfilled') setJobs(jobsResult.value.data.data || []);
-    else setLoadError('Open positions could not be loaded.');
-    if (sectorsResult.status === 'fulfilled') setSectors(sectorsResult.value.data.data || []);
-    setLoading(false);
-  };
-
-  useEffect(() => { loadJobs(); }, []);
-
-  const filteredJobs = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return jobs.filter((job) => {
-      const searchable = [job.title, job.department, job.work_mode, job.required_skills].join(' ').toLowerCase();
-      return (!query || searchable.includes(query))
-        && (sectorFilter === 'all' || String(job.sector_id) === sectorFilter)
-        && (levelFilter === 'all' || job.experience_level === levelFilter);
-    });
-  }, [jobs, levelFilter, search, sectorFilter]);
+  useEffect(() => {
+    api.get('/api/jobs/sectors')
+      .then(({ data }) => setSectors(data.data || []))
+      .catch(() => {});
+  }, []);
 
   const applyTo = (job) => navigate(job ? `/apply/${job.id}` : '/apply', { state: job ? { job } : undefined });
 
@@ -90,19 +72,15 @@ const JobListingsPage = () => {
 
         <section className="page-wrap py-8 sm:py-10">
           <div className="surface-card grid gap-3 rounded-xl p-3 md:grid-cols-[minmax(0,1fr)_220px_190px]">
-            <label className="relative block">
-              <span className="sr-only">Search roles</span>
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search role, skill, or work mode" className="pl-9" />
-            </label>
-            <Select value={sectorFilter} onValueChange={setSectorFilter}>
+            <ListSearch list={list} id="job-search" label="Search roles" placeholder="Search role, skill, or work mode" />
+            <Select value={list.filters.sector_id} onValueChange={(value) => list.setFilter('sector_id', value)}>
               <SelectTrigger aria-label="Filter by sector"><Building2 className="mr-2 h-4 w-4 text-muted-foreground" /><SelectValue placeholder="All sectors" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All sectors</SelectItem>
                 {sectors.map((sector) => <SelectItem key={sector.id} value={String(sector.id)}>{sector.name}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Select value={levelFilter} onValueChange={setLevelFilter}>
+            <Select value={list.filters.level} onValueChange={(value) => list.setFilter('level', value)}>
               <SelectTrigger aria-label="Filter by experience level"><GraduationCap className="mr-2 h-4 w-4 text-muted-foreground" /><SelectValue placeholder="All levels" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All levels</SelectItem>
@@ -113,7 +91,9 @@ const JobListingsPage = () => {
 
           <div className="mb-4 mt-7 flex items-center justify-between">
             <p className="text-sm text-muted-foreground" aria-live="polite">
-              {loading ? 'Loading positions…' : loadError || `${filteredJobs.length} open ${filteredJobs.length === 1 ? 'position' : 'positions'}`}
+              {loading && 'Loading positions…'}
+              {!loading && failed && 'Open positions could not be loaded.'}
+              {!loading && !failed && `${list.total} open ${list.total === 1 ? 'position' : 'positions'}`}
             </p>
           </div>
 
@@ -123,27 +103,27 @@ const JobListingsPage = () => {
             </div>
           )}
 
-          {!loading && loadError && (
+          {!loading && failed && (
             <div role="alert" className="surface-card rounded-xl px-6 py-14 text-center">
               <RotateCw className="mx-auto h-6 w-6 text-muted-foreground" />
               <h2 className="mt-4 text-lg font-semibold">Positions are temporarily unavailable</h2>
               <p className="mt-2 text-muted-foreground">Nothing has been submitted. Please retry when the service is available.</p>
-              <Button onClick={loadJobs} variant="outline" className="mt-6"><RotateCw />Try again</Button>
+              <Button onClick={() => list.reload()} variant="outline" className="mt-6"><RotateCw />Try again</Button>
             </div>
           )}
 
-          {!loading && !loadError && filteredJobs.length === 0 && (
+          {!loading && !failed && jobs.length === 0 && (
             <div className="surface-card rounded-xl px-6 py-14 text-center">
               <BriefcaseBusiness className="mx-auto h-6 w-6 text-muted-foreground" />
               <h2 className="mt-4 text-lg font-semibold">No roles match those filters</h2>
               <p className="mt-2 text-muted-foreground">Try a broader search, or send a general application.</p>
-              <Button onClick={() => { setSearch(''); setSectorFilter('all'); setLevelFilter('all'); }} variant="outline" className="mt-6">Clear filters</Button>
+              <Button onClick={list.clearFilters} variant="outline" className="mt-6">Clear filters</Button>
             </div>
           )}
 
-          {!loading && !loadError && (
+          {!loading && !failed && (
             <div className="space-y-3">
-              {filteredJobs.map((job) => {
+              {jobs.map((job) => {
                 const skills = asSkills(job, 'required_skills').slice(0, 5);
                 return (
                   <article key={job.id} className="surface-card rounded-xl p-5 transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-[0_10px_30px_rgba(15,23,42,.07)] sm:p-6">
@@ -170,6 +150,7 @@ const JobListingsPage = () => {
               })}
             </div>
           )}
+          <Pager list={list} label="Role" />
         </section>
       </main>
 

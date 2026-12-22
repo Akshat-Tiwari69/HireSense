@@ -11,9 +11,9 @@ candidate_privacy.py for what is included and what stays.
 import logging
 
 from flask import Blueprint, jsonify, request, send_file
-from flask_jwt_extended import get_jwt_identity, jwt_required
+from flask_jwt_extended import get_jwt_identity
 
-from admin_middleware import require_admin_role
+from permissions import require_permission
 from candidate_privacy import (
     ConfirmationMismatch,
     erase_person,
@@ -31,8 +31,7 @@ def _not_found():
 
 
 @admin_privacy_bp.route('/candidates/<int:candidate_id>/privacy', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:privacy')
 def candidate_privacy_summary(candidate_id):
     try:
         summary = summarize_person(candidate_id)
@@ -45,8 +44,7 @@ def candidate_privacy_summary(candidate_id):
 
 
 @admin_privacy_bp.route('/candidates/<int:candidate_id>/export', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:privacy')
 def export_candidate_data(candidate_id):
     try:
         exported = export_person(
@@ -66,8 +64,7 @@ def export_candidate_data(candidate_id):
 
 
 @admin_privacy_bp.route('/candidates/<int:candidate_id>/erase', methods=['POST'])
-@jwt_required()
-@require_admin_role
+@require_permission('candidates:privacy')
 def erase_candidate_data(candidate_id):
     body = request.get_json(silent=True) or {}
     try:

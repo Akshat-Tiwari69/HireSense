@@ -118,6 +118,9 @@ def test_applicants_never_see_how_a_job_tests_them(monkeypatch):
         def execute(self, *_args):
             pass
 
+        def fetchone(self):
+            return {"count": 1}
+
         def fetchall(self):
             return [{"id": 1, "title": "Analyst", "assessment_settings": {"hire_threshold": 90}}]
 

@@ -16,7 +16,7 @@ approximate (December 2026). Request and response details are in
 | `app.py` | ~360 | Flask app setup: logging and error tracking, JWT config and revocation, blueprint registration, the background task runner and assessment sweep, error handlers, health routes |
 | `run.py` | ~30 | Development server entry point (`python run.py`) |
 | `websocket_server.py` | ~650 | Socket.IO server: authenticated WebRTC signalling routed per staff viewer, `get_ice_servers`, `video_state`; exposes `app_with_socketio` |
-| `auth.py` | ~300 | Login, demo login, current user, token verification, `issue_session()` |
+| `auth.py` | ~370 | Login, demo login, renewing a session, sign-out, current user, token verification, `issue_session()` |
 | `password_routes.py` | ~130 | Forgot, reset and change password under `/api/auth` (#69) |
 | `resume_routes.py` | ~350 | Public application upload (`POST /api/resume/upload`) with the consent record |
 | `interviewer_routes.py` | ~1,150 | Hiring review API (interviewer, recruiter, sector admin): applications, scheduling, results, review, evidence, decisions |
@@ -29,7 +29,7 @@ approximate (December 2026). Request and response details are in
 | `admin_analytics.py` | ~140 | Analytics, database stats, email logs |
 | `admin_audit.py` | ~170 | `GET /api/admin/audit-log`: the audit trail with filters and paging (#71) |
 | `admin_privacy.py` | ~90 | A candidate's data summary, export and erase (#81) |
-| `admin_middleware.py` | ~40 | `require_admin_role`, `require_super_admin_role` |
+| `permissions.py` | ~150 | The permission matrix: `ROLE_PERMISSIONS`, `require_permission()`, `can()`, `sector_scope()` (#84) |
 | `task_routes.py` | ~230 | `GET /api/tasks/<id>`, the admin task list and retry |
 | `ops_routes.py` | ~120 | `GET /api/health/metrics` (loopback only) and `POST /api/client-errors` |
 | `privacy_routes.py` | ~20 | `GET /api/privacy`: the notice version and retention periods |
@@ -106,6 +106,7 @@ the arbiter instead of the worker.
 | `storage_config.py` | ~110 | Private upload root and safe paths inside it |
 | `demo_mode.py` | ~20 | `demo_mode_enabled()` and the demo account emails |
 | `datetime_utils.py` | ~80 | `parse_client_datetime()` (rejects times without an offset) and `resolve_time_zone()` |
+| `listing.py` | ~160 | Paging, search, filters and sorting of every list route: `ListSpec`, `parse_list_query()`, `page_ids()`, `list_response()` |
 | `json_provider.py` | ~20 | JSON responses that write dates as ISO 8601 |
 | `rate_limiter.py` | ~140 | Per-endpoint limits (Flask-Limiter). In memory, or in Redis when `REDIS_URL` is set |
 | `security_headers.py` | ~160 | HTTP security headers, proxy headers, CORS origin validation |
@@ -134,8 +135,9 @@ Creates the Flask app, loads `local.env` (if present) or `.env`, and configures:
   first. Unexpected errors answer 500 with the request's `request_id`.
 - **JWT:** `JWT_SECRET_KEY` (required, validated), HS256, header-only tokens,
   lifetime from `JWT_ACCESS_TOKEN_MINUTES` (default 60). `_is_staff_token_revoked()`
-  rejects tokens whose user was deleted, changed role, or was updated since login
-  (a new password, for example).
+  rejects tokens whose session was signed out, or whose user was deleted, changed
+  role, or was updated since login (a new password, for example). Every token
+  problem answers 401 with a `code`; a database outage answers 503.
 - **Middleware:** CORS, security headers, request logging, rate limiting.
 - **Body limit:** 11 MB (`MAX_REQUEST_BODY_MB`), rejected early by `reject_oversized_request()`.
 - **Startup checks:** invalid `DOCUMENT_PARSE_*`, retention or task settings stop
@@ -255,8 +257,8 @@ scenarios.
 
 ## Admin sub-blueprints
 
-Registered under `/api/admin` by `admin_routes.py`; all require
-`require_admin_role`.
+Registered under `/api/admin` by `admin_routes.py`; each route names its
+permission with `@require_permission` (see [ROLES.md](ROLES.md#permission-matrix)).
 
 | File | Routes |
 |------|--------|
@@ -274,8 +276,7 @@ prefix (its own blueprint, `admin_tasks_bp`).
 
 ## job_routes.py and proctor_routes.py
 
-See [API.md](API.md) for the full route lists. `job_routes.py` defines
-`ROLE_HIERARCHY` and `require_role(min_role)`; recruiters and sector admins
+See [API.md](API.md) for the full route lists. Recruiters and sector admins
 only see their own sector's jobs and people. `POST /match-candidate` queues a
 `candidate_match` task. `proctor_routes.py` restricts every route to the
 `proctor` role and to assessments assigned to the proctor or still unassigned;
@@ -344,7 +345,7 @@ python scripts/run_migration.py --status
 ```
 
 Migrations live in `database/migrations` (`0001_baseline.sql` to
-`0007_question_bank_links.sql`). Each runs once, in order, and is recorded with
+`0009_coding_drafts.sql`). Each runs once, in order, and is recorded with
 its checksum in `schema_migrations`. A database installed before migrations
 were tracked is refused.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a
@@ -383,7 +384,7 @@ suggestion.
 | `find_application_by_resume(resume_path)` | `dict \| None` | The application stored with a resume file |
 | `analysis_state(task_status, task_error)` | `tuple` | `(analysis_status, analysis_error)` for the dashboard |
 | `get_candidate_by_id(candidate_id)` | `dict \| None` | One application with parsed skills |
-| `get_interviewer_candidates(interviewer_id, sector_id=None)` | `list[dict]` | The applications a reviewer can see, with the person's other applications |
+| `list_interviewer_candidates(interviewer_id, query, sector_id=None)` | `(rows, total, summary)` | One page of the applications a reviewer can see, with the person's other applications, and counts over all of them |
 | `shortlist_for_score(score)` | `str` | Bucket a 0-100 match score |
 
 ### assessment_db.py
@@ -409,6 +410,8 @@ Assessment lifecycle, answers, scoring, scheduling, and token access.
 | `get_saved_mcq_answers(assessment_id)` | `dict` | `{question_id: selected_answer}` |
 | `save_coding_submission(assessment_id, problem_id, language, code, test_cases_passed, total_test_cases, test_results, scoring_seconds)` | | Save a scored solution with each case's result |
 | `get_saved_coding_submission(assessment_id)` | `dict \| None` | Latest coding submission |
+| `save_code_draft(assessment_id, problem_id, language, code)` | `None` | Keep unsaved code (#106); never scored |
+| `get_code_drafts(assessment_id)` | `list[dict]` | Drafts newer than the saved solution |
 | `trusted_test_results(document, code, tests_passed, total_tests)` | `list \| None` | Per-case results, only when they match the stored code and counts |
 | `save_psychometric_response(assessment_id, question_id, trait, score, scenario_response)` | | Upsert psychometric response |
 | `get_saved_psychometric_answers(assessment_id)` | `dict` | `{question_id: selected_option_index}` |

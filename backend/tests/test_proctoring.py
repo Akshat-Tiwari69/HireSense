@@ -234,7 +234,8 @@ def _completed_row(**overrides):
 
 def _completed_list(monkeypatch, rows):
     app = _jwt_app()
-    cursor = FakeCursor(fetchall_value=rows)
+    cursor = FakeCursor(fetchone_values=[(1,)], fetchall_value=rows)
+    monkeypatch.setattr(proctor_routes, "page_ids", lambda *_a, **_k: ([4], len(rows)))
     connection = FakeConnection(cursor)
     monkeypatch.setattr(proctor_routes, "get_db", lambda: connection)
     monkeypatch.setattr(proctor_routes, "return_connection", _close_connection)
@@ -245,7 +246,7 @@ def _completed_list(monkeypatch, rows):
     )
 
     assert response.status_code == 200
-    return response.get_json(), cursor.executions[0][0]
+    return response.get_json()["data"], cursor.executions[0][0]
 
 
 def test_completed_assessments_score_sections_like_the_official_result(monkeypatch):
@@ -288,7 +289,7 @@ def test_completed_assessments_leave_out_sections_that_were_not_assigned(monkeyp
 )
 def test_claim_queues_only_show_own_or_unassigned_assessments(monkeypatch, path):
     app = _jwt_app()
-    cursor = FakeCursor()
+    cursor = FakeCursor(fetchone_values=[(0,)])
     connection = FakeConnection(cursor)
     monkeypatch.setattr(proctor_routes, "get_db", lambda: connection)
     monkeypatch.setattr(proctor_routes, "return_connection", _close_connection)
@@ -306,7 +307,7 @@ def test_claim_queues_only_show_own_or_unassigned_assessments(monkeypatch, path)
 
 def test_completed_assessments_only_show_current_proctors_history(monkeypatch):
     app = _jwt_app()
-    cursor = FakeCursor()
+    cursor = FakeCursor(fetchone_values=[(0,)])
     connection = FakeConnection(cursor)
     monkeypatch.setattr(proctor_routes, "get_db", lambda: connection)
     monkeypatch.setattr(proctor_routes, "return_connection", _close_connection)

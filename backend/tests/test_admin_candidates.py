@@ -1,7 +1,7 @@
 """Candidate-management contract tests."""
 
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import admin_candidates
 from flask_jwt_extended import create_access_token
@@ -339,8 +339,8 @@ def test_blank_phone_is_optional_and_candidate_feed_hides_resume_path(monkeypatc
         None,
         4,
         "Backend Engineer",
-    )])
-    monkeypatch.setattr(admin_candidates, "get_connection", lambda: connection)
+    )], row=(1,))
+    monkeypatch.setattr(admin_candidates, "db_connection", lambda: nullcontext(connection))
 
     response = app.test_client().get(
         "/api/admin/absence-of-details",
@@ -369,8 +369,8 @@ def test_all_candidates_feed_hides_resume_path(monkeypatch):
         "Backend Engineer",
         "failed",
         "The file could not be read as a valid PDF or DOCX document.",
-    )])
-    monkeypatch.setattr(admin_candidates, "get_connection", lambda: connection)
+    )], row=(1,))
+    monkeypatch.setattr(admin_candidates, "db_connection", lambda: nullcontext(connection))
 
     response = app.test_client().get(
         "/api/admin/candidates",

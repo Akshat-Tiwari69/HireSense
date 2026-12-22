@@ -119,7 +119,7 @@ const UploadProgress = ({ task }) => {
 };
 
 const BulkUploadTab = ({
-  jobPostings,
+  openRoles,
   bulkFile,
   setBulkFile,
   bulkJobId,
@@ -374,7 +374,7 @@ const BulkUploadTab = ({
                       <SelectValue placeholder="Choose an active role" />
                     </SelectTrigger>
                     <SelectContent position="popper">
-                      {jobPostings.filter((job) => job.status === 'active').map((job) => (
+                      {openRoles.map((job) => (
                         <SelectItem key={job.id} value={String(job.id)}>
                           {job.title} — {job.department || 'General'}
                         </SelectItem>

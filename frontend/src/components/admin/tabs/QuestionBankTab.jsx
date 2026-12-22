@@ -5,6 +5,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../..
 import { Input } from '../../ui/input';
 import { Label } from '../../ui/label';
 import { TabsContent } from '../../ui/tabs';
+import ListSearch from '../../workspace/ListSearch';
+import Pager from '../../workspace/Pager';
 import StatusBadge from '../../workspace/StatusBadge';
 import {
   BookOpen,
@@ -26,8 +28,7 @@ const describeUse = ({ jobs = [], sectors = [] }) => {
 };
 
 const QuestionBankTab = ({
-  questionBanks,
-  qbLoading,
+  list,
   qbUploading,
   qbFile,
   setQbFile,
@@ -35,7 +36,6 @@ const QuestionBankTab = ({
   setQbDescription,
   qbTags,
   setQbTags,
-  fetchQuestionBanks,
   handleQbUpload,
   handleQbDelete,
   handleQbToggle,
@@ -147,33 +147,35 @@ const QuestionBankTab = ({
             <div className="space-y-1.5">
               <div className="flex items-center gap-2">
                 <CardTitle>Question library</CardTitle>
-                <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-600">{questionBanks.length}</Badge>
+                <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-600">{list.total}</Badge>
               </div>
               <CardDescription>Correct the questions, choose which roles use a bank, and activate it.</CardDescription>
             </div>
-            <Button type="button" variant="outline" onClick={fetchQuestionBanks} disabled={qbLoading}>
-              <RefreshCw className={qbLoading ? 'animate-spin' : ''} />
+            <Button type="button" variant="outline" onClick={() => list.reload()} disabled={list.loading}>
+              <RefreshCw className={list.loading ? 'animate-spin' : ''} />
               Refresh
             </Button>
           </CardHeader>
 
           <CardContent className="pt-5">
-            {qbLoading ? (
+            <ListSearch list={list} id="question-bank-search" label="Search question banks" placeholder="Search by file, description or tag" className="mb-5 max-w-md" />
+
+            {list.loading && list.rows.length === 0 ? (
               <div className="flex min-h-56 items-center justify-center text-muted-foreground" role="status">
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" />
                 Loading question banks
               </div>
-            ) : questionBanks.length === 0 ? (
+            ) : list.rows.length === 0 ? (
               <div className="flex min-h-56 flex-col items-center justify-center rounded-lg border border-dashed px-6 text-center">
                 <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                   <BookOpen className="h-5 w-5" />
                 </span>
-                <p className="font-medium text-foreground">No question banks uploaded</p>
+                <p className="font-medium text-foreground">{list.filtered ? 'No question banks match' : 'No question banks uploaded'}</p>
                 <p className="mt-1 text-sm text-muted-foreground">Upload a document to build the shared assessment library.</p>
               </div>
             ) : (
               <div className="space-y-3">
-                {questionBanks.map((questionBank) => (
+                {list.rows.map((questionBank) => (
                   <article key={questionBank.id} className="rounded-xl border bg-card p-4 sm:p-5">
                     <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                       <div className="flex min-w-0 items-start gap-3">
@@ -240,6 +242,7 @@ const QuestionBankTab = ({
                 ))}
               </div>
             )}
+            <Pager list={list} label="Question bank" />
           </CardContent>
         </Card>
       </div>

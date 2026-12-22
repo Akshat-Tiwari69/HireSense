@@ -893,6 +893,7 @@ def test_finalize_scores_and_transitions_every_link_in_one_commit(monkeypatch):
                 "fetchall": [(1, 8), (2, 6)],
             },
             {"contains": "UPDATE assessments", "rowcount": 1},
+            {"contains": "DELETE FROM coding_drafts"},
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
         ],
@@ -914,7 +915,7 @@ def test_finalize_scores_and_transitions_every_link_in_one_commit(monkeypatch):
     assert update_params[5] == "Proceed to HR discussion"
     assert update_params[6] == 3_600
     assert result["time_elapsed_seconds"] == 3_600
-    schedule_update_sql, schedule_update_params = connection.cursor_instance.executions[5]
+    schedule_update_sql, schedule_update_params = connection.cursor_instance.executions[6]
     assert "assessment_id" not in schedule_update_sql
     assert schedule_update_params == (7,)
     assert connection.commits == 1
@@ -957,6 +958,7 @@ def test_finalize_counts_unanswered_assigned_questions_as_zero(monkeypatch):
                 "fetchall": [(1, 10)],
             },
             {"contains": "UPDATE assessments", "rowcount": 1},
+            {"contains": "DELETE FROM coding_drafts"},
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
         ],
@@ -1011,6 +1013,7 @@ def test_staff_views_show_the_section_scores_behind_the_official_result(
             {"contains": "FROM coding_submissions", "fetchone": (submissions, passed)},
             {"contains": "FROM psychometric_responses", "fetchall": []},
             {"contains": "UPDATE assessments", "rowcount": 1},
+            {"contains": "DELETE FROM coding_drafts"},
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
         ],
@@ -1109,6 +1112,7 @@ def test_repeated_finalize_preserves_terminal_candidate_status(monkeypatch):
             {"contains": "FROM mcq_responses", "fetchone": (4, 3)},
             {"contains": "FROM coding_submissions", "fetchone": (1, 7)},
             {"contains": "FROM psychometric_responses", "fetchall": []},
+            {"contains": "DELETE FROM coding_drafts"},
             {"contains": "UPDATE scheduled_assessments", "rowcount": 1},
             {"contains": "UPDATE candidates", "rowcount": 1},
         ],

@@ -20,6 +20,10 @@ from candidate_db import shortlist_for_score
 from db_config import db_connection
 from document_text import SUPPORTED_SUFFIXES, DocumentTextError, read_document
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
+from listing import (
+    ListSpec, list_response, page_ids, parse_list_query, positive_id,
+)
+from permissions import can, require_permission, sector_scope
 from storage_config import get_upload_root
 from psycopg2.extras import RealDictCursor
 
@@ -28,21 +32,6 @@ logger = logging.getLogger(__name__)
 jobs_bp = Blueprint('jobs', __name__)
 
 
-# ============================================================================
-#                           RBAC HELPERS
-# ============================================================================
-
-ROLE_HIERARCHY = {
-    'super_admin': 100,
-    'admin': 90,          # Legacy role — treated same as super_admin
-    'sector_admin': 70,
-    'recruiter': 50,
-    'interviewer': 30,
-    'proctor': 20,
-}
-
-GLOBAL_JOB_ROLES = {'super_admin', 'admin'}
-SECTOR_JOB_ROLES = {'sector_admin', 'recruiter'}
 JOB_STATUSES = {'active', 'paused', 'closed', 'draft'}
 # Resume excerpt length the matcher sees.
 MATCH_RESUME_CHARS = 20_000
@@ -65,52 +54,6 @@ WORK_MODE_ALIASES = {
 
 class ConcurrentJobChangeError(RuntimeError):
     """Raised when matching inputs change while scores are being calculated."""
-
-
-def get_effective_role(claims):
-    """Map legacy 'admin' to 'super_admin' and return the effective role."""
-    role = claims.get('role', 'interviewer')
-    return 'super_admin' if role == 'admin' else role
-
-
-def has_permission(claims, min_role='recruiter'):
-    """Check if the user's role meets the minimum required level."""
-    effective = get_effective_role(claims)
-    required_level = ROLE_HIERARCHY.get(min_role)
-    return (
-        required_level is not None
-        and ROLE_HIERARCHY.get(effective, 0) >= required_level
-    )
-
-
-def require_role(min_role='recruiter'):
-    """Decorator to enforce minimum role."""
-    from functools import wraps
-
-    def decorator(f):
-        @wraps(f)
-        def wrapper(*args, **kwargs):
-            claims = get_jwt()
-            if not has_permission(claims, min_role):
-                return jsonify({
-                    'status': 'error',
-                    'message': f'Access denied. Minimum role required: {min_role}'
-                }), 403
-            return f(*args, **kwargs)
-        return wrapper
-    return decorator
-
-
-def get_user_sector_id(claims):
-    """Get sector_id from JWT claims (if present)."""
-    value = claims.get('sector_id')
-    if value is None:
-        return None
-    try:
-        sector_id = int(value)
-    except (TypeError, ValueError):
-        return None
-    return sector_id if sector_id > 0 else None
 
 
 def _json_body():
@@ -313,18 +256,8 @@ def _is_job_open(job):
     return closes_at > now
 
 
-def _scoped_sector_or_error(claims):
-    role = get_effective_role(claims)
-    if role in GLOBAL_JOB_ROLES:
-        return None
-    sector_id = get_user_sector_id(claims)
-    if role in SECTOR_JOB_ROLES and sector_id is None:
-        raise PermissionError('No sector assigned to your account')
-    return sector_id
-
-
 def _assert_sector_access(entity_sector_id, claims, entity_name):
-    sector_id = _scoped_sector_or_error(claims)
+    sector_id = sector_scope(claims)
     if sector_id is not None and entity_sector_id != sector_id:
         raise PermissionError(f'You can only access {entity_name} in your own sector')
 
@@ -395,8 +328,7 @@ def get_sectors():
 
 
 @jobs_bp.route('/sectors', methods=['POST'])
-@jwt_required()
-@require_role('super_admin')
+@require_permission('sectors:write')
 def create_sector():
     """Create a new sector (super admin only)."""
     try:
@@ -431,8 +363,7 @@ def create_sector():
 
 
 @jobs_bp.route('/sectors/<int:sector_id>', methods=['PUT'])
-@jwt_required()
-@require_role('super_admin')
+@require_permission('sectors:write')
 def update_sector(sector_id):
     """Update a sector."""
     try:
@@ -490,8 +421,7 @@ def update_sector(sector_id):
 
 
 @jobs_bp.route('/sectors/<int:sector_id>', methods=['DELETE'])
-@jwt_required()
-@require_role('super_admin')
+@require_permission('sectors:write')
 def delete_sector(sector_id):
     """Delete a sector."""
     try:
@@ -524,53 +454,59 @@ def delete_sector(sector_id):
 #                      ENHANCED JOB POSTINGS
 # ============================================================================
 
+JOB_POSTINGS = ListSpec(
+    key='j.id',
+    source='job_descriptions j',
+    search=('j.title', 'j.department', 'j.work_mode', 'j.required_skills'),
+    sorts={
+        'created_at': 'j.created_at',
+        'title': 'LOWER(j.title)',
+        'status': 'j.status',
+        'closes_at': 'j.closes_at',
+    },
+    default_sort='created_at',
+    filters={
+        'status': {status: f"j.status = '{status}'" for status in sorted(JOB_STATUSES)},
+        'level': {level: f"j.experience_level = '{level}'" for level in sorted(EXPERIENCE_LEVELS)},
+        'sector_id': (positive_id, 'j.sector_id = %s'),
+    },
+)
+
+
 @jobs_bp.route('/postings', methods=['GET'])
 @jwt_required(optional=True)
 def get_job_postings():
     """
-    Get job postings. Public for candidates (only active), 
-    filtered by sector for sector_admins.
+    One page of job postings (listing.py). Public for candidates (only open
+    ones), limited to their sector for recruiters and sector admins.
     """
     try:
         caller_claims = get_jwt() or {}
-        caller_role = get_effective_role(caller_claims) if caller_claims else None
-        is_job_staff = caller_role in GLOBAL_JOB_ROLES | SECTOR_JOB_ROLES
+        is_job_staff = can(caller_claims, 'jobs:write')
 
-        status_filter = request.args.get('status', 'active')
-        sector_filter = request.args.get('sector_id')
-
+        scoped_sector = sector_scope(caller_claims) if is_job_staff else None
+        args = dict(request.args)
+        # Anyone else sees open roles only; staff ask for the other ones.
+        args['status'] = args.get('status') or 'active'
+        scope, scope_params = (), ()
         if not is_job_staff:
-            status_filter = 'active'
-        elif status_filter != 'all' and status_filter not in JOB_STATUSES:
-            raise ValueError(
-                f'status must be one of: all, {", ".join(sorted(JOB_STATUSES))}'
-            )
-
-        if caller_role in SECTOR_JOB_ROLES:
-            scoped_sector = _scoped_sector_or_error(caller_claims)
-            if sector_filter is not None and _positive_int(sector_filter, 'sector_id') != scoped_sector:
+            args['status'] = 'active'
+            scope = ('(j.closes_at IS NULL OR j.closes_at > CURRENT_TIMESTAMP)',)
+        if scoped_sector is not None:
+            if args.get('sector_id') not in (None, '', 'all', str(scoped_sector)):
                 raise PermissionError('You can only view jobs in your own sector')
-            sector_filter = scoped_sector
-        elif sector_filter is not None:
-            sector_filter = _positive_int(sector_filter, 'sector_id')
+            scope, scope_params = ('j.sector_id = %s',), (scoped_sector,)
+        query = parse_list_query(args, JOB_POSTINGS)
 
-        query = "SELECT j.*, s.name as sector_name FROM job_descriptions j LEFT JOIN sectors s ON j.sector_id = s.id WHERE 1=1"
-        params = []
-
-        if status_filter and status_filter != 'all':
-            query += " AND j.status = %s"
-            params.append(status_filter)
-        if not is_job_staff:
-            query += " AND (j.closes_at IS NULL OR j.closes_at > CURRENT_TIMESTAMP)"
-
-        if sector_filter:
-            query += " AND j.sector_id = %s"
-            params.append(sector_filter)
-
-        query += " ORDER BY j.created_at DESC"
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
-            cursor.execute(query, params)
+            ids, total = page_ids(cursor, JOB_POSTINGS, query, scope=scope, scope_params=scope_params)
+            cursor.execute(
+                "SELECT j.*, s.name as sector_name FROM job_descriptions j "
+                "LEFT JOIN sectors s ON j.sector_id = s.id "
+                "WHERE j.id = ANY(%s::int[]) ORDER BY array_position(%s::int[], j.id)",
+                (ids, ids),
+            )
             jobs = cursor.fetchall()
 
         for job in jobs:
@@ -587,7 +523,7 @@ def get_job_postings():
             if is_job_staff:
                 job['assessment_settings'] = stored_settings(settings)
 
-        return jsonify({'status': 'success', 'data': jobs})
+        return jsonify(list_response(jobs, total, query))
     except ValueError as exc:
         return jsonify({'status': 'error', 'message': str(exc)}), 400
     except PermissionError as exc:
@@ -610,8 +546,7 @@ def _job_changes(current, data):
 
 
 @jobs_bp.route('/postings', methods=['POST'])
-@jwt_required()
-@require_role('recruiter')
+@require_permission('jobs:write')
 def create_job_posting():
     """
     Create a job posting with required + preferred skills.
@@ -622,7 +557,7 @@ def create_job_posting():
         claims = get_jwt()
         user_identity = get_jwt_identity()
         creator_id = _positive_int(user_identity, 'JWT identity')
-        scoped_sector = _scoped_sector_or_error(claims)
+        scoped_sector = sector_scope(claims)
         if scoped_sector is not None:
             requested_sector = data.get('sector_id')
             if requested_sector is not None and requested_sector != scoped_sector:
@@ -684,8 +619,7 @@ def create_job_posting():
 
 
 @jobs_bp.route('/postings/<int:job_id>', methods=['PUT'])
-@jwt_required()
-@require_role('recruiter')
+@require_permission('jobs:write')
 def update_job_posting(job_id):
     """Update a job posting."""
     try:
@@ -706,7 +640,7 @@ def update_job_posting(job_id):
             _assert_sector_access(current.get('sector_id'), claims, 'jobs')
 
             data = _validate_job_data(raw_data, current=current, partial=True)
-            scoped_sector = _scoped_sector_or_error(claims)
+            scoped_sector = sector_scope(claims)
             if scoped_sector is not None and data.get('sector_id', scoped_sector) != scoped_sector:
                 raise PermissionError('You cannot move a job outside your sector')
             if not data:
@@ -748,8 +682,7 @@ def update_job_posting(job_id):
 
 
 @jobs_bp.route('/postings/<int:job_id>', methods=['DELETE'])
-@jwt_required()
-@require_role('recruiter')
+@require_permission('jobs:write')
 def delete_job_posting(job_id):
     """Archive jobs with history; delete only unused drafts."""
     try:
@@ -838,10 +771,9 @@ def get_job_posting_detail(job_id):
             return jsonify({'status': 'error', 'message': 'Job not found'}), 404
 
         claims = get_jwt() or {}
-        role = get_effective_role(claims) if claims else None
-        if role in SECTOR_JOB_ROLES:
+        if can(claims, 'jobs:write'):
             _assert_sector_access(job.get('sector_id'), claims, 'jobs')
-        elif role not in GLOBAL_JOB_ROLES and not _is_job_open(job):
+        elif not _is_job_open(job):
             return jsonify({'status': 'error', 'message': 'Job not found'}), 404
 
         for ts_field in ('created_at', 'updated_at', 'closes_at'):
@@ -1023,8 +955,7 @@ def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
 
 
 @jobs_bp.route('/match-candidate', methods=['POST'])
-@jwt_required()
-@require_role('recruiter')
+@require_permission('matches:review')
 def match_candidate_to_jobs_endpoint():
     """
     Queue AI matching for a specific candidate against all active jobs.
@@ -1040,7 +971,7 @@ def match_candidate_to_jobs_endpoint():
             raise ValueError('A JSON request body is required')
         candidate_id = _positive_int(data.get('candidate_id'), 'candidate_id')
         claims = get_jwt()
-        scoped_sector = _scoped_sector_or_error(claims)
+        scoped_sector = sector_scope(claims)
 
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -1092,13 +1023,12 @@ def match_candidate_to_jobs_endpoint():
 
 
 @jobs_bp.route('/matches/<int:candidate_id>', methods=['GET'])
-@jwt_required()
-@require_role('recruiter')
+@require_permission('matches:review')
 def get_candidate_matches(candidate_id):
     """Get a candidate's job matches; sector staff see only their sector's jobs."""
     try:
         claims = get_jwt()
-        scoped_sector = _scoped_sector_or_error(claims)
+        scoped_sector = sector_scope(claims)
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
             cursor.execute("SELECT sector_id FROM candidates WHERE id = %s", (candidate_id,))
@@ -1178,8 +1108,7 @@ def _application_for_confirmed_match(cursor, candidate_id, job_id, match_score, 
 
 
 @jobs_bp.route('/matches/<int:candidate_id>/<int:job_id>', methods=['PATCH'])
-@jwt_required()
-@require_role('recruiter')
+@require_permission('matches:review')
 def review_candidate_match(candidate_id, job_id):
     """Confirm or reject an automatic candidate-to-job recommendation.
 
@@ -1195,7 +1124,7 @@ def review_candidate_match(candidate_id, job_id):
             raise ValueError('status must be confirmed or rejected')
 
         claims = get_jwt()
-        scoped_sector = _scoped_sector_or_error(claims)
+        scoped_sector = sector_scope(claims)
         reviewer_id = _positive_int(get_jwt_identity(), 'JWT identity')
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -1321,8 +1250,7 @@ def review_candidate_match(candidate_id, job_id):
 
 
 @jobs_bp.route('/postings/<int:job_id>/candidates', methods=['GET'])
-@jwt_required()
-@require_role('recruiter')
+@require_permission('matches:review')
 def get_job_candidates(job_id):
     """Get the matched candidates for a job posting, ranked by score.
 
@@ -1332,7 +1260,7 @@ def get_job_candidates(job_id):
     """
     try:
         claims = get_jwt()
-        scoped_sector = _scoped_sector_or_error(claims)
+        scoped_sector = sector_scope(claims)
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
             cursor.execute("SELECT sector_id FROM job_descriptions WHERE id = %s", (job_id,))
@@ -1378,8 +1306,7 @@ def get_job_candidates(job_id):
 # ============================================================================
 
 @jobs_bp.route('/audit-log', methods=['GET'])
-@jwt_required()
-@require_role('super_admin')
+@require_permission('audit:view')
 def get_audit_log():
     """Recent audit entries as a plain list; GET /api/admin/audit-log filters and pages."""
     from admin_audit import AuditQueryError, fetch_entries, parse_query

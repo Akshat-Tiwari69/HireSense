@@ -4,7 +4,9 @@ Handles staff login and JWT token management. Staff accounts are created only
 through the admin API.
 """
 
-from flask import Blueprint, request, jsonify
+from datetime import datetime, timedelta, timezone
+
+from flask import Blueprint, current_app, request, jsonify
 from flask_jwt_extended import (
     create_access_token,
     jwt_required,
@@ -13,14 +15,18 @@ from flask_jwt_extended import (
 )
 import re
 import logging
+import secrets
 from time import perf_counter
 from functools import lru_cache
 from eventlet import patcher, tpool
 from werkzeug.security import generate_password_hash, check_password_hash
 from demo_mode import DEMO_ACCOUNTS, demo_mode_enabled
+from permissions import ROLE_PERMISSIONS
 from user_db import (
+    DatabaseError,
     get_user_by_email,
     get_user_by_id,
+    revoke_session,
     user_auth_version,
 )
 
@@ -33,8 +39,7 @@ auth_bp = Blueprint('auth', __name__)
 # Email validation pattern
 EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$'
 
-# Valid roles (expanded for RBAC)
-VALID_ROLES = ['interviewer', 'admin', 'proctor', 'super_admin', 'sector_admin', 'recruiter']
+VALID_ROLES = tuple(ROLE_PERMISSIONS)
 
 # Cache compiled regex pattern for validation (avoids recompiling on each request)
 _EMAIL_PATTERN_COMPILED = re.compile(EMAIL_PATTERN)
@@ -89,23 +94,52 @@ def _record_login_timing(request_started, lookup_seconds, verify_seconds):
         )
 
 
-def issue_session(user):
+def session_id(claims):
+    """What names a sign-in across its renewed tokens; tokens issued before #83 have only a jti."""
+    return claims.get('sid') or claims['jti']
+
+
+def session_ends_at(claims):
+    """When the session can no longer be renewed, however active its user is."""
+    signed_in = datetime.fromtimestamp(claims.get('auth_time') or claims['iat'], timezone.utc)
+    return signed_in + current_app.config['STAFF_SESSION_MAX_AGE']
+
+
+def _seconds_left(moment, now):
+    return max(0, int((moment - now).total_seconds()))
+
+
+def issue_session(user, renewing=None):
     """A staff JWT carrying the role/sector claims used for RBAC, and the user it names.
 
     The token is only valid while users.updated_at is unchanged, so any later
-    change to the account (a new password, a new role) ends it.
+    change to the account (a new password, a new role) ends it. `renewing` is the
+    claims of the token it replaces: the new one belongs to the same session, and
+    never outlives the session's limit.
     """
+    now = datetime.now(timezone.utc)
+    if renewing is None:
+        renewing = {'sid': secrets.token_urlsafe(24), 'auth_time': int(now.timestamp())}
+    ends_at = session_ends_at(renewing)
+    expires_at = min(now + current_app.config['JWT_ACCESS_TOKEN_EXPIRES'], ends_at)
+    # Never zero: the JWT library reads that as a token without an expiry.
+    expires_at = max(expires_at, now + timedelta(seconds=1))
     access_token = create_access_token(
         identity=str(user['id']),  # JWT requires a string identity
+        expires_delta=expires_at - now,
         additional_claims={
             'role': user['role'],
             'name': user['name'],
             'sector_id': user.get('sector_id'),
             'user_auth_version': user_auth_version(user),
+            'sid': session_id(renewing),
+            'auth_time': renewing.get('auth_time') or renewing['iat'],
         },
     )
     return {
         'access_token': access_token,
+        'expires_in': _seconds_left(expires_at, now),
+        'session_ends_in': _seconds_left(ends_at, now),
         'user': {
             'id': user['id'],
             'email': user['email'],
@@ -226,6 +260,39 @@ def demo_login():
     return _session_response(user)
 
 
+@auth_bp.route('/refresh', methods=['POST'])
+@jwt_required()
+def refresh_session():
+    """A new token for a session that is still valid.
+
+    The browser asks while its user is active, so only an idle session expires.
+    The token travels in the Authorization header, never in a cookie, so another
+    site cannot trigger this.
+    """
+    try:
+        user = get_user_by_id(get_jwt_identity())
+    except DatabaseError:
+        logger.exception('[AUTH] Could not renew a session')
+        return jsonify({'status': 'error', 'message': 'Could not renew the session.'}), 503
+    if not user:
+        return jsonify({'status': 'error', 'message': 'User not found'}), 404
+    return jsonify({'status': 'success', 'data': issue_session(user, renewing=get_jwt())}), 200
+
+
+@auth_bp.route('/logout', methods=['POST'])
+@jwt_required()
+def logout():
+    """End this session on the server: every token it was given stops working."""
+    claims = get_jwt()
+    try:
+        revoke_session(session_id(claims), session_ends_at(claims))
+    except Exception:
+        logger.exception('[AUTH] Could not record a sign-out')
+        return jsonify({'status': 'error', 'message': 'Could not sign out on the server.'}), 503
+    logger.info('[AUTH] User %s signed out', get_jwt_identity())
+    return jsonify({'status': 'success', 'message': 'Signed out'}), 200
+
+
 @auth_bp.route('/me', methods=['GET'])
 @jwt_required()
 def get_current_user():
@@ -292,14 +359,19 @@ def verify_token():
     try:
         user_id = get_jwt_identity()
         claims = get_jwt()
-        
+        now = datetime.now(timezone.utc)
+
         return jsonify({
             'status': 'success',
             'message': 'Token is valid',
             'data': {
                 'user_id': user_id,
                 'role': claims.get('role'),
-                'name': claims.get('name')
+                'name': claims.get('name'),
+                'expires_in': _seconds_left(
+                    datetime.fromtimestamp(claims['exp'], timezone.utc), now
+                ),
+                'session_ends_in': _seconds_left(session_ends_at(claims), now),
             }
         }), 200
         

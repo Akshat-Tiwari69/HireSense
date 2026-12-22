@@ -95,7 +95,7 @@ application.
 | `auth.py` | Login, demo login, current user, JWT verification |
 | `password_routes.py`, `password_reset.py`, `frontend_url.py` | Forgotten-password links by email and changing your own password |
 | `admin_routes.py` | Composes the admin blueprint from `admin_users.py`, `admin_candidates.py`, `admin_content.py` (bulk upload, AI enhance, question banks), and `admin_analytics.py` |
-| `admin_middleware.py` | Admin and super admin role decorators |
+| `permissions.py` | The one permission matrix: which role may do what, checked by every staff route and Socket.IO |
 | `interviewer_routes.py` | Hiring review API — candidate review, scheduling, results, decisions |
 | `interviewee_routes.py` | Composes the candidate blueprint from `interviewee_session.py` (token verify/start, remaining time), `interviewee_answers.py` (answers, code runs, completion), and `interviewee_monitoring.py` (violations, time sync) |
 | `resume_routes.py` | Public application upload (`/api/resume/upload`) |
@@ -112,6 +112,7 @@ application.
 | `privacy_settings.py`, `privacy_routes.py`, `data_retention.py`, `candidate_privacy.py`, `admin_privacy.py` | The privacy notice version, retention periods and hourly purge, and a candidate's export and erasure |
 | `sitemap_routes.py` | The sitemap of public pages and open roles |
 | `log_setup.py`, `error_tracking.py`, `ops_metrics.py`, `ops_routes.py` | JSON logs with request ids, optional error tracking, the monitor's metrics, browser error reports |
+| `listing.py` | One way to page, search, filter and sort for every list, with a fixed largest page |
 | `calendar_invite.py`, `json_provider.py` | Calendar files for invitations, and ISO 8601 dates in every response |
 | `schema_version.py` | The newest migration this release needs, for the readiness check |
 | `db_config.py` | PostgreSQL connection management and query compatibility |
@@ -233,7 +234,7 @@ src/
 │   └── ErrorBoundary.jsx
 ├── contexts/            # AuthContext (staff session)
 ├── services/            # Axios API client and staff session storage
-├── hooks/               # Toasts, demo mode, job postings, candidate camera stream, face checks
+├── hooks/               # Toasts, demo mode, paged lists, job postings, candidate camera stream, face checks
 ├── lib/                 # Assessment, code drafts, integrity, proctoring, privacy, date helpers
 └── test/                # Vitest setup
 ```
@@ -267,6 +268,10 @@ src/
 
 - HS256 JWTs sent as `Authorization: Bearer` headers; lifetime set by
   `JWT_ACCESS_TOKEN_MINUTES` (default 60, allowed 5–480)
+- Sessions slide: the browser renews the token while its user is active and asks
+  "Stay signed in?" two minutes before an idle session expires. After
+  `STAFF_SESSION_MAX_HOURS` (default 12) everyone signs in again
+- Signing out ends the session on the server (`revoked_sessions`)
 - Tokens are rejected when the account was deleted or updated after login
   (role, password, or any other change), so edits end existing sessions.
   Changing your own password answers with a new token and ends the others
@@ -333,6 +338,7 @@ detector's WebAssembly can compile.
 | Question bank upload | 10 requests/hour |
 | Code run | 30 requests/minute |
 | Coding answer submission | 6/minute and 30/hour per assessment |
+| Coding draft | 10/minute and 240/hour per assessment |
 | Violation report | 120/minute; screenshot evidence 6/minute and 20/hour per assessment |
 | Task status | 120 requests/minute |
 | Browser error report | 10/minute, 60/hour |

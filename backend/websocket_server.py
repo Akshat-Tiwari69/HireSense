@@ -11,10 +11,12 @@ import socketio
 from eventlet.semaphore import Semaphore
 
 from assessment_db import hash_assessment_token
+from auth import session_id
 from db_config import get_connection, return_connection
+from permissions import SECTOR_SCOPED_ROLES, role_can
 from proctoring_ice import ice_configuration
 from security_headers import configured_cors_origins
-from user_db import get_user_by_id, user_auth_version
+from user_db import get_session_user, user_auth_version
 
 
 logger = logging.getLogger(__name__)
@@ -138,17 +140,15 @@ def _verify_interviewer_jwt(token):
             decoded = decode_token(token)
         role = decoded.get("role")
         user_id = _positive_int(decoded.get("sub"))
-        if role not in {
-            "interviewer", "recruiter", "sector_admin", "proctor", "admin", "super_admin"
-        } or user_id is None:
+        if not role_can(role, "proctoring:watch") or user_id is None:
             return None
-        user = get_user_by_id(user_id)
+        user = get_session_user(user_id, session_id(decoded))
         if (
             not user
             or user.get("role") != role
             or decoded.get("user_auth_version") != user_auth_version(user)
             or (
-                role in {"recruiter", "sector_admin"}
+                role in SECTOR_SCOPED_ROLES
                 and user.get("sector_id") is None
             )
         ):
@@ -180,17 +180,16 @@ def _verify_staff_assessment_access(user_id, role, assessment_id):
         assignment = cursor.fetchone()
         if assignment is None:
             return False
-        if role in {"admin", "super_admin"}:
+        if role_can(role, "proctoring:watch_any"):
             return True
-        if role == "interviewer":
-            return assignment[0] == user_id
-        if role in {"recruiter", "sector_admin"}:
-            return (
-                assignment[0] == user_id
-                and assignment[2] is not None
-                and assignment[2] == assignment[3]
+        if not role_can(role, "proctoring:watch"):
+            return False
+        if role_can(role, "candidates:review"):
+            return assignment[0] == user_id and (
+                role not in SECTOR_SCOPED_ROLES
+                or (assignment[2] is not None and assignment[2] == assignment[3])
             )
-        return role == "proctor" and assignment[1] == user_id
+        return assignment[1] == user_id
     except Exception:
         logger.exception("Staff access verification failed for assessment %s", assessment_id)
         return False

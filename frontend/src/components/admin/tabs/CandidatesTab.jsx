@@ -1,12 +1,24 @@
 import { Button } from '../../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
-import { Input } from '../../ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/table';
 import { TabsContent } from '../../ui/tabs';
+import ListFilter from '../../workspace/ListFilter';
+import ListSearch from '../../workspace/ListSearch';
+import Pager from '../../workspace/Pager';
 import ScreeningScore from '../../workspace/ScreeningScore';
 import StatusBadge from '../../workspace/StatusBadge';
-import { Briefcase, Edit, FileArchive, Loader2, RotateCcw, Search, Trash2, UserPlus } from 'lucide-react';
+import { Briefcase, Edit, FileArchive, Loader2, RotateCcw, Trash2, UserPlus } from 'lucide-react';
+
+const STATUS_OPTIONS = [
+  ['all', 'All statuses'],
+  ['applied', 'Applied'],
+  ['pending', 'Pending'],
+  ['absence_of_details', 'Absence of details'],
+  ['under_review', 'Under review'],
+  ['completed', 'Completed'],
+  ['rejected', 'Rejected'],
+  ['hired', 'Hired'],
+];
 
 const scoreClassName = (score) => {
   if (score >= 75) return 'text-emerald-700';
@@ -15,12 +27,7 @@ const scoreClassName = (score) => {
 };
 
 const CandidatesTab = ({
-  filteredCandidates,
-  candidateSearch,
-  setCandidateSearch,
-  candidateStatusFilter,
-  setCandidateStatusFilter,
-  candidateStatuses,
+  list,
   deletingCandidate,
   resettingStatus,
   matchingCandidate,
@@ -41,40 +48,16 @@ const CandidatesTab = ({
 
       <CardContent className="pt-5">
         <div className="mb-5 grid gap-3 md:grid-cols-[minmax(0,1fr)_220px]">
-          <div className="relative">
-            <label htmlFor="candidate-search" className="sr-only">Search candidates</label>
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              id="candidate-search"
-              type="search"
-              placeholder="Search by name, email or role"
-              value={candidateSearch}
-              onChange={(event) => setCandidateSearch(event.target.value)}
-              className="pl-9"
-            />
-          </div>
-          <div>
-            <label htmlFor="candidate-status-filter" className="sr-only">Filter by candidate status</label>
-            <Select value={candidateStatusFilter} onValueChange={setCandidateStatusFilter}>
-              <SelectTrigger id="candidate-status-filter">
-                <SelectValue placeholder="Filter by status" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                {candidateStatuses.map((status) => (
-                  <SelectItem key={status} value={status} className="capitalize">{status.replace(/_/g, ' ')}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <ListSearch list={list} id="candidate-search" label="Search candidates" placeholder="Search by name, email or role" />
+          <ListFilter list={list} name="status" label="Filter by candidate status" options={STATUS_OPTIONS} />
         </div>
 
-        {filteredCandidates.length === 0 ? (
+        {list.rows.length === 0 ? (
           <div className="flex min-h-56 flex-col items-center justify-center rounded-lg border border-dashed px-6 text-center">
             <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">
               <UserPlus className="h-5 w-5" />
             </span>
-            <p className="font-medium text-foreground">No candidates found</p>
+            <p className="font-medium text-foreground">{list.loading ? 'Loading candidates' : 'No candidates found'}</p>
             <p className="mt-1 text-sm text-muted-foreground">Adjust the search or status filter to see more records.</p>
           </div>
         ) : (
@@ -90,7 +73,7 @@ const CandidatesTab = ({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredCandidates.map((candidate) => {
+              {list.rows.map((candidate) => {
                 const matchScore = candidate.match_score || 0;
                 const candidateName = candidate.name || 'Unnamed candidate';
 
@@ -175,6 +158,7 @@ const CandidatesTab = ({
             </TableBody>
           </Table>
         )}
+        <Pager list={list} label="Candidate" />
       </CardContent>
     </Card>
   </TabsContent>

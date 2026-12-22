@@ -25,6 +25,21 @@ versioned; its history is in the merged pull requests.
   corrects and approves the questions before a bank goes live, and sees how often
   each one is answered correctly and how long it takes. A bank uploaded earlier
   is used again once it is attached to a role. Needs database migration 0007.
+- One permission table (`backend/permissions.py`, shown in `docs/ROLES.md`) decides
+  what each staff role may do, for every route and the live video connection. The
+  last super admin can no longer be deleted or given another role.
+- Staff stay signed in while they work: the session renews itself, an idle one asks
+  "Are you still there?" two minutes before it ends, and an ended one returns to
+  the sign-in page with the reason. After 12 hours (`STAFF_SESSION_MAX_HOURS`)
+  everyone signs in again. Signing out now ends the session on the server too.
+  Invalid tokens answer 401 instead of 422. Needs database migration 0008.
+- Every list (candidates, staff, jobs, question banks, emails and the proctor's
+  sessions) loads a page at a time and is searched, filtered and sorted by the
+  server. The address keeps the tab, search and page, so reloading and the back
+  button return to them. Email activity reaches past the latest 100.
+- Code a candidate has typed but not saved is also kept on the server, so they can
+  go on from another device. Drafts are never scored and are removed when the
+  assessment is finished. Needs database migration 0009.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

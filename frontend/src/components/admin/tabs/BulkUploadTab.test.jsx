@@ -25,7 +25,7 @@ const Harness = ({ initialFile = null }) => {
   return (
     <Tabs value="bulk-upload">
       <BulkUploadTab
-        jobPostings={[{ id: 3, title: 'Backend Engineer', department: 'Platform', status: 'active' }]}
+        openRoles={[{ id: 3, title: 'Backend Engineer', department: 'Platform', status: 'active' }]}
         bulkFile={bulkFile}
         setBulkFile={setBulkFile}
         bulkJobId={bulkJobId}

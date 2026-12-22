@@ -5,11 +5,12 @@ Admin user management routes — CRUD for platform users.
 import logging
 import psycopg2
 from flask import Blueprint, request, jsonify
-from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
+from flask_jwt_extended import get_jwt, get_jwt_identity
 import audit_trail
-from db_config import get_connection, return_connection
+from db_config import db_connection, get_connection, return_connection
 from auth import VALID_ROLES, hash_password, validate_email
-from admin_middleware import require_admin_role
+from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
+from permissions import PRIVILEGED_ROLES, SECTOR_SCOPED_ROLES, can, require_permission
 from demo_mode import demo_mode_enabled
 
 logger = logging.getLogger(__name__)
@@ -24,16 +25,26 @@ def staff_accounts_are_read_only_in_demo():
         return jsonify({'status': 'error', 'message': 'Staff accounts are read-only in the demo.'}), 403
     return None
 
-_PRIVILEGED_ROLES = {'admin', 'super_admin'}
-_SECTOR_SCOPED_ROLES = {'recruiter', 'sector_admin'}
+
+def _may_change_admins():
+    return can(get_jwt(), 'admins:manage')
 
 
-def _is_super_admin():
-    return get_jwt().get('role') == 'super_admin'
+def _lock_super_admins(cursor):
+    """The ids of every super admin, locked so two removals cannot both see a spare one."""
+    cursor.execute("SELECT id FROM users WHERE role = 'super_admin' ORDER BY id FOR UPDATE")
+    return {row[0] for row in cursor.fetchall()}
+
+
+def _last_super_admin_response():
+    return jsonify({
+        'status': 'error',
+        'message': 'This is the last super admin. Make someone else a super admin first.',
+    }), 409
 
 
 def _sector_id_for_role(value, role):
-    if role not in _SECTOR_SCOPED_ROLES:
+    if role not in SECTOR_SCOPED_ROLES:
         return None
     try:
         sector_id = int(value)
@@ -44,40 +55,48 @@ def _sector_id_for_role(value, role):
     return sector_id
 
 
+USERS = ListSpec(
+    key='id',
+    source='users',
+    search=('name', 'email'),
+    sorts={'created_at': 'created_at', 'name': 'LOWER(name)', 'email': 'LOWER(email)', 'role': 'role'},
+    default_sort='created_at',
+    default_order='asc',
+    filters={'role': {role: f"role = '{role}'" for role in VALID_ROLES}},
+)
+
+
 @admin_users_bp.route('/users', methods=['GET'])
-@jwt_required()
-@require_admin_role
+@require_permission('users:manage')
 def get_all_users():
-    conn = None
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT id, name, email, role, sector_id, created_at FROM users ORDER BY id"
-        )
-        rows = cursor.fetchall()
-
-        users = [{
-            'id': row[0],
-            'name': row[1],
-            'email': row[2],
-            'role': row[3],
-            'sector_id': row[4],
-            'created_at': row[5]
-        } for row in rows]
-
-        return jsonify({'status': 'success', 'data': users}), 200
+        query = parse_list_query(request.args, USERS)
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            ids, total = page_ids(cursor, USERS, query)
+            cursor.execute(
+                "SELECT id, name, email, role, sector_id, created_at FROM users "
+                "WHERE id = ANY(%s::int[]) ORDER BY array_position(%s::int[], id)",
+                (ids, ids),
+            )
+            rows = cursor.fetchall()
+    except ListQueryError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
     except Exception:
-        logger.exception("Could not list staff accounts")
+        logger.exception("[ADMIN ERROR] Failed to fetch users")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
-    finally:
-        if conn:
-            return_connection(conn)
+    return jsonify(list_response([{
+        'id': row[0],
+        'name': row[1],
+        'email': row[2],
+        'role': row[3],
+        'sector_id': row[4],
+        'created_at': row[5],
+    } for row in rows], total, query)), 200
 
 
 @admin_users_bp.route('/users', methods=['POST'])
-@jwt_required()
-@require_admin_role
+@require_permission('users:manage')
 def create_user():
     conn = None
     try:
@@ -109,7 +128,7 @@ def create_user():
         if role not in VALID_ROLES:
             return jsonify({'status': 'error', 'message': 'Invalid role'}), 400
 
-        if role in _PRIVILEGED_ROLES and not _is_super_admin():
+        if role in PRIVILEGED_ROLES and not _may_change_admins():
             return jsonify({
                 'status': 'error',
                 'message': 'Only super admins can create privileged users'
@@ -174,8 +193,7 @@ def create_user():
 
 
 @admin_users_bp.route('/users/<int:user_id>', methods=['PUT'])
-@jwt_required()
-@require_admin_role
+@require_permission('users:manage')
 def update_user(user_id):
     conn = None
     try:
@@ -192,6 +210,8 @@ def update_user(user_id):
 
         conn = get_connection()
         cursor = conn.cursor()
+        removing_role = 'role' in data and data['role'] != 'super_admin'
+        super_admins = _lock_super_admins(cursor) if removing_role and _may_change_admins() else set()
         cursor.execute(
             "SELECT role, sector_id, name, email FROM users WHERE id = %s FOR UPDATE",
             (user_id,),
@@ -199,7 +219,7 @@ def update_user(user_id):
         target = cursor.fetchone()
         if not target:
             return jsonify({'status': 'error', 'message': 'User not found'}), 404
-        if target[0] in _PRIVILEGED_ROLES and not _is_super_admin():
+        if target[0] in PRIVILEGED_ROLES and not _may_change_admins():
             return jsonify({
                 'status': 'error',
                 'message': 'Only super admins can modify privileged users'
@@ -223,11 +243,13 @@ def update_user(user_id):
             if not isinstance(data['role'], str) or data['role'].strip().lower() not in VALID_ROLES:
                 return jsonify({'status': 'error', 'message': 'Invalid role'}), 400
             requested_role = data['role'].strip().lower()
-            if requested_role in _PRIVILEGED_ROLES and not _is_super_admin():
+            if requested_role in PRIVILEGED_ROLES and not _may_change_admins():
                 return jsonify({
                     'status': 'error',
                     'message': 'Only super admins can assign privileged roles'
                 }), 403
+            if requested_role != 'super_admin' and super_admins == {user_id}:
+                return _last_super_admin_response()
             field_names.append('role')
             values.append(requested_role)
         else:
@@ -297,8 +319,7 @@ def update_user(user_id):
 
 
 @admin_users_bp.route('/users/<int:user_id>', methods=['DELETE'])
-@jwt_required()
-@require_admin_role
+@require_permission('users:manage')
 def delete_user(user_id):
     conn = None
     try:
@@ -309,6 +330,7 @@ def delete_user(user_id):
         conn = get_connection()
         cursor = conn.cursor()
 
+        super_admins = _lock_super_admins(cursor) if _may_change_admins() else set()
         cursor.execute(
             "SELECT role, name, email FROM users WHERE id = %s FOR UPDATE", (user_id,)
         )
@@ -318,11 +340,13 @@ def delete_user(user_id):
             return jsonify({'status': 'error', 'message': 'User not found'}), 404
 
         user_role = user[0]
-        if user_role in _PRIVILEGED_ROLES and not _is_super_admin():
+        if user_role in PRIVILEGED_ROLES and not _may_change_admins():
             return jsonify({
                 'status': 'error',
                 'message': 'Only super admins can delete privileged users'
             }), 403
+        if super_admins == {user_id}:
+            return _last_super_admin_response()
 
         logger.warning(
             "[ADMIN ACTION] user %s deleting user %s with role %s",

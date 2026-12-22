@@ -232,6 +232,14 @@ def _assessments(cursor, ids):
             """,
             (assessment_ids,),
         ),
+        "coding_drafts": _rows(
+            cursor,
+            """
+            SELECT assessment_id, problem_id, language, code, updated_at
+            FROM coding_drafts WHERE assessment_id = ANY(%s) ORDER BY id
+            """,
+            (assessment_ids,),
+        ),
         "work_style": _rows(
             cursor,
             """

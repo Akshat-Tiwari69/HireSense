@@ -1,8 +1,10 @@
 """Application-level smoke and health-contract tests."""
 
 import logging
+from datetime import timedelta
 
 import pytest
+from flask_jwt_extended import create_access_token
 
 import app as app_module
 import schema_version
@@ -211,8 +213,8 @@ def test_unreadable_schema_version_only_blocks_a_release_that_needs_a_migration(
 def test_staff_token_is_revoked_when_role_changes(monkeypatch):
     monkeypatch.setattr(
         app_module,
-        "get_user_by_id",
-        lambda _user_id: {
+        "get_session_user",
+        lambda _user_id, _session_id: {
             "role": "interviewer",
             "updated_at": "2026-07-13T04:00:00+00:00",
         },
@@ -220,6 +222,7 @@ def test_staff_token_is_revoked_when_role_changes(monkeypatch):
 
     assert app_module._is_staff_token_revoked({
         "sub": "7",
+        "jti": "session",
         "role": "admin",
         "user_auth_version": "2026-07-13T04:00:00+00:00",
     }) is True
@@ -228,8 +231,8 @@ def test_staff_token_is_revoked_when_role_changes(monkeypatch):
 def test_staff_token_is_revoked_after_user_update(monkeypatch):
     monkeypatch.setattr(
         app_module,
-        "get_user_by_id",
-        lambda _user_id: {
+        "get_session_user",
+        lambda _user_id, _session_id: {
             "role": "admin",
             "updated_at": "2026-07-13T05:00:00+00:00",
         },
@@ -237,9 +240,54 @@ def test_staff_token_is_revoked_after_user_update(monkeypatch):
 
     assert app_module._is_staff_token_revoked({
         "sub": "7",
+        "jti": "session",
         "role": "admin",
         "user_auth_version": "2026-07-13T04:00:00+00:00",
     }) is True
+
+
+def test_a_database_outage_does_not_look_like_an_ended_session(monkeypatch):
+    def unreachable(_user_id, _session_id):
+        raise app_module.DatabaseError("connection refused")
+
+    monkeypatch.setattr(app_module, "get_session_user", unreachable)
+    monkeypatch.setitem(app.config, "JWT_SKIP_USER_VERSION_CHECK", False)
+    with app.app_context():
+        token = create_access_token(identity="7", additional_claims={"role": "admin"})
+
+    response = app.test_client().get(
+        "/api/auth/verify", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert response.status_code == 503
+
+
+@pytest.mark.parametrize("header, code", [
+    ({}, "token_missing"),
+    ({"Authorization": "Bearer not.a.token"}, "token_invalid"),
+    ({"Authorization": "Bearer nonsense"}, "token_invalid"),
+    ({"Authorization": "Basic abc"}, "token_missing"),
+])
+def test_every_bad_token_answers_401_in_one_shape(header, code):
+    response = app.test_client().get("/api/auth/verify", headers=header)
+
+    assert response.status_code == 401
+    body = response.get_json()
+    assert (body["status"], body["code"]) == ("error", code)
+    assert body["message"]
+
+
+def test_an_expired_token_answers_401_with_its_own_code():
+    with app.app_context():
+        token = create_access_token(
+            identity="7", expires_delta=timedelta(seconds=-5), additional_claims={"role": "admin"}
+        )
+
+    response = app.test_client().get(
+        "/api/auth/verify", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert (response.status_code, response.get_json()["code"]) == (401, "token_expired")
 
 
 def test_api_dates_are_iso_8601():

@@ -65,6 +65,8 @@ export default defineConfig({
         CORS_ORIGINS: FRONTEND,
         DEMO_MODE: 'true',
         CODE_RUNNER_ENABLED: 'false',
+        // As in production behind Caddy: a test can come from its own address (staff-session.spec.js).
+        TRUST_PROXY_HOPS: '1',
         OPENAI_API_KEY: '',
         UPLOAD_FOLDER: process.env.E2E_UPLOAD_FOLDER || path.join(os.tmpdir(), 'hiresense-e2e-uploads'),
         PYTHONDONTWRITEBYTECODE: '1',

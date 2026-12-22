@@ -18,9 +18,12 @@ roles work together in the hiring pipeline.
 | **Candidate** | None (token link) | Assessment page (`/assessment`) | Apply and take the assessment |
 
 `sector_admin` and `recruiter` accounts must have a `sector_id`; the database
-enforces this. For job and sector permissions the backend treats `admin` as
-`super_admin` and uses this order: `super_admin` (100) > `admin` (90) >
-`sector_admin` (70) > `recruiter` (50) > `interviewer` (30) > `proctor` (20).
+enforces this. What each role may do is one table in `backend/permissions.py`;
+see [Permission Matrix](#permission-matrix).
+
+`admin` is a role of its own, not another name for `super_admin`. It can do
+everything a super admin can except create, edit or delete `admin` and
+`super_admin` accounts.
 
 Each workspace is limited to its own roles. Admins use the Admin Dashboard only;
 the hiring dashboard is for interviewers, recruiters, and sector admins; the
@@ -41,6 +44,7 @@ system-wide analytics and logs.
 ### User Management (Users tab)
 - View, create, edit, and delete staff accounts
 - Only a super admin can create, edit, or delete `admin` and `super_admin` accounts
+- The last super admin cannot be deleted or given another role
 
 ### Candidate Management (Candidates tab)
 - View all candidates with AI analysis, match scores, and status. Each row is
@@ -241,6 +245,39 @@ take the assessment through an emailed, time-limited link.
 | Email logs | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Audit trail | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Change own password | ✅ | ✅ | ✅ | ✅ | ❌ |
+
+---
+
+## Permission Matrix
+
+Every staff route and the live video connection check one of these permissions.
+The table is a copy of `backend/permissions.py`, and a test fails when they
+differ. Recruiters and sector admins only reach records in their own sector,
+interviewers and proctors only the assessments assigned to them.
+
+| Permission | Allows | `super_admin` | `admin` | `sector_admin` | `recruiter` | `interviewer` | `proctor` |
+|---|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| `users:manage` | View, create, edit and delete staff accounts | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `admins:manage` | Create, edit and delete admin and super admin accounts | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `candidates:manage` | List, edit, delete and reset every candidate | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `candidates:privacy` | See, export and erase a candidate's personal data | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `candidates:import` | Bulk upload resumes | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `candidates:review` | Review candidates, their resumes and results | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ |
+| `candidates:decide` | Reject a candidate or record the hiring decision | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ |
+| `assessments:schedule` | Schedule, move, cancel and resend assessments | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ |
+| `jobs:write` | Create, edit and delete job postings; see drafts and closed ones | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
+| `jobs:enhance` | Rewrite a job description with AI | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `matches:review` | Run and review candidate and job matches | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
+| `sectors:write` | Create, edit and delete sectors | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `question_banks:manage` | Upload, review, attach and delete question banks | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `proctoring:view` | See proctoring lists, events, screenshots and statistics | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| `proctoring:record` | Claim an assessment and record its verdict | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| `proctoring:watch` | Watch the live video of an assigned assessment | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `proctoring:watch_any` | Watch the live video of any assessment | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `analytics:view` | See analytics and database statistics | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `email_logs:view` | See the email log | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `audit:view` | See the audit trail | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| `tasks:manage` | See and retry every background task | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 
 ---
 

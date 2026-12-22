@@ -250,7 +250,7 @@ def test_the_assigned_proctor_records_a_verdict_and_every_change_is_audited(worl
     completed = world["client"].get(
         "/api/proctor/completed-assessments", headers=world["headers"]("proctor")
     ).get_json()
-    assert [(row["id"], row["verdict"]) for row in completed] == [(assessment_id, "clear")]
+    assert [(row["id"], row["verdict"]) for row in completed["data"]] == [(assessment_id, "clear")]
 
 
 @pytest.mark.parametrize(

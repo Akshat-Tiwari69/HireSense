@@ -4,6 +4,9 @@ import { Button } from '../../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/table';
 import { TabsContent } from '../../ui/tabs';
+import ListFilter from '../../workspace/ListFilter';
+import ListSearch from '../../workspace/ListSearch';
+import Pager from '../../workspace/Pager';
 import StatusBadge from '../../workspace/StatusBadge';
 import {
   Briefcase,
@@ -24,6 +27,14 @@ const scoreClassName = (score) => {
   return 'text-red-700';
 };
 
+const STATUS_OPTIONS = [
+  ['all', 'All statuses'],
+  ['active', 'Active'],
+  ['paused', 'Paused'],
+  ['closed', 'Closed'],
+  ['draft', 'Draft'],
+];
+
 // How a matched person relates to the role whose matches are listed.
 const describeApplication = (candidate, jobId) => {
   const appliedJobId = candidate.applied_job_id;
@@ -40,14 +51,14 @@ const describeApplication = (candidate, jobId) => {
 // can add sectors; recruiters and sector admins get `sectorName`, the one
 // sector the server limits them to.
 const JobPostingsTab = ({
-  jobPostings,
+  list,
   sectors = [],
   sectorName = null,
-  jobsLoading = false,
   expandedJob,
   setExpandedJob,
   deletingJob,
   selectedJobForCandidates,
+  selectedJobTitle = null,
   jobCandidates,
   setSectorModalOpen,
   openCreateJob,
@@ -58,7 +69,6 @@ const JobPostingsTab = ({
   reviewingMatch,
 }) => {
   const canManageSectors = typeof setSectorModalOpen === 'function';
-  const selectedJob = jobPostings.find((job) => job.id === selectedJobForCandidates);
   const matchesRef = useRef(null);
 
   // The matches open below the list, so bring them into view.
@@ -107,17 +117,26 @@ const JobPostingsTab = ({
             </div>
           ) : null}
 
-          {jobsLoading && jobPostings.length === 0 ? (
+          <div className="mb-5 grid gap-3 md:grid-cols-[minmax(0,1fr)_220px]">
+            <ListSearch list={list} id="role-search" label="Search roles" placeholder="Search by title, department or skill" />
+            <ListFilter list={list} name="status" label="Filter by role status" options={STATUS_OPTIONS} />
+          </div>
+
+          {list.loading && list.rows.length === 0 ? (
             <p className="flex min-h-56 items-center justify-center text-sm text-muted-foreground" role="status">
               Loading roles
             </p>
-          ) : jobPostings.length === 0 ? (
+          ) : list.rows.length === 0 ? (
             <div className="flex min-h-56 flex-col items-center justify-center rounded-lg border border-dashed px-6 text-center">
               <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                 <Briefcase className="h-5 w-5" />
               </span>
-              <p className="font-medium text-foreground">No roles have been created</p>
-              <p className="mt-1 max-w-md text-sm text-muted-foreground">Create a role with required skills to begin matching candidates.</p>
+              <p className="font-medium text-foreground">{list.filtered ? 'No roles match' : 'No roles have been created'}</p>
+              <p className="mt-1 max-w-md text-sm text-muted-foreground">
+                {list.filtered
+                  ? 'Try a different search or status.'
+                  : 'Create a role with required skills to begin matching candidates.'}
+              </p>
             </div>
           ) : (
             <Table className="min-w-[1040px]" aria-label="Job postings">
@@ -134,7 +153,7 @@ const JobPostingsTab = ({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {jobPostings.map((job) => {
+                {list.rows.map((job) => {
                   const isExpanded = expandedJob === job.id;
                   const employmentType = (job.employment_type || 'full-time').replace('-', ' ');
                   const experienceLevel = job.experience_level || 'mid';
@@ -273,6 +292,8 @@ const JobPostingsTab = ({
             </Table>
           )}
 
+          <Pager list={list} label="Role" />
+
           {selectedJobForCandidates ? (
             <section
               ref={matchesRef}
@@ -283,7 +304,7 @@ const JobPostingsTab = ({
               <div className="mb-4">
                 <h3 id="matched-candidates-heading" className="font-semibold text-foreground">Matched candidates</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {selectedJob ? `Results for ${selectedJob.title}.` : `Results for role ID ${selectedJobForCandidates}.`}
+                  {selectedJobTitle ? `Results for ${selectedJobTitle}.` : `Results for role ID ${selectedJobForCandidates}.`}
                   {' '}Confirming someone who applied for another role adds a separate application for this role.
                 </p>
               </div>

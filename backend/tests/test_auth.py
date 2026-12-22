@@ -1,7 +1,11 @@
 """Unit and request-validation tests for authentication."""
 
 import logging
+from datetime import datetime, timezone
+
 import pytest
+
+from flask_jwt_extended import create_access_token
 
 import auth
 from auth import hash_password, validate_email, verify_password
@@ -39,10 +43,34 @@ def test_public_staff_registration_is_not_available():
     assert response.status_code == 404
 
 
-def test_noop_logout_endpoint_is_not_exposed():
-    response = app.test_client().post("/api/auth/logout")
+def test_signing_out_ends_the_session_the_token_belongs_to(monkeypatch):
+    ended = []
+    monkeypatch.setattr(auth, "revoke_session", lambda *args: ended.append(args))
+    client = app.test_client()
+    assert client.post("/api/auth/logout").status_code == 401
+    with app.app_context():
+        token = create_access_token(
+            identity="7", additional_claims={"role": "admin", "sid": "one", "auth_time": 1_800_000_000}
+        )
 
-    assert response.status_code == 404
+    response = client.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    assert ended == [("one", datetime.fromtimestamp(1_800_000_000 + 12 * 3600, timezone.utc))]
+
+
+def test_a_sign_out_that_could_not_be_recorded_says_so(monkeypatch):
+    def unreachable(*_args):
+        raise auth.DatabaseError("connection refused")
+
+    monkeypatch.setattr(auth, "revoke_session", unreachable)
+    monkeypatch.setattr(auth, "get_user_by_id", unreachable)
+    with app.app_context():
+        token = create_access_token(identity="7", additional_claims={"role": "admin"})
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert app.test_client().post("/api/auth/logout", headers=headers).status_code == 503
+    assert app.test_client().post("/api/auth/refresh", headers=headers).status_code == 503
 
 
 @pytest.mark.parametrize(
