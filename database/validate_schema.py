@@ -611,12 +611,85 @@ def _validate_proctoring_verdicts(cursor, check_violation, unique_violation) -> 
         raise ValidationError("deleting a candidate left its proctoring verdict behind")
 
 
+def _validate_assessment_settings(cursor, check_violation) -> None:
+    """Elapsed time stops at the assessment's own limit (migration 0006)."""
+
+    cursor.execute(
+        "INSERT INTO candidates (name, email, phone, resume_path) "
+        "VALUES ('Timed', 'timed@example.invalid', '0', '/dev/null') RETURNING id"
+    )
+    candidate = cursor.fetchone()[0]
+    for settings, limit in ((None, 3600), ('{"duration_minutes": 90}', 5400)):
+        # The release before 0006 names no settings, which means 60 minutes.
+        cursor.execute(
+            "INSERT INTO assessments (candidate_id, assessment_settings, time_elapsed_seconds) "
+            "VALUES (%s, %s, %s) RETURNING id",
+            (candidate, settings, limit),
+        )
+        assessment = cursor.fetchone()[0]
+        try:
+            cursor.execute(
+                "UPDATE assessments SET time_elapsed_seconds = %s WHERE id = %s",
+                (limit + 1, assessment),
+            )
+        except check_violation:
+            continue
+        raise ValidationError(f"assessments accepted more than {limit} seconds")
+    try:
+        cursor.execute(
+            "INSERT INTO assessments (candidate_id, assessment_settings) VALUES (%s, '[]')",
+            (candidate,),
+        )
+    except check_violation:
+        pass
+    else:
+        raise ValidationError("assessments accepted settings that are not an object")
+    cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate,))
+
+
+def _validate_question_bank_links(cursor, check_violation, unique_violation) -> None:
+    """A link names one job or one sector, once, and goes with either (migration 0007)."""
+
+    cursor.execute("INSERT INTO sectors (name) VALUES ('Linked sector') RETURNING id")
+    sector = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO job_descriptions (title, description, required_skills) "
+        "VALUES ('Linked job', 'x', '[]') RETURNING id"
+    )
+    job = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO custom_question_bank (original_filename, file_path, questions_text) "
+        "VALUES ('linked.pdf', '/dev/null', 'x') RETURNING id"
+    )
+    bank = cursor.fetchone()[0]
+    insert = "INSERT INTO question_bank_links (bank_id, job_id, sector_id) VALUES (%s, %s, %s)"
+    cursor.execute(insert, (bank, job, None))
+    cursor.execute(insert, (bank, None, sector))
+    for problem, target, error in (
+        ("a link to nothing", (None, None), check_violation),
+        ("a link to a job and a sector", (job, sector), check_violation),
+        ("the same job twice", (job, None), unique_violation),
+        ("the same sector twice", (None, sector), unique_violation),
+    ):
+        try:
+            cursor.execute(insert, (bank, *target))
+        except error:
+            continue
+        raise ValidationError(f"question_bank_links accepted {problem}")
+    cursor.execute("DELETE FROM job_descriptions WHERE id = %s", (job,))
+    cursor.execute("DELETE FROM sectors WHERE id = %s", (sector,))
+    if _query_scalar(cursor, "SELECT COUNT(*) FROM question_bank_links") != 0:
+        raise ValidationError("deleting a job or a sector left its question bank links behind")
+    cursor.execute("DELETE FROM custom_question_bank WHERE id = %s", (bank,))
+
+
 def validate_against_postgres(database_url: str, found: tuple) -> None:
     """Run the schema on real PostgreSQL.
 
     schema_postgres.sql twice (idempotence), the contract, the
     one-application-per-job rules, the background task constraints, the
-    shape of stored coding test results and the proctor verdict rules.
+    shape of stored coding test results, the proctor verdict rules, the
+    per-assessment time limit and the question bank links.
     """
 
     try:
@@ -658,6 +731,10 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
             _validate_background_tasks(cursor, errors.CheckViolation)
             _validate_coding_test_results(cursor, errors.CheckViolation)
             _validate_proctoring_verdicts(
+                cursor, errors.CheckViolation, errors.UniqueViolation
+            )
+            _validate_assessment_settings(cursor, errors.CheckViolation)
+            _validate_question_bank_links(
                 cursor, errors.CheckViolation, errors.UniqueViolation
             )
 

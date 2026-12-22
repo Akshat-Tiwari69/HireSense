@@ -34,11 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from assessment_db import (  # noqa: E402
-    MCQ_SCORE_WEIGHT,
-    TECHNICAL_SCORE_WEIGHT,
-    _recommendation_for_score,
-)
+import assessment_settings  # noqa: E402
 from mcq_answers import resolve_correct_letter  # noqa: E402
 
 
@@ -102,6 +98,7 @@ def plan_rescore(
     overall_score: float | None = None,
     recommendation: str | None = None,
     final_decision: str | None = None,
+    settings: dict | None = None,
 ) -> RescorePlan | None:
     """Return what re-grading would change for one assessment, or None."""
     if isinstance(questions_data, str):
@@ -137,25 +134,31 @@ def plan_rescore(
     plan.mcq_after = _mcq_percent(correct_after, len(mcq_questions))
     plan.final_decision = final_decision
     if status == "completed" and technical_score is not None and overall_score is not None:
-        weight = MCQ_SCORE_WEIGHT if is_technical_role else 1.0
+        # The scores move by the re-graded answers' share alone, with the
+        # weights this assessment was scored with.
+        scoring = assessment_settings.stored_settings(settings)
         plan.technical_before = float(technical_score)
         plan.technical_after = _clamp(
-            plan.technical_before + (plan.mcq_after - plan.mcq_before) * weight
+            plan.technical_before + assessment_settings.technical_score(
+                scoring, plan.mcq_after - plan.mcq_before, 0.0, is_technical_role
+            )
         )
         plan.overall_before = float(overall_score)
         plan.overall_after = _clamp(
             plan.overall_before
-            + (plan.technical_after - plan.technical_before) * TECHNICAL_SCORE_WEIGHT
+            + assessment_settings.overall_score(
+                scoring, plan.technical_after - plan.technical_before, 0.0
+            )
         )
         plan.recommendation_before = recommendation
-        plan.recommendation = _recommendation_for_score(plan.overall_after)
+        plan.recommendation = assessment_settings.recommendation(scoring, plan.overall_after)
     return plan
 
 
 _ASSESSMENT_QUERY = """
     SELECT a.id, a.status, a.questions_data, COALESCE(sa.is_technical_role, TRUE),
            a.technical_score, a.overall_score, a.automated_recommendation,
-           a.final_decision
+           a.final_decision, a.assessment_settings
     FROM assessments a
     LEFT JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
     WHERE a.id = %s
@@ -169,7 +172,7 @@ def _plan_for(cursor, assessment_id: int, *, lock: bool) -> RescorePlan | None:
         return None
     (
         _id, status, questions_data, is_technical, technical, overall,
-        recommendation, final_decision,
+        recommendation, final_decision, settings,
     ) = row
     cursor.execute(
         "SELECT question_id, selected_answer, is_correct FROM mcq_responses "
@@ -186,6 +189,7 @@ def _plan_for(cursor, assessment_id: int, *, lock: bool) -> RescorePlan | None:
         overall_score=overall,
         recommendation=recommendation,
         final_decision=final_decision,
+        settings=settings,
     )
 
 

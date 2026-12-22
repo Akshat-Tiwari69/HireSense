@@ -25,7 +25,6 @@ from storage_config import get_upload_subdirectory
 logger = logging.getLogger(__name__)
 interviewee_monitoring_bp = Blueprint("interviewee_monitoring", __name__)
 
-ASSESSMENT_DURATION_SECONDS = 3_600
 MAX_SCREENSHOT_BYTES = 300 * 1024
 MAX_SCREENSHOTS_PER_ASSESSMENT = 12
 MAX_SCREENSHOT_TOTAL_BYTES = 3 * 1024 * 1024
@@ -244,10 +243,11 @@ def sync_assessment_time(assessment_id):
             submitted_elapsed = int(submitted_elapsed)
         except (TypeError, ValueError):
             return jsonify({"status": "error", "message": "time_elapsed_seconds must be an integer"}), 400
-        if not 0 <= submitted_elapsed <= ASSESSMENT_DURATION_SECONDS:
+        time_limit = assessment["duration_seconds"]
+        if not 0 <= submitted_elapsed <= time_limit:
             return jsonify({
                 "status": "error",
-                "message": f"time_elapsed_seconds must be between 0 and {ASSESSMENT_DURATION_SECONDS}",
+                "message": f"time_elapsed_seconds must be between 0 and {time_limit}",
             }), 400
 
         current_elapsed = int(get_assessment_time_elapsed(assessment_id) or 0)
@@ -255,7 +255,7 @@ def sync_assessment_time(assessment_id):
         if authoritative_elapsed != current_elapsed:
             update_assessment_time_elapsed(assessment_id, authoritative_elapsed)
 
-        remaining = max(0, ASSESSMENT_DURATION_SECONDS - authoritative_elapsed)
+        remaining = max(0, time_limit - authoritative_elapsed)
         return jsonify({
             "status": "success",
             "message": "Time synced",

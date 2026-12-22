@@ -153,7 +153,7 @@ const Timeline = ({ events, total, startedAt }) => {
 
 // What was flagged during the session and the proctor's verdict, for the
 // reviewer to weigh before deciding (#66).
-const IntegritySummary = ({ integrity, startedAt }) => {
+const IntegritySummary = ({ integrity, startedAt, proctored = true }) => {
   if (!integrity) return null;
   const events = Array.isArray(integrity.events) ? integrity.events : [];
   return (
@@ -164,6 +164,11 @@ const IntegritySummary = ({ integrity, startedAt }) => {
           Integrity
         </h3>
       </div>
+      {proctored ? null : (
+        <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Proctoring was off for this role, so nothing was monitored during this session.
+        </p>
+      )}
       <div className="grid gap-5 lg:grid-cols-[1.1fr_1fr]">
         <VerdictCard verdict={integrity.verdict} proctorAssigned={integrity.proctor_assigned} />
         <EventCounts integrity={integrity} />

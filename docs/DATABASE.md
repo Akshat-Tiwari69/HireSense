@@ -1,7 +1,7 @@
 # Database schema
 
 HireSense uses PostgreSQL (including Supabase-hosted PostgreSQL) through the
-Flask backend. The canonical contract contains exactly 16 application tables.
+Flask backend. The canonical contract contains exactly 17 application tables.
 [`database/schema_contract.py`](../database/schema_contract.py) is the
 machine-readable source of truth; this document explains its data model.
 
@@ -59,9 +59,9 @@ values.
 | `sectors` | Organizational access scopes | `id`, `name`, `description`, `email_alias`, `created_at`, `updated_at` |
 | `users` | Staff authentication and RBAC | `id`, `email`, `password_hash`, `role`, `name`, `sector_id`, `created_at`, `updated_at` |
 | `candidates` | One application: a person (by email) applying for one job, with resume analysis and match summary | `id`, `name`, `email`, `phone`, `resume_path`, `parsed_skills`, `years_experience`, `education`, `match_score`, `shortlist_status`, `pros`, `cons`, `status`, `created_at`, `updated_at`, `best_match_job_id`, `sector_id`, `applied_job_id` |
-| `job_descriptions` | Job postings and matching requirements | `id`, `title`, `description`, `required_skills`, `min_experience`, `department`, `work_mode`, `created_at`, `updated_at`, `sector_id`, `status`, `preferred_skills`, `salary_range`, `employment_type`, `experience_level`, `closes_at`, `created_by`, `max_experience`, `role_complexity_level` |
-| `scheduled_assessments` | Invitation, assignment, question cache, and scheduling lifecycle | `id`, `candidate_id`, `interviewer_id`, `scheduled_time`, `status`, `created_at`, `updated_at`, `access_token_hash`, `started_at`, `is_technical_role`, `questions_data`, `job_id`, `proctor_id` |
-| `assessments` | Candidate session, timer, scoring, and decision record | `id`, `candidate_id`, `job_id`, `technical_score`, `psychometric_score`, `overall_score`, `automated_recommendation`, `automated_rationale`, `recommended_next_step`, `final_decision`, `final_rationale`, `proctoring_violations`, `status`, `scheduled_assessment_id`, `started_at`, `completed_at`, `created_at`, `questions_data`, `time_elapsed_seconds` |
+| `job_descriptions` | Job postings and matching requirements | `id`, `title`, `description`, `required_skills`, `min_experience`, `department`, `work_mode`, `created_at`, `updated_at`, `sector_id`, `status`, `preferred_skills`, `salary_range`, `employment_type`, `experience_level`, `closes_at`, `created_by`, `max_experience`, `role_complexity_level`, `assessment_settings` |
+| `scheduled_assessments` | Invitation, assignment, question cache, and scheduling lifecycle | `id`, `candidate_id`, `interviewer_id`, `scheduled_time`, `status`, `created_at`, `updated_at`, `access_token_hash`, `started_at`, `is_technical_role`, `questions_data`, `job_id`, `proctor_id`, `assessment_settings` |
+| `assessments` | Candidate session, timer, scoring, and decision record | `id`, `candidate_id`, `job_id`, `technical_score`, `psychometric_score`, `overall_score`, `automated_recommendation`, `automated_rationale`, `recommended_next_step`, `final_decision`, `final_rationale`, `proctoring_violations`, `status`, `scheduled_assessment_id`, `started_at`, `completed_at`, `created_at`, `questions_data`, `time_elapsed_seconds`, `assessment_settings` |
 | `mcq_responses` | Latest answer per assessment question | `id`, `assessment_id`, `question_id`, `selected_answer`, `is_correct`, `time_spent`, `created_at` |
 | `coding_submissions` | Latest code per assessment problem, with each scored test's result for reviewers | `id`, `assessment_id`, `problem_id`, `language`, `code`, `test_cases_passed`, `total_test_cases`, `submitted_at`, `test_results` |
 | `psychometric_responses` | Latest response and score per scenario | `id`, `assessment_id`, `question_id`, `trait`, `score`, `scenario_response`, `created_at` |
@@ -71,6 +71,7 @@ values.
 | `candidate_job_matches` | Per-job matching score, explanation, and review state | `id`, `candidate_id`, `job_id`, `match_score`, `skill_match_score`, `experience_match_score`, `ai_reasoning`, `status`, `matched_at`, `reviewed_by`, `reviewed_at` |
 | `audit_log` | Immutable-style staff action trail | `id`, `user_id`, `user_email`, `action`, `entity_type`, `entity_id`, `details`, `ip_address`, `created_at` |
 | `custom_question_bank` | Uploaded source file, extracted text, and parsed questions | `id`, `original_filename`, `file_path`, `questions_text`, `parsed_questions`, `uploaded_by`, `description`, `tags`, `is_active`, `created_at`, `updated_at` |
+| `question_bank_links` | The jobs and sectors a question bank is attached to; each row names one or the other | `id`, `bank_id`, `job_id`, `sector_id` |
 | `background_tasks` | Slow work queued by a request and run outside it: resume screening, bulk uploads (a parent task per archive, a child per resume), question banks and sets, role matching, AI writing help | `id`, `kind`, `status`, `priority`, `parent_id`, `subject_type`, `subject_id`, `payload`, `result`, `last_error`, `attempts`, `max_attempts`, `run_after`, `locked_by`, `heartbeat_at`, `created_by`, `created_at`, `started_at`, `finished_at`, `updated_at` |
 
 `parsed_skills`, `required_skills`, and `preferred_skills` are text fields whose
@@ -123,8 +124,8 @@ The database also enforces:
 - job minimum experience is non-negative and maximum is null or at least the
   minimum;
 - assessment and candidate/job match scores are 0–100;
-- assessment violation counts are non-negative and elapsed time is 0–3600
-  seconds;
+- assessment violation counts are non-negative and elapsed time is 0 to
+  the assessment's own time limit (3600 seconds without settings);
 - response question/problem IDs are positive, answer times are non-negative,
   and coding pass counts cannot exceed total tests;
 - psychometric scores, when present, are 1–10;
@@ -170,6 +171,9 @@ foreign keys:
   each application;
 - schedule questions are generated before the invitation, then copied to
   `assessments.questions_data` so the live session has a stable snapshot;
+- a job's `assessment_settings` are copied to the schedule when it is created
+  and from there to the assessment when it starts, so editing a job changes
+  neither; NULL means the defaults;
 - schedule and assessment job/candidate/start fields preserve their respective
   orchestration and session records;
 - `assessments.proctoring_violations` caches the count of canonical
@@ -202,7 +206,7 @@ handwritten index inventory here.
 The browser never accesses these tables directly. Flask uses a direct PostgreSQL
 connection, and request authorization is enforced by the backend.
 
-All 16 tables have RLS enabled. The schema revokes public-schema, table,
+All 17 tables have RLS enabled. The schema revokes public-schema, table,
 sequence, and function access from Supabase Data API roles `anon` and
 `authenticated`. When the restricted `hiresense_app` role exists, it receives a
 `hiresense_backend_access` policy on each table and only normal DML/sequence

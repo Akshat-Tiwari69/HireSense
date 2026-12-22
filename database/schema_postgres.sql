@@ -127,6 +127,10 @@ CREATE TABLE IF NOT EXISTS job_descriptions (
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     max_experience INTEGER,
     role_complexity_level TEXT NOT NULL DEFAULT 'intermediate',
+    assessment_settings JSONB,              -- See backend/assessment_settings.py; NULL means the defaults
+    CONSTRAINT job_descriptions_assessment_settings_check CHECK (
+        assessment_settings IS NULL OR jsonb_typeof(assessment_settings) = 'object'
+    ),
     CONSTRAINT job_descriptions_experience_check CHECK (
         min_experience >= 0
         AND (max_experience IS NULL OR max_experience >= min_experience)
@@ -230,6 +234,10 @@ CREATE TABLE IF NOT EXISTS scheduled_assessments (
     questions_data JSONB,                   -- Pre-generated questions at schedule time
     job_id INTEGER REFERENCES job_descriptions(id) ON DELETE SET NULL,
     proctor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    assessment_settings JSONB,              -- The job's settings when this was scheduled
+    CONSTRAINT scheduled_assessments_settings_check CHECK (
+        assessment_settings IS NULL OR jsonb_typeof(assessment_settings) = 'object'
+    ),
     FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE,
     FOREIGN KEY (interviewer_id) REFERENCES users(id) ON DELETE RESTRICT,
     CONSTRAINT scheduled_assessments_status_check CHECK (
@@ -275,6 +283,10 @@ CREATE TABLE IF NOT EXISTS assessments (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     questions_data JSONB,                   -- Generated MCQ, coding, psychometric questions
     time_elapsed_seconds INTEGER NOT NULL DEFAULT 0, -- Elapsed time for resume functionality
+    assessment_settings JSONB,              -- The schedule's settings when this was started
+    CONSTRAINT assessments_settings_check CHECK (
+        assessment_settings IS NULL OR jsonb_typeof(assessment_settings) = 'object'
+    ),
     FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE,
     FOREIGN KEY (job_id) REFERENCES job_descriptions(id) ON DELETE SET NULL,
     CONSTRAINT assessments_scores_check CHECK (
@@ -292,7 +304,8 @@ CREATE TABLE IF NOT EXISTS assessments (
         final_decision IS NULL OR final_decision IN ('Hire', 'No-Hire')
     ),
     CONSTRAINT assessments_time_elapsed_check CHECK (
-        time_elapsed_seconds BETWEEN 0 AND 3600
+        time_elapsed_seconds BETWEEN 0
+        AND COALESCE((assessment_settings->>'duration_minutes')::INTEGER, 60) * 60
     )
 );
 
@@ -534,6 +547,25 @@ CREATE TABLE IF NOT EXISTS custom_question_bank (
 CREATE INDEX IF NOT EXISTS idx_custom_question_bank_uploaded_by
     ON custom_question_bank(uploaded_by);
 
+-- The jobs and sectors whose assessments take questions from a bank
+-- (backend/question_banks.py). A link names one job or one sector.
+CREATE TABLE IF NOT EXISTS question_bank_links (
+    id SERIAL PRIMARY KEY,
+    bank_id INTEGER NOT NULL REFERENCES custom_question_bank(id) ON DELETE CASCADE,
+    job_id INTEGER REFERENCES job_descriptions(id) ON DELETE CASCADE,
+    sector_id INTEGER REFERENCES sectors(id) ON DELETE CASCADE,
+    CONSTRAINT question_bank_links_target_check CHECK (
+        num_nonnulls(job_id, sector_id) = 1
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_question_bank_links_job_unique
+    ON question_bank_links(bank_id, job_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_question_bank_links_sector_unique
+    ON question_bank_links(bank_id, sector_id);
+CREATE INDEX IF NOT EXISTS idx_question_bank_links_job ON question_bank_links(job_id);
+CREATE INDEX IF NOT EXISTS idx_question_bank_links_sector ON question_bank_links(sector_id);
+
 
 -- ============================================================================
 -- 8. BACKGROUND TASKS
@@ -676,7 +708,7 @@ BEGIN
         'coding_submissions', 'psychometric_responses',
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
         'audit_log', 'custom_question_bank', 'background_tasks',
-        'proctoring_verdicts'
+        'proctoring_verdicts', 'question_bank_links'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN

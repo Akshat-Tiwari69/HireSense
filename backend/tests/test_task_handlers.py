@@ -506,6 +506,7 @@ def test_a_question_bank_is_parsed_and_stored(monkeypatch, uploads):
     }
     query, params = connection.cursor_instance.queries[0]
     assert "(original_filename, file_path, questions_text, parsed_questions" in query
+    assert "FALSE)" in query  # inactive until reviewed
     assert params[0:2] == ("java.docx", str(path))
     assert params[3].adapted == questions
     assert params[4:] == (2, "Core Java", "java")
@@ -572,7 +573,7 @@ def _questions_task():
     return _task(
         "assessment_questions",
         {"candidate_skills": ["Python"], "job_skills": ["SQL"], "job_title": "Analyst",
-         "is_technical_role": False},
+         "is_technical_role": False, "settings": {"mcq_count": 5}, "job_id": 8},
         subject_type="scheduled_assessment", subject_id=12,
     )
 
@@ -596,7 +597,7 @@ def test_assessment_questions_are_generated_and_stored_before_the_start(monkeypa
 
     assert generated == [{
         "candidate_skills": ["Python"], "job_skills": ["SQL"], "job_title": "Analyst",
-        "is_technical_role": False,
+        "is_technical_role": False, "settings": {"mcq_count": 5}, "job_id": 8,
     }]
     assert stored == [(12, questions)]
     assert result == {

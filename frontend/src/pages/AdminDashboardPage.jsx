@@ -22,6 +22,7 @@ import EmailLogsTab from '../components/admin/tabs/EmailLogsTab';
 import JobPostingsTab from '../components/admin/tabs/JobPostingsTab';
 import BulkUploadTab from '../components/admin/tabs/BulkUploadTab';
 import QuestionBankTab from '../components/admin/tabs/QuestionBankTab';
+import QuestionBankDialog from '../components/admin/modals/QuestionBankDialog';
 import AnalyticsTab from '../components/admin/tabs/AnalyticsTab';
 import AuditLogTab from '../components/admin/tabs/AuditLogTab';
 import TasksTab from '../components/admin/tabs/TasksTab';
@@ -105,8 +106,7 @@ const AdminDashboardPage = () => {
   const [qbFile, setQbFile] = useState(null);
   const [qbDescription, setQbDescription] = useState('');
   const [qbTags, setQbTags] = useState('');
-  const [qbPreview, setQbPreview] = useState(null);
-  const [qbPreviewLoading, setQbPreviewLoading] = useState(false);
+  const [qbReviewId, setQbReviewId] = useState(null);
 
   // Memoized filtered data
   const filteredUsers = useMemo(() => {
@@ -357,11 +357,12 @@ const AdminDashboardPage = () => {
       }), { timeoutMs: 10 * 60 * 1000 });
       toast({
         title: 'Question bank added',
-        description: `${bank.questions_count} ${bank.questions_count === 1 ? 'question' : 'questions'} from ${bank.filename || 'the file'}.`,
+        description: `${bank.questions_count} ${bank.questions_count === 1 ? 'question' : 'questions'} from ${bank.filename || 'the file'}. Review them before assessments use them.`,
       });
       setQbFile(null);
       setQbDescription('');
       setQbTags('');
+      setQbReviewId(bank.id);
       fetchQuestionBanks();
     } catch (err) {
       const msg = err?.response?.data?.message || (err?.name === 'TaskError' ? err.message : 'Upload failed');
@@ -387,20 +388,7 @@ const AdminDashboardPage = () => {
       const res = await api.patch(`/api/admin/question-bank/${id}/toggle`);
       setQuestionBanks(prev => prev.map(q => q.id === id ? { ...q, is_active: res.data.is_active } : q));
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Error', description: 'Failed to toggle status' });
-    }
-  };
-
-  const handleQbPreview = async (id) => {
-    if (qbPreview?.id === id) { setQbPreview(null); return; }
-    setQbPreviewLoading(true);
-    try {
-      const res = await api.get(`/api/admin/question-bank/${id}`);
-      setQbPreview(res.data.data);
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Error', description: 'Failed to load preview' });
-    } finally {
-      setQbPreviewLoading(false);
+      toast({ variant: 'destructive', title: 'Error', description: err.response?.data?.message || 'Failed to toggle status' });
     }
   };
 
@@ -636,13 +624,11 @@ const AdminDashboardPage = () => {
             setQbDescription={setQbDescription}
             qbTags={qbTags}
             setQbTags={setQbTags}
-            qbPreview={qbPreview}
-            qbPreviewLoading={qbPreviewLoading}
             fetchQuestionBanks={fetchQuestionBanks}
             handleQbUpload={handleQbUpload}
             handleQbDelete={handleQbDelete}
             handleQbToggle={handleQbToggle}
-            handleQbPreview={handleQbPreview}
+            handleQbReview={setQbReviewId}
           />
 
           <AnalyticsTab
@@ -694,6 +680,17 @@ const AdminDashboardPage = () => {
         sectors={sectors}
         handleSaveJob={jobs.handleSaveJob}
       />
+
+      {qbReviewId ? (
+        <QuestionBankDialog
+          key={qbReviewId}
+          bankId={qbReviewId}
+          jobs={jobs.jobPostings.filter(({ status }) => status === 'active').map(({ id, title }) => ({ id, name: title }))}
+          sectors={sectors}
+          onClose={() => setQbReviewId(null)}
+          onSaved={fetchQuestionBanks}
+        />
+      ) : null}
 
       <SectorModal
         sectorModalOpen={sectorModalOpen}

@@ -375,7 +375,10 @@ def _discard_question_bank_file(task):
 
 @handler("question_bank", cleanup=_discard_question_bank_file)
 def parse_question_bank(task):
-    """Read an uploaded question bank, parse its questions and store it."""
+    """Read an uploaded question bank, parse its questions and store it.
+
+    It stays inactive until an administrator has reviewed the questions.
+    """
     payload = task.payload
     file_path = payload.get("file_path")
     stored = _stored_question_bank(file_path)
@@ -402,8 +405,8 @@ def parse_question_bank(task):
             """
             INSERT INTO custom_question_bank
             (original_filename, file_path, questions_text, parsed_questions,
-             uploaded_by, description, tags)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+             uploaded_by, description, tags, is_active)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, FALSE)
             RETURNING id
             """,
             (
@@ -447,6 +450,8 @@ def prepare_assessment_questions(task):
         job_skills=payload.get("job_skills") or [],
         job_title=payload.get("job_title") or "",
         is_technical_role=technical,
+        settings=payload.get("settings"),
+        job_id=payload.get("job_id"),
     )
     if not store_prepared_questions(task.subject_id, questions):
         raise TaskCancelled(

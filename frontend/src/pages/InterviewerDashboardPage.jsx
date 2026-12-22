@@ -33,6 +33,7 @@ import MetricCard from '../components/workspace/MetricCard';
 import ScreeningScore from '../components/workspace/ScreeningScore';
 import StatusBadge from '../components/workspace/StatusBadge';
 import { resolveCandidateStatus } from '../lib/assessment';
+import { assessmentSettings } from '../lib/assessmentSettings';
 import { browserTimeZone, formatLocalDateTime, localDateTimeToIso } from '../lib/datetime';
 
 const getScoreBadgeColor = (score) => {
@@ -240,6 +241,7 @@ const InterviewerDashboardPage = () => {
           assessmentId: c.assessment_id || null,
           jobTitle: c.applied_job_title || null,
           appliedJobId: c.applied_job_id ?? null,
+          assessmentSettings: assessmentSettings(c.assessment_settings),
           otherApplications: (Array.isArray(c.other_applications) ? c.other_applications : [])
             .map((other) => ({
               id: other.id,

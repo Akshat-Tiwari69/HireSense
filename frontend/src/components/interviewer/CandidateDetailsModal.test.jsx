@@ -72,6 +72,8 @@ describe('CandidateDetailsModal', () => {
         assessmentDetails={{
           id: 17,
           status: 'completed',
+          is_technical_role: true,
+          assessment_settings: { technical_weight: 80 },
           overall_score: 80,
           technical_score: 82,
           psychometric_score: 74,
@@ -101,6 +103,7 @@ describe('CandidateDetailsModal', () => {
     expect(screen.getByText('Answered 2 of 10')).toBeInTheDocument();
     expect(screen.getByText('70%')).toBeInTheDocument();
     expect(screen.getByText('7 of 10 tests passed')).toBeInTheDocument();
+    expect(screen.getByText(/Overall is 80% technical and 20% psychometric\. Technical is 60% MCQ/)).toBeInTheDocument();
     expect(screen.getByText(/accepted the assessment rules and monitoring on .+ \(rules version 2026-12-14\)/)).toBeInTheDocument();
   });
 

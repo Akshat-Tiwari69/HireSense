@@ -179,7 +179,7 @@ def test_interviewer_candidate_returns_assessment_status_separately(monkeypatch)
             7, "Candidate", "candidate@example.com", "123", "resume.pdf",
             '["Python"]', 3, "BSc", 88, "Potential", None, None,
             "applied", None, None, 41, None, "in_progress", 12, "Backend Engineer",
-            "running", None,
+            "running", None, None,
         )],
         [],
     ])
@@ -215,12 +215,13 @@ def test_interviewer_candidates_name_their_job_and_the_person_s_other_applicatio
             (
                 7, "Asha", "Asha@Example.com", "123", "resume.pdf", "[]", 3, "BSc",
                 88, "High Match", None, None, "applied", None, None, None, None, None,
-                12, "Backend Engineer", None, None,
+                12, "Backend Engineer", None, None, {"coding": "always"},
             ),
             (
                 8, "Ravi", "ravi@example.com", "456", "ravi.pdf", "[]", 1, "BSc",
                 40, "Reject", None, None, "applied", None, None, None, None, None,
                 13, "Data Analyst", "failed", "The resume file is missing.",
+                None,
             ),
         ],
         [
@@ -249,6 +250,8 @@ def test_interviewer_candidates_name_their_job_and_the_person_s_other_applicatio
     }]
     assert ravi["other_applications"] == []
     assert asha["analysis_status"] == "done"
+    assert asha["assessment_settings"]["coding"] == "always"
+    assert ravi["assessment_settings"]["coding"] == "optional"
     assert ravi["analysis_status"] == "failed"
     assert ravi["analysis_error"] == "The resume file is missing."
     others_query, others_params = connection.cursor_instance.calls[1]

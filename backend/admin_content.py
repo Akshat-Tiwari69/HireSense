@@ -19,14 +19,17 @@ import stat
 from pathlib import PurePosixPath
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
+from psycopg2.extras import Json
 from werkzeug.utils import secure_filename
 from ai_provider import chat_model, chat_params
 from db_config import get_connection, return_connection, db_connection
 from admin_middleware import require_admin_role
+import question_banks
 import audit_trail
 from background_tasks import enqueue as enqueue_task, wake as wake_tasks
 from document_text import parse_limits, read_document
 from resume_parser import job_skill_list
+from mcq_answers import resolve_correct_index
 from storage_config import get_upload_subdirectory
 
 logger = logging.getLogger(__name__)
@@ -679,19 +682,25 @@ def list_question_banks():
             cur.execute("""
                 SELECT qb.id, qb.original_filename, qb.description, qb.tags,
                        qb.is_active, qb.created_at, u.name as uploaded_by_name,
-                       jsonb_array_length(COALESCE(qb.parsed_questions, '[]'::jsonb)) as questions_count
+                       qb.parsed_questions
                 FROM custom_question_bank qb
                 LEFT JOIN users u ON qb.uploaded_by = u.id
                 ORDER BY qb.created_at DESC
             """)
             rows = cur.fetchall()
+            links = question_banks.bank_links(cur, [row[0] for row in rows])
 
-        items = [{
-            'id': row[0], 'filename': row[1], 'description': row[2],
-            'tags': row[3], 'is_active': row[4],
-            'created_at': str(row[5]) if row[5] else None,
-            'uploaded_by': row[6], 'questions_count': row[7] or 0
-        } for row in rows]
+        items = []
+        for row in rows:
+            questions = question_banks.stored_questions(row[7])
+            items.append({
+                'id': row[0], 'filename': row[1], 'description': row[2],
+                'tags': row[3], 'is_active': row[4],
+                'created_at': str(row[5]) if row[5] else None,
+                'uploaded_by': row[6], 'questions_count': len(questions),
+                'incomplete_count': question_banks.incomplete_count(questions),
+                **links[row[0]],
+            })
 
         return jsonify({'status': 'success', 'data': items})
 
@@ -716,21 +725,113 @@ def get_question_bank(qb_id):
                 WHERE qb.id = %s
             """, (qb_id,))
             row = cur.fetchone()
+            if not row:
+                return jsonify({'status': 'error', 'message': 'Not found'}), 404
+            links = question_banks.bank_links(cur, [qb_id])[qb_id]
+            statistics = question_banks.question_statistics(cur, qb_id)
 
-        if not row:
-            return jsonify({'status': 'error', 'message': 'Not found'}), 404
-
-        parsed = _json.loads(row[6]) if isinstance(row[6], str) else (row[6] or [])
+        parsed = []
+        for question in question_banks.stored_questions(row[6]):
+            problem = question_banks.question_problem(question)
+            parsed.append({
+                **question,
+                'correct_index': resolve_correct_index(question),
+                'problem': problem,
+                'statistics': None if problem else statistics.get(
+                    question_banks.question_key(question)
+                ),
+            })
 
         return jsonify({'status': 'success', 'data': {
             'id': row[0], 'filename': row[1], 'description': row[2], 'tags': row[3],
             'is_active': row[4], 'created_at': str(row[5]) if row[5] else None,
             'parsed_questions': parsed, 'raw_text_preview': (row[7] or '')[:500],
-            'uploaded_by': row[8], 'questions_count': len(parsed)
+            'uploaded_by': row[8], 'questions_count': len(parsed), **links
         }})
 
     except Exception as e:
         logger.error(f"[CUSTOM QB] Get failed: {e}")
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+
+
+@admin_content_bp.route('/question-bank/<int:qb_id>', methods=['PUT'])
+@jwt_required()
+@require_admin_role
+def update_question_bank(qb_id):
+    """Save the reviewed questions, where the bank is used and whether it is active.
+
+    Fields the request leaves out keep their value.
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'status': 'error', 'message': 'Invalid request'}), 400
+    try:
+        questions = (
+            question_banks.validate_questions(data['questions']) if 'questions' in data else None
+        )
+        ids = {
+            name: question_banks.validate_ids(data[name], name)
+            for name in ('job_ids', 'sector_ids') if name in data
+        }
+        is_active = data.get('is_active')
+        if is_active is not None and not isinstance(is_active, bool):
+            raise ValueError('is_active must be true or false')
+
+        with db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT original_filename, parsed_questions, is_active
+                FROM custom_question_bank WHERE id = %s FOR UPDATE
+                """,
+                (qb_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return jsonify({'status': 'error', 'message': 'Not found'}), 404
+            stored = question_banks.stored_questions(row[1])
+            if questions is None:
+                questions = stored
+            if is_active is None:
+                is_active = row[2]
+            # A bank from before the review step may be active with unfinished
+            # questions; they are never used, and saving asks to finish them.
+            if is_active and (problem := question_banks.activation_problem(questions)):
+                raise ValueError(problem)
+
+            links = question_banks.bank_links(cur, [qb_id])[qb_id]
+            before = {
+                'job_ids': sorted(link['id'] for link in links['jobs']),
+                'sector_ids': sorted(link['id'] for link in links['sectors']),
+            }
+            after = {**before, **ids}
+            if after != before:
+                question_banks.replace_links(cur, qb_id, after['job_ids'], after['sector_ids'])
+            cur.execute(
+                """
+                UPDATE custom_question_bank
+                SET parsed_questions = %s, is_active = %s, updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                """,
+                (Json(questions), is_active, qb_id),
+            )
+            changes = audit_trail.changes(
+                {**before, 'is_active': row[2], 'questions': stored},
+                {**after, 'is_active': is_active, 'questions': questions},
+                hidden=('questions',),
+            )
+            if changes:
+                audit_trail.record(
+                    cur, 'update_question_bank', entity_type='question_bank', entity_id=qb_id,
+                    actor_id=get_jwt_identity(),
+                    details={'filename': row[0], 'questions': len(questions)}, changes=changes,
+                )
+            conn.commit()
+        return jsonify({'status': 'success', 'message': 'Question bank saved'})
+    except ValueError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 400
+    except Exception:
+        logger.exception("[CUSTOM QB] Update failed")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
 
 
@@ -782,23 +883,33 @@ def toggle_question_bank(qb_id):
     try:
         with db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("""
-                UPDATE custom_question_bank
-                SET is_active = NOT is_active, updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                RETURNING is_active
-            """, (qb_id,))
+            cur.execute(
+                "SELECT is_active, parsed_questions FROM custom_question_bank "
+                "WHERE id = %s FOR UPDATE",
+                (qb_id,),
+            )
             row = cur.fetchone()
             if not row:
                 return jsonify({'status': 'error', 'message': 'Not found'}), 404
+            is_active = not row[0]
+            problem = is_active and question_banks.activation_problem(
+                question_banks.stored_questions(row[1])
+            )
+            if problem:
+                return jsonify({'status': 'error', 'message': problem}), 409
+            cur.execute(
+                "UPDATE custom_question_bank "
+                "SET is_active = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                (is_active, qb_id),
+            )
             audit_trail.record(
                 cur, 'toggle_question_bank', entity_type='question_bank', entity_id=qb_id,
                 actor_id=get_jwt_identity(),
-                changes=audit_trail.changes({'is_active': not row[0]}, {'is_active': row[0]}),
+                changes=audit_trail.changes({'is_active': row[0]}, {'is_active': is_active}),
             )
             conn.commit()
 
-        return jsonify({'status': 'success', 'is_active': row[0]})
+        return jsonify({'status': 'success', 'is_active': is_active})
 
     except Exception as e:
         logger.error(f"[CUSTOM QB] Toggle failed: {e}")

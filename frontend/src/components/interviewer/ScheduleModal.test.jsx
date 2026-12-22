@@ -44,6 +44,21 @@ describe('ScheduleModal', () => {
     expect(screen.getByLabelText(/include a coding exercise/i)).toBeInTheDocument();
   });
 
+  it('follows a role whose settings decide on the coding exercise', () => {
+    const candidate = (assessmentSettings) => ({ id: 7, name: 'Ada Candidate', assessmentSettings });
+    const { unmount } = renderModal({
+      selectedCandidate: candidate({ coding: 'always', duration_minutes: 90, scenario_count: 0 }),
+    });
+    expect(screen.getByLabelText(/include a coding exercise/i)).toBeChecked();
+    expect(screen.getByLabelText(/include a coding exercise/i)).toBeDisabled();
+    expect(screen.getByText(/this role's assessment: 90 minutes, 10 questions, a coding exercise\./i)).toBeInTheDocument();
+    unmount();
+
+    renderModal({ selectedCandidate: candidate({ coding: 'never' }), includeCoding: true });
+    expect(screen.getByLabelText(/include a coding exercise/i)).not.toBeChecked();
+    expect(screen.getByText(/settings leave it out/i)).toBeInTheDocument();
+  });
+
   it('only changes the time when rescheduling and says the old link stops working', () => {
     renderModal({ mode: 'reschedule' });
 

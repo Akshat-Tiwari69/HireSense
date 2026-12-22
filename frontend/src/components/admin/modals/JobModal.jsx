@@ -7,6 +7,7 @@ import { Loader2, Sparkles } from 'lucide-react';
 import { api } from '../../../services/api';
 import { useToast } from '../../../hooks/use-toast';
 import { runTask } from '../../../lib/tasks';
+import JobAssessmentSettings from './JobAssessmentSettings';
 
 const JobModal = ({
   jobModalOpen,
@@ -285,6 +286,11 @@ const JobModal = ({
               </div>
             </div>
           </section>
+
+          <JobAssessmentSettings
+            settings={jobForm.assessment_settings}
+            onChange={(assessment_settings) => setJobForm({ ...jobForm, assessment_settings })}
+          />
 
           <DialogFooter className="border-t pt-5">
             <Button type="button" variant="outline" onClick={() => setJobModalOpen(false)}>Cancel</Button>

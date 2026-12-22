@@ -193,7 +193,7 @@ def test_time_sync_never_rewinds_server_elapsed_time(monkeypatch):
     monkeypatch.setattr(
         interviewee_monitoring,
         "get_assessment_by_id",
-        lambda aid: {"id": aid, "status": "in_progress"},
+        lambda aid: {"id": aid, "status": "in_progress", "duration_seconds": 3_600},
     )
     monkeypatch.setattr(interviewee_monitoring, "get_assessment_time_elapsed", lambda aid: 120)
     monkeypatch.setattr(

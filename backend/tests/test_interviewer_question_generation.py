@@ -20,7 +20,6 @@ def _bank_mcqs(count, technical=True):
 def _offline_generator(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     generator = AIQuestionGenerator()
-    monkeypatch.setattr(generator, "_get_custom_questions", lambda: [])
     monkeypatch.setattr(
         assessment_questions, "get_ai_question_generator", lambda: generator
     )
@@ -28,7 +27,7 @@ def _offline_generator(monkeypatch):
 
 
 def _assert_full_set(questions, *, technical):
-    assert len(questions["mcq_questions"]) == assessment_questions.MCQ_COUNT
+    assert len(questions["mcq_questions"]) == 10
     assert [q["id"] for q in questions["mcq_questions"]] == list(range(1, 11))
     assert len({q["question"] for q in questions["mcq_questions"]}) == 10
     for question in questions["mcq_questions"]:
@@ -36,7 +35,7 @@ def _assert_full_set(questions, *, technical):
         assert index == question["correct_index"]
         assert question["options"][index] == question["correct_answer"]
     scenarios = questions["psychometric_scenarios"]
-    assert len(scenarios) == assessment_questions.PSYCHOMETRIC_COUNT
+    assert len(scenarios) == 3
     assert [scenario["id"] for scenario in scenarios] == [1, 2, 3]
     for scenario in scenarios:
         assert 0 <= scenario["optimal_choice"] < len(scenario["options"])

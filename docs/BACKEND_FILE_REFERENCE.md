@@ -25,7 +25,7 @@ approximate (December 2026). Request and response details are in
 | `admin_routes.py` | ~40 | Parent admin blueprint that registers the six admin sub-blueprints |
 | `admin_users.py` | ~360 | Staff user CRUD |
 | `admin_candidates.py` | ~420 | Candidate list/edit/delete, status reset, missing details |
-| `admin_content.py` | ~740 | Bulk ZIP upload, AI enhance, question banks; each queues a background task |
+| `admin_content.py` | ~920 | Bulk ZIP upload, AI enhance, question banks; each queues a background task |
 | `admin_analytics.py` | ~140 | Analytics, database stats, email logs |
 | `admin_audit.py` | ~170 | `GET /api/admin/audit-log`: the audit trail with filters and paging (#71) |
 | `admin_privacy.py` | ~90 | A candidate's data summary, export and erase (#81) |
@@ -71,6 +71,7 @@ the arbiter instead of the worker.
 |------|-------|---------|
 | `assessment_questions.py` | ~160 | Builds one assessment's stored question set (below) |
 | `questions_bank.py` | ~1,100 | The offline question bank (below) |
+| `question_banks.py` | ~260 | Uploaded question banks: validation, links to jobs and sectors, sampling, statistics |
 | `coding_problem_check.py` | ~85 | Runs an AI-written coding problem's reference solution on the code runner and keeps only the test cases it agrees with; the solution is never stored |
 | `ai_provider.py` | ~80 | The one OpenAI model setting (`OPENAI_MODEL`, default `gpt-6-luna`) and `chat_params()`, which builds request parameters for reasoning and older models |
 | `ai_question_generator.py` | ~760 | OpenAI question generation (model from `ai_provider.py`) |
@@ -261,7 +262,7 @@ Registered under `/api/admin` by `admin_routes.py`; all require
 |------|--------|
 | `admin_users.py` | `GET/POST /users`, `PUT/DELETE /users/<id>` (privileged accounts need `super_admin`) |
 | `admin_candidates.py` | `GET /candidates`, `PUT/DELETE /candidates/<id>`, `POST /reset-candidate-status/<id>`, `GET /absence-of-details` |
-| `admin_content.py` | `POST /bulk-upload`, `POST /ai-enhance`, `POST /question-bank/upload` (each answers 202 with a task), `GET /question-bank`, `GET/DELETE /question-bank/<id>`, `PATCH /question-bank/<id>/toggle` |
+| `admin_content.py` | `POST /bulk-upload`, `POST /ai-enhance`, `POST /question-bank/upload` (each answers 202 with a task), `GET /question-bank`, `GET/PUT/DELETE /question-bank/<id>`, `PATCH /question-bank/<id>/toggle` |
 | `admin_analytics.py` | `GET /analytics`, `GET /db/stats`, `GET /email-logs` |
 | `admin_audit.py` | `GET /audit-log` |
 | `admin_privacy.py` | `GET /candidates/<id>/privacy`, `GET /candidates/<id>/export`, `POST /candidates/<id>/erase` |
@@ -302,11 +303,24 @@ The one offline question bank, and the starter-code helpers the code harness use
 
 Randomness comes from `random.SystemRandom` and is never seeded. Tests pass their own `rng`.
 
+## assessment_settings.py
+
+The settings each job can change: time limit, question counts and difficulty,
+score weights, recommendation thresholds and proctoring. `validate_settings`
+checks a request, `stored_settings` completes a stored value (NULL means the
+defaults), and `technical_score`, `overall_score` and `recommendation` are the
+only place scores are combined. A job's settings are copied to the schedule and
+from there to the assessment, so later edits change neither.
+
+---
+
 ## assessment_questions.py
 
-`generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role)`
-builds the stored question set for one assessment: 10 MCQs, 3 psychometric
-scenarios and, for technical roles, one coding problem. It runs the AI
+`generate_assessment_questions(candidate_skills, job_skills, job_title, is_technical_role, settings=None, job_id=None)`
+builds the stored question set for one assessment: the MCQs and psychometric
+scenarios its settings ask for (10 and 3 by default) and, for technical roles,
+one coding problem. The job's question banks supply their share of the MCQs
+first (`question_banks.sample_questions`). It runs the AI
 generator's three parts concurrently; each part falls back to the bank on its
 own, and short results are filled from the bank. The MCQ and scenario options
 are then shuffled once for this assessment. Scheduling queues an
@@ -330,7 +344,7 @@ python scripts/run_migration.py --status
 ```
 
 Migrations live in `database/migrations` (`0001_baseline.sql` to
-`0005_proctoring_verdicts.sql`). Each runs once, in order, and is recorded with
+`0007_question_bank_links.sql`). Each runs once, in order, and is recorded with
 its checksum in `schema_migrations`. A database installed before migrations
 were tracked is refused.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a

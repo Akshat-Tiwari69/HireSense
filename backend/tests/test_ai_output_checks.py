@@ -215,7 +215,6 @@ def test_each_request_draws_its_own_subjects():
 
     with (
         patch.object(generator, "_generate_questions_from_api", return_value=[]) as call,
-        patch.object(generator, "_get_custom_questions", return_value=[]),
     ):
         for _ in range(20):
             generator.generate_mcq_questions(["Python"], count=2)

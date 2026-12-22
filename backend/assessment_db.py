@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 
+import assessment_settings
 import audit_trail
 from db_config import db_connection
 from mcq_answers import with_canonical_mcq_keys
@@ -25,15 +26,9 @@ SCHEDULING_BLOCKED_CANDIDATE_STATUSES = {
 }
 # Applicant states an interviewer may reject when no assessment is scheduled.
 REJECTABLE_APPLICANT_STATUSES = {'applied', 'pending', 'absence_of_details'}
-ASSESSMENT_DURATION_SECONDS = 60 * 60
 # Candidates may start from 30 minutes before to 30 minutes after the scheduled
 # time. A schedule still unstarted after that is a no-show (reported as expired).
 START_WINDOW_MINUTES = 30
-TECHNICAL_SCORE_WEIGHT = 0.7
-PSYCHOMETRIC_SCORE_WEIGHT = 0.3
-# Technical roles split the technical score between MCQs and coding.
-MCQ_SCORE_WEIGHT = 0.6
-CODING_SCORE_WEIGHT = 0.4
 # Evaluation runs at most this many of a coding problem's test cases, so a
 # coding score never counts more than this many either.
 MAX_SCORED_TEST_CASES = 10
@@ -43,6 +38,9 @@ MAX_SCORED_TEST_CASES = 10
 # names the text the candidate saw.
 ASSESSMENT_RULES_VERSION = '2026-12-19'
 RULES_ACCEPTANCE_ACTION = 'accept_assessment_rules'
+# The time limit of an assessments row, from the settings it was started with.
+_TIME_LIMIT = assessment_settings.duration_seconds_sql('assessment_settings')
+_A_TIME_LIMIT = assessment_settings.duration_seconds_sql('a.assessment_settings')
 
 
 class AssessmentStateError(DatabaseError):
@@ -79,7 +77,7 @@ def _lock_active_assessment(cursor, assessment_id, grace_seconds=0):
     a while to score.
     """
     cursor.execute(
-        """
+        f"""
         SELECT status,
                GREATEST(
                    COALESCE(time_elapsed_seconds, 0),
@@ -87,12 +85,12 @@ def _lock_active_assessment(cursor, assessment_id, grace_seconds=0):
                        WHEN started_at IS NULL THEN 0
                        ELSE EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - started_at))::INTEGER
                    END
-               ) >= %s AS deadline_reached
+               ) >= {_TIME_LIMIT} + %s AS deadline_reached
         FROM assessments
         WHERE id = %s
         FOR UPDATE
         """,
-        (ASSESSMENT_DURATION_SECONDS + max(int(grace_seconds), 0), assessment_id),
+        (max(int(grace_seconds), 0), assessment_id),
     )
     row = cursor.fetchone()
     if not row:
@@ -103,26 +101,6 @@ def _lock_active_assessment(cursor, assessment_id, grace_seconds=0):
         raise AssessmentStateError(
             f"Assessment {assessment_id} has reached its time limit"
         )
-
-
-def _recommendation_for_score(overall_score):
-    if overall_score >= 70:
-        return (
-            "Recommend for Hire",
-            "Strong technical and soft skills demonstrated.",
-            "Proceed to HR discussion",
-        )
-    if overall_score >= 50:
-        return (
-            "Consider for Interview",
-            "Moderate technical performance with decent soft skills.",
-            "Conduct follow-up technical interview",
-        )
-    return (
-        "Not Recommended",
-        "Performance below acceptable threshold.",
-        "Archive application",
-    )
 
 
 def _fetch_one(query, params=()):
@@ -162,7 +140,7 @@ def record_final_decision(assessment_id, decision, rationale=None, actor_id=None
                 """
                 SELECT a.candidate_id, a.technical_score, a.psychometric_score,
                        a.final_rationale, a.status, a.final_decision,
-                       c.name, c.email, c.status
+                       c.name, c.email, c.status, a.assessment_settings
                 FROM assessments a
                 JOIN candidates c ON c.id = a.candidate_id
                 WHERE a.id = %s
@@ -186,9 +164,11 @@ def record_final_decision(assessment_id, decision, rationale=None, actor_id=None
             psychometric_score = _normalise_score(
                 row[2] or 0, "psychometric_score"
             )
-            overall_score = (
-                technical_score * TECHNICAL_SCORE_WEIGHT
-                + psychometric_score * PSYCHOMETRIC_SCORE_WEIGHT
+            settings = assessment_settings.stored_settings(row[9])
+            overall_score = assessment_settings.overall_score(
+                settings,
+                technical_score,
+                psychometric_score,
             )
             final_rationale = (
                 rationale
@@ -257,7 +237,10 @@ def record_final_decision(assessment_id, decision, rationale=None, actor_id=None
                 "final_decision": decision_label,
                 "status": candidate_status,
                 "technical_score": technical_score,
-                "psychometric_score": psychometric_score,
+                # None when the assessment had no work style scenarios.
+                "psychometric_score": (
+                    psychometric_score if settings["scenario_count"] else None
+                ),
                 "overall_score": overall_score,
                 "final_rationale": final_rationale,
                 "should_notify": should_notify,
@@ -275,7 +258,7 @@ def get_assessment_by_id(assessment_id):
                    overall_score, automated_recommendation, automated_rationale,
                    final_decision, final_rationale, proctoring_violations, status,
                    started_at, completed_at, scheduled_assessment_id,
-                   recommended_next_step
+                   recommended_next_step, assessment_settings
             FROM assessments WHERE id = %s
         """, (assessment_id,))
 
@@ -299,6 +282,9 @@ def get_assessment_by_id(assessment_id):
             'completed_at': row[13],
             'scheduled_assessment_id': row[14],
             'recommended_next_step': row[15],
+            'duration_seconds': assessment_settings.duration_seconds(
+                assessment_settings.stored_settings(row[16])
+            ),
         }
 
     except Exception as e:
@@ -322,6 +308,7 @@ _COMPLETED_RESULT_FIELDS = (
     'completed_at',
     'scheduled_assessment_id',
     'recommended_next_step',
+    'assessment_settings',
     'rules_accepted_at',
     'rules_version',
 )
@@ -336,6 +323,7 @@ def get_latest_completed_assessment_by_candidate_id(candidate_id):
                    a.proctoring_violations, a.status,
                    a.started_at, a.completed_at,
                    a.scheduled_assessment_id, a.recommended_next_step,
+                   a.assessment_settings,
                    {RULES_ACCEPTANCE_COLUMNS},
                    {SECTION_COUNT_COLUMNS}
             FROM assessments a
@@ -358,6 +346,9 @@ def get_latest_completed_assessment_by_candidate_id(candidate_id):
             if result[name] is None:
                 result[name] = 0
         result['is_technical_role'] = bool(counts['is_technical_role'])
+        result['assessment_settings'] = assessment_settings.stored_settings(
+            result['assessment_settings']
+        )
         result.update(section_scores_for_display(counts))
         result['rules_acceptance'] = rules_acceptance(
             result.pop('rules_accepted_at'), result.pop('rules_version')
@@ -801,7 +792,8 @@ def finalize_assessment(assessment_id):
                                    EPOCH FROM (CURRENT_TIMESTAMP - a.started_at)
                                )::INTEGER
                            END
-                       ) AS elapsed_seconds
+                       ) AS elapsed_seconds,
+                       a.assessment_settings
                 FROM assessments a
                 LEFT JOIN scheduled_assessments sa
                   ON sa.id = a.scheduled_assessment_id
@@ -828,10 +820,12 @@ def finalize_assessment(assessment_id):
                 assessment_job_id,
                 raw_questions,
                 elapsed_seconds,
+                raw_settings,
             ) = assessment
+            settings = assessment_settings.stored_settings(raw_settings)
 
             finalized_elapsed_seconds = min(
-                ASSESSMENT_DURATION_SECONDS,
+                assessment_settings.duration_seconds(settings),
                 max(0, int(elapsed_seconds or 0)),
             )
 
@@ -920,7 +914,7 @@ def finalize_assessment(assessment_id):
                     automated_rationale,
                     recommended_next_step,
                 )):
-                    defaults = _recommendation_for_score(overall_score)
+                    defaults = assessment_settings.recommendation(settings, overall_score)
                     automated_recommendation = (
                         automated_recommendation or defaults[0]
                     )
@@ -948,22 +942,19 @@ def finalize_assessment(assessment_id):
                         ),
                     )
             else:
-                technical_score = (
-                    mcq_score * MCQ_SCORE_WEIGHT + coding_score * CODING_SCORE_WEIGHT
-                    if is_technical_role
-                    else mcq_score
+                technical_score = assessment_settings.technical_score(
+                    settings, mcq_score, coding_score, is_technical_role
                 )
                 psychometric_score = average_trait_score * 10
-                overall_score = (
-                    technical_score * TECHNICAL_SCORE_WEIGHT
-                    + psychometric_score * PSYCHOMETRIC_SCORE_WEIGHT
+                overall_score = assessment_settings.overall_score(
+                    settings, technical_score, psychometric_score
                 )
 
                 (
                     automated_recommendation,
                     automated_rationale,
                     recommended_next_step,
-                ) = _recommendation_for_score(overall_score)
+                ) = assessment_settings.recommendation(settings, overall_score)
 
                 cursor.execute(
                     """
@@ -1066,11 +1057,13 @@ def create_scheduled_assessment(
     reviewer_sector_id=None,
     access_token=None,
     on_created=None,
+    settings=None,
 ):
     """Schedule an assessment and move the candidate to under_review.
 
     ``on_created(cursor, schedule_id)`` runs inside the same transaction, for
-    example to queue the task that prepares the questions.
+    example to queue the task that prepares the questions. ``settings`` are the
+    job's assessment settings, copied so that later edits leave this one alone.
     """
     try:
         with db_connection() as conn:
@@ -1167,9 +1160,10 @@ def create_scheduled_assessment(
                 """
                 INSERT INTO scheduled_assessments (
                     candidate_id, interviewer_id, job_id, scheduled_time, status,
-                    is_technical_role, questions_data, access_token_hash
+                    is_technical_role, questions_data, access_token_hash,
+                    assessment_settings
                 )
-                VALUES (%s, %s, %s, %s, 'scheduled', %s, %s, %s)
+                VALUES (%s, %s, %s, %s, 'scheduled', %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (
@@ -1184,6 +1178,7 @@ def create_scheduled_assessment(
                         else None
                     ),
                     hash_assessment_token(access_token),
+                    json.dumps(assessment_settings.stored_settings(settings)),
                 ),
             )
             result = cursor.fetchone()
@@ -1307,7 +1302,8 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
         """
         SELECT sa.id, sa.scheduled_time,
                sa.scheduled_time < CURRENT_TIMESTAMP - make_interval(mins => %s),
-               c.name, c.email, sa.is_technical_role, sa.questions_data, j.title
+               c.name, c.email, sa.is_technical_role, sa.questions_data, j.title,
+               sa.assessment_settings
         FROM scheduled_assessments sa
         JOIN candidates c ON c.id = sa.candidate_id
         LEFT JOIN job_descriptions j ON j.id = COALESCE(sa.job_id, c.applied_job_id)
@@ -1329,7 +1325,7 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
             "Only an assessment that has not started can be changed"
         )
     (schedule_id, scheduled_time, window_passed, name, email,
-     is_technical_role, questions_data, job_title) = row
+     is_technical_role, questions_data, job_title, settings) = row
     return {
         'schedule_id': schedule_id,
         'scheduled_time': scheduled_time,
@@ -1339,6 +1335,7 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
         'is_technical_role': is_technical_role,
         'questions_data': questions_data,
         'job_title': job_title,
+        'settings': assessment_settings.stored_settings(settings),
     }
 
 
@@ -1489,7 +1486,7 @@ def find_overdue_assessment_ids(grace_seconds=60, limit=100):
     """Return active assessments whose time limit passed (abandoned mid-way)."""
     try:
         rows = _fetch_all(
-            """
+            f"""
             SELECT id
             FROM assessments
             WHERE status IN ('started', 'in_progress')
@@ -1499,11 +1496,11 @@ def find_overdue_assessment_ids(grace_seconds=60, limit=100):
                       WHEN started_at IS NULL THEN 0
                       ELSE EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - started_at))::INTEGER
                   END
-              ) >= %s
+              ) >= {_TIME_LIMIT} + %s
             ORDER BY id
             LIMIT %s
             """,
-            (ASSESSMENT_DURATION_SECONDS + int(grace_seconds), int(limit)),
+            (int(grace_seconds), int(limit)),
         )
         return [row[0] for row in rows]
     except Exception as error:
@@ -1711,7 +1708,7 @@ def get_assessment_by_token(token):
     try:
         token_hash = hash_assessment_token(token)
         row = _fetch_one(
-            """SELECT sa.id, sa.candidate_id, sa.interviewer_id, sa.scheduled_time,
+            f"""SELECT sa.id, sa.candidate_id, sa.interviewer_id, sa.scheduled_time,
                       sa.status, a.id, sa.started_at,
                       c.name as candidate_name, c.email as candidate_email,
                       sa.job_id,
@@ -1725,17 +1722,22 @@ def get_assessment_by_token(token):
                                       EPOCH FROM (CURRENT_TIMESTAMP - a.started_at)
                                   )::INTEGER
                               END
-                          ) >= %s
-                      END AS deadline_reached
+                          ) >= {_A_TIME_LIMIT}
+                      END AS deadline_reached,
+                      CASE
+                          WHEN a.id IS NULL THEN sa.assessment_settings
+                          ELSE a.assessment_settings
+                      END AS assessment_settings
                FROM scheduled_assessments sa
                JOIN candidates c ON sa.candidate_id = c.id
                LEFT JOIN assessments a
                  ON a.scheduled_assessment_id = sa.id
                WHERE sa.access_token_hash = %s""",
-            (ASSESSMENT_DURATION_SECONDS, token_hash)
+            (token_hash,)
         )
 
         if row:
+            settings = assessment_settings.stored_settings(row[11])
             return {
                 'id': row[0],
                 'candidate_id': row[1],
@@ -1744,7 +1746,8 @@ def get_assessment_by_token(token):
                 'status': row[4],
                 'assessment_id': row[5],
                 'started_at': row[6],
-                'proctoring_enabled': True,
+                'proctoring_enabled': settings['proctoring'],
+                'duration_seconds': assessment_settings.duration_seconds(settings),
                 'candidate_name': row[7],
                 'candidate_email': row[8],
                 'job_id': row[9],
@@ -1776,7 +1779,7 @@ def start_assessment_by_token(token, rules_version=None):
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT id, candidate_id, job_id, status
+                SELECT id, candidate_id, job_id, status, assessment_settings
                 FROM scheduled_assessments
                 WHERE access_token_hash = %s
                 FOR UPDATE
@@ -1787,12 +1790,12 @@ def start_assessment_by_token(token, rules_version=None):
             if not schedule:
                 return None
 
-            schedule_id, candidate_id, job_id, schedule_status = schedule
+            schedule_id, candidate_id, job_id, schedule_status, settings = schedule
             if schedule_status not in ('scheduled', 'in_progress'):
                 return None
 
             cursor.execute(
-                """
+                f"""
                 SELECT id, status,
                        GREATEST(
                            COALESCE(time_elapsed_seconds, 0),
@@ -1802,14 +1805,14 @@ def start_assessment_by_token(token, rules_version=None):
                                    EPOCH FROM (CURRENT_TIMESTAMP - started_at)
                                )::INTEGER
                            END
-                       ) >= %s AS deadline_reached
+                       ) >= {_TIME_LIMIT} AS deadline_reached
                 FROM assessments
                 WHERE scheduled_assessment_id = %s
                 ORDER BY id DESC
                 LIMIT 1
                 FOR UPDATE
                 """,
-                (ASSESSMENT_DURATION_SECONDS, schedule_id),
+                (schedule_id,),
             )
             existing = cursor.fetchone()
             was_resume = schedule_status == 'in_progress' or existing is not None
@@ -1841,12 +1844,15 @@ def start_assessment_by_token(token, rules_version=None):
                     """
                     INSERT INTO assessments (
                         candidate_id, job_id, scheduled_assessment_id,
-                        status, started_at
+                        status, started_at, assessment_settings
                     )
-                    VALUES (%s, %s, %s, 'in_progress', CURRENT_TIMESTAMP)
+                    VALUES (%s, %s, %s, 'in_progress', CURRENT_TIMESTAMP, %s)
                     RETURNING id
                     """,
-                    (candidate_id, job_id, schedule_id),
+                    (
+                        candidate_id, job_id, schedule_id,
+                        json.dumps(assessment_settings.stored_settings(settings)),
+                    ),
                 )
                 assessment_id = cursor.fetchone()[0]
                 # The candidate is not a staff user, so the row has no user_id;
@@ -1900,7 +1906,7 @@ def verify_assessment_access_token(
     try:
         token_hash = hash_assessment_token(token)
         result = _fetch_one(
-            """SELECT sa.status, a.status,
+            f"""SELECT sa.status, a.status,
                       GREATEST(
                           COALESCE(a.time_elapsed_seconds, 0),
                           CASE
@@ -1909,13 +1915,13 @@ def verify_assessment_access_token(
                                   EPOCH FROM (CURRENT_TIMESTAMP - a.started_at)
                               )::INTEGER
                           END
-               ) >= %s AS deadline_reached
+               ) >= {_A_TIME_LIMIT} AS deadline_reached
                FROM scheduled_assessments sa
                JOIN assessments a ON a.scheduled_assessment_id = sa.id
                WHERE sa.access_token_hash = %s AND a.id = %s
                   AND sa.status IN ('in_progress', 'completed')
                   AND a.status IN ('started', 'in_progress', 'completed')""",
-            (ASSESSMENT_DURATION_SECONDS, token_hash, assessment_id)
+            (token_hash, assessment_id)
         )
         if not result:
             return False
@@ -2035,17 +2041,16 @@ def get_assessment_questions(assessment_id):
 def update_assessment_time_elapsed(assessment_id, time_elapsed_seconds):
     try:
         time_elapsed_seconds = int(time_elapsed_seconds)
-        if not 0 <= time_elapsed_seconds <= ASSESSMENT_DURATION_SECONDS:
-            raise ValueError(
-                "time_elapsed_seconds must be between 0 and "
-                f"{ASSESSMENT_DURATION_SECONDS}"
-            )
+        if time_elapsed_seconds < 0:
+            raise ValueError("time_elapsed_seconds cannot be negative")
         with db_connection() as conn:
             cursor = conn.cursor()
             _lock_active_assessment(cursor, assessment_id)
             cursor.execute(
-                """UPDATE assessments
-                   SET time_elapsed_seconds = GREATEST(time_elapsed_seconds, %s)
+                f"""UPDATE assessments
+                   SET time_elapsed_seconds = GREATEST(
+                       time_elapsed_seconds, LEAST(%s, {_TIME_LIMIT})
+                   )
                    WHERE id = %s""",
                 (time_elapsed_seconds, assessment_id),
             )

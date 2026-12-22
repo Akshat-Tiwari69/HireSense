@@ -115,16 +115,16 @@ def test_shared_secret_relay_gets_expiring_credentials():
     answer = configuration(shared_secret_environ(), now=NOW)
 
     assert answer["relay"] is True
-    assert answer["expiresAt"] == NOW + 7_200
+    assert answer["expiresAt"] == NOW + 18_000
     assert answer["iceServers"][0] == GOOGLE
     relay = answer["iceServers"][1]
     assert relay["urls"] == [
         "turn:turn.example.com:3478?transport=udp",
         "turns:turn.example.com:5349?transport=tcp",
     ]
-    assert relay["username"] == f"{NOW + 7_200}:hiresense-candidate-21"
+    assert relay["username"] == f"{NOW + 18_000}:hiresense-candidate-21"
     assert relay["credential"] == proctoring_ice.shared_secret_credentials(
-        SECRET, "hiresense-candidate-21", NOW + 7_200
+        SECRET, "hiresense-candidate-21", NOW + 18_000
     )[1]
     assert SECRET not in json.dumps(answer)
     assert proctoring_ice.relay_status(shared_secret_environ()) == "on"
@@ -217,10 +217,10 @@ def test_cloudflare_credentials_come_from_its_api():
         "https://rtc.live.cloudflare.com/v1/turn/keys/0123456789abcdef0123456789abcdef"
         "/credentials/generate-ice-servers",
         "cf-token-value",
-        {"ttl": 7_200, "customIdentifier": "hiresense-a21"},
+        {"ttl": 18_000, "customIdentifier": "hiresense-a21"},
     )]
     assert answer["relay"] is True
-    assert answer["expiresAt"] == NOW + 7_200
+    assert answer["expiresAt"] == NOW + 18_000
     assert answer["iceServers"] == [
         CLOUDFLARE_ANSWER["iceServers"][0],
         {key: value for key, value in CLOUDFLARE_ANSWER["iceServers"][1].items() if key != "extra"},
@@ -233,14 +233,14 @@ def test_cloudflare_credentials_are_reused_while_they_outlast_an_assessment():
     environ = cloudflare_environ()
 
     first = configuration(environ, now=NOW, post=post)
-    again = configuration(environ, now=NOW + 3_600, post=post)
-    other_side = configuration(environ, side="staff", now=NOW + 3_600, post=post)
-    later = configuration(environ, now=NOW + 3_601, post=post)
+    again = configuration(environ, now=NOW + 3_000, post=post)
+    other_side = configuration(environ, side="staff", now=NOW + 3_000, post=post)
+    later = configuration(environ, now=NOW + 3_001, post=post)
 
     assert again == first
     assert len(post.calls) == 3, "staff get their own; stale ones are replaced"
-    assert other_side["expiresAt"] == NOW + 3_600 + 7_200
-    assert later["expiresAt"] == NOW + 3_601 + 7_200
+    assert other_side["expiresAt"] == NOW + 3_000 + 18_000
+    assert later["expiresAt"] == NOW + 3_001 + 18_000
 
 
 def test_cloudflare_older_answer_shape_is_accepted():

@@ -8,7 +8,7 @@ import { TabsContent } from '../../ui/tabs';
 import StatusBadge from '../../workspace/StatusBadge';
 import {
   BookOpen,
-  Eye,
+  Pencil,
   FileQuestion,
   FileText,
   Loader2,
@@ -20,6 +20,11 @@ import {
   X,
 } from 'lucide-react';
 
+const describeUse = ({ jobs = [], sectors = [] }) => {
+  const names = [...jobs.map(({ name }) => name), ...sectors.map(({ name }) => `every role in ${name}`)];
+  return names.length ? `Used for ${names.join(', ')}` : 'Not used yet: choose its roles';
+};
+
 const QuestionBankTab = ({
   questionBanks,
   qbLoading,
@@ -30,13 +35,11 @@ const QuestionBankTab = ({
   setQbDescription,
   qbTags,
   setQbTags,
-  qbPreview,
-  qbPreviewLoading,
   fetchQuestionBanks,
   handleQbUpload,
   handleQbDelete,
   handleQbToggle,
-  handleQbPreview,
+  handleQbReview,
 }) => {
   const fileInputRef = useRef(null);
 
@@ -57,7 +60,7 @@ const QuestionBankTab = ({
               </span>
               <div className="space-y-1.5">
                 <CardTitle>Upload assessment questions</CardTitle>
-                <CardDescription>Import a PDF or DOCX question set for use in future assessments.</CardDescription>
+                <CardDescription>Import a PDF or DOCX question set. You review it before any assessment uses it.</CardDescription>
               </div>
             </div>
           </CardHeader>
@@ -146,7 +149,7 @@ const QuestionBankTab = ({
                 <CardTitle>Question library</CardTitle>
                 <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-600">{questionBanks.length}</Badge>
               </div>
-              <CardDescription>Review imported questions and control which banks are active.</CardDescription>
+              <CardDescription>Correct the questions, choose which roles use a bank, and activate it.</CardDescription>
             </div>
             <Button type="button" variant="outline" onClick={fetchQuestionBanks} disabled={qbLoading}>
               <RefreshCw className={qbLoading ? 'animate-spin' : ''} />
@@ -184,8 +187,14 @@ const QuestionBankTab = ({
                             <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-700">
                               {questionBank.questions_count} questions
                             </Badge>
+                            {questionBank.incomplete_count ? (
+                              <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900">
+                                {questionBank.incomplete_count} to fix
+                              </Badge>
+                            ) : null}
                           </div>
                           {questionBank.description ? <p className="mt-2 text-sm text-slate-700">{questionBank.description}</p> : null}
+                          <p className="mt-2 text-sm text-slate-700">{describeUse(questionBank)}</p>
                           <p className="mt-2 text-xs text-muted-foreground">
                             Uploaded by {questionBank.uploaded_by || 'Unknown'}
                             {questionBank.created_at ? ` · ${new Date(questionBank.created_at).toLocaleDateString()}` : ''}
@@ -198,12 +207,11 @@ const QuestionBankTab = ({
                           type="button"
                           variant="outline"
                           size="icon"
-                          onClick={() => handleQbPreview(questionBank.id)}
-                          aria-label={`Preview ${questionBank.filename}`}
-                          aria-expanded={qbPreview?.id === questionBank.id}
-                          title="Preview questions"
+                          onClick={() => handleQbReview(questionBank.id)}
+                          aria-label={`Review ${questionBank.filename}`}
+                          title="Review questions and roles"
                         >
-                          <Eye />
+                          <Pencil />
                         </Button>
                         <Button
                           type="button"
@@ -228,53 +236,6 @@ const QuestionBankTab = ({
                         </Button>
                       </div>
                     </div>
-
-                    {qbPreview?.id === questionBank.id ? (
-                      <div className="mt-5 border-t pt-5">
-                        {qbPreviewLoading ? (
-                          <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                            Loading preview
-                          </div>
-                        ) : (
-                          <div className="space-y-4">
-                            <p className="text-sm font-medium text-foreground">Parsed questions ({qbPreview.questions_count})</p>
-                            <div className="max-h-96 space-y-3 overflow-y-auto pr-1">
-                              {(qbPreview.parsed_questions || []).map((question, index) => (
-                                <article key={`${question.question || 'question'}-${index}`} className="rounded-lg border bg-slate-50/60 p-4 text-sm">
-                                  <p className="font-medium text-foreground">{index + 1}. {question.question}</p>
-                                  {question.options ? (
-                                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                                      {question.options.map((option, optionIndex) => (
-                                        <div
-                                          key={`${option}-${optionIndex}`}
-                                          className={`rounded-md border px-3 py-2 text-xs ${option === question.correct_answer ? 'border-emerald-200 bg-emerald-50 font-medium text-emerald-700' : 'border-slate-200 bg-card text-slate-600'}`}
-                                        >
-                                          {String.fromCharCode(65 + optionIndex)}. {option}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  ) : null}
-                                  {question.correct_answer && !question.options ? (
-                                    <p className="mt-2 text-xs font-medium text-emerald-700">Answer: {question.correct_answer}</p>
-                                  ) : null}
-                                  <div className="mt-3 flex flex-wrap gap-2">
-                                    {question.category ? <Badge variant="outline">{question.category}</Badge> : null}
-                                    {question.difficulty ? <Badge variant="outline">{question.difficulty}</Badge> : null}
-                                  </div>
-                                </article>
-                              ))}
-                            </div>
-                            {qbPreview.raw_text_preview ? (
-                              <details className="rounded-lg border bg-card p-3 text-xs text-muted-foreground">
-                                <summary className="cursor-pointer font-medium text-foreground">Raw text preview</summary>
-                                <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-slate-50 p-3 font-mono text-xs">{qbPreview.raw_text_preview}</pre>
-                              </details>
-                            ) : null}
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
                   </article>
                 ))}
               </div>

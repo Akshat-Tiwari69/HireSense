@@ -11,6 +11,7 @@ import {
 } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
+import { assessmentSettings, describeAssessment } from '../../lib/assessmentSettings';
 import { describeTimeZone, formatLocalDateTime } from '../../lib/datetime';
 
 const getLocalDateInputValue = (date) => {
@@ -38,6 +39,10 @@ const ScheduleModal = ({
   mode = 'schedule',
 }) => {
   const isReschedule = mode === 'reschedule';
+  // The job may decide whether there is a coding exercise; the server applies it.
+  const settings = assessmentSettings(selectedCandidate?.assessmentSettings);
+  const codingDecided = settings.coding !== 'optional';
+  const codingIncluded = codingDecided ? settings.coding === 'always' : codingAvailable && includeCoding;
   const now = new Date();
   const today = getLocalDateInputValue(now);
   const earliestTime = scheduleDate === today ? getLocalTimeInputValue(now) : undefined;
@@ -51,6 +56,16 @@ const ScheduleModal = ({
     && scheduleDate >= today
     && !isPastTime,
   );
+
+  let codingNote = 'Adds a role-specific coding problem to the knowledge and workstyle sections.';
+  if (codingDecided) {
+    codingNote = codingIncluded
+      ? 'The role’s settings always include it.'
+      : 'The role’s settings leave it out.';
+  }
+  if (!codingAvailable && settings.coding !== 'never') {
+    codingNote = 'Unavailable: this deployment has no code runner configured.';
+  }
 
   const handleOpenChange = (nextOpen) => {
     if (!nextOpen && !schedulingLoading) {
@@ -124,6 +139,12 @@ const ScheduleModal = ({
           </p>
 
           {isReschedule ? null : (
+            <p className="text-sm text-muted-foreground">
+              This role&apos;s assessment: {describeAssessment(settings, codingIncluded)}.
+            </p>
+          )}
+
+          {isReschedule ? null : (
             <label
               htmlFor="assessment-include-coding"
               className="flex w-full items-center justify-between gap-4 rounded-xl border bg-card p-4 text-left"
@@ -136,19 +157,15 @@ const ScheduleModal = ({
                   <span className="block text-sm font-semibold text-foreground">
                     Include a coding exercise
                   </span>
-                  <span className="mt-0.5 block text-xs text-muted-foreground">
-                    {codingAvailable
-                      ? 'Adds a role-specific coding problem to the knowledge and workstyle sections.'
-                      : 'Unavailable: this deployment has no code runner configured.'}
-                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">{codingNote}</span>
                 </span>
               </span>
               <input
                 id="assessment-include-coding"
                 type="checkbox"
                 className="h-5 w-5 shrink-0 accent-primary"
-                checked={codingAvailable && includeCoding}
-                disabled={!codingAvailable || schedulingLoading}
+                checked={codingIncluded}
+                disabled={codingDecided || !codingAvailable || schedulingLoading}
                 onChange={(event) => setIncludeCoding(event.target.checked)}
               />
             </label>

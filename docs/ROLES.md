@@ -65,8 +65,12 @@ system-wide analytics and logs.
 
 ### Custom Question Bank (Question Bank tab)
 - Upload PDF/DOCX files of questions; AI extracts the questions as a background task
+- Review the questions: correct the text, options and answer key, and delete or
+  add questions. A new bank stays inactive until it is approved
+- Attach a bank to roles or to every role in a sector. Their new assessments take
+  a random sample from it; the role's settings say how many of the questions
+- See how often each question was given and answered correctly, and how long it took
 - Toggle question banks active/inactive, or delete them
-- Active question banks are blended into newly generated assessments
 
 ### Analytics, Email Logs, Audit Trail, and Tasks
 - **Analytics:** candidate, assessment, and score statistics
@@ -205,8 +209,10 @@ take the assessment through an emailed, time-limited link.
   lobby lists every check before the candidate agrees
 
 ### Scoring
-- Technical score: 60% MCQ + 40% coding
+- Technical score: 60% MCQ + 40% coding, or MCQ alone without a coding exercise
 - Overall score: 70% technical + 30% psychometric
+- Each role can change these weights, the recommendation thresholds, the time
+  limit, the number of questions and whether the assessment is proctored
 - The system produces an automated recommendation; the hiring reviewer makes
   the final decision, which is emailed to the candidate
 
