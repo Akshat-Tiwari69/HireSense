@@ -13,6 +13,7 @@ from typing import Any, Optional
 import httpx
 
 from ai_provider import chat_model, chat_params
+from resume_name import find_name
 
 
 logger = logging.getLogger(__name__)
@@ -481,26 +482,16 @@ and areas_for_improvement (up to 3 strings). Do not penalize unrelated skills.
         phone_match = _PHONE_RE.search(text)
         experience_values = [float(value) for value in _EXPERIENCE_RE.findall(text)]
 
-        name = None
         education = None
-        ignored_headings = {"resume", "curriculum vitae", "cv", "profile", "summary"}
         for raw_line in text.splitlines()[:30]:
             line = _single_line(raw_line, maximum=300)
-            lowered = line.casefold().rstrip(":")
-            if not education and any(term in lowered for term in _EDUCATION_TERMS):
+            lowered = line.casefold()
+            if any(term in lowered for term in _EDUCATION_TERMS):
                 education = line
-            if (
-                name is None
-                and 2 <= len(line) <= 100
-                and lowered not in ignored_headings
-                and "@" not in line
-                and not any(character.isdigit() for character in line)
-                and 1 < len(line.split()) <= 8
-            ):
-                name = line
+                break
 
         return {
-            "name": name,
+            "name": find_name(text),
             "email": email_match.group(0).lower() if email_match else None,
             "phone": _phone(phone_match.group(0)) if phone_match else None,
             "skills": _skills_in_text(text, known_skills),
