@@ -127,6 +127,9 @@ versioned; its history is in the merged pull requests.
 
 ### Security
 
+- Error output from a coding answer is tidied in one pass. A crafted answer could
+  print a line that kept the whole server busy. Removing personal data from error
+  reports also takes one pass now, however long the text is.
 - pypdf 6.21.4 is replaced by 7.4.2: a crafted PDF could use a lot of memory
   (CVE-2026-150312). Documents are read in a child process with a memory limit,
   so a hostile resume could only fail its own reading.

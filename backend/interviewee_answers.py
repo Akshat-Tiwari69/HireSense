@@ -653,11 +653,22 @@ def _unrun_case(message: str) -> dict:
 
 # The runner's working directory in tracebacks and stack traces, before the
 # program's file name: "/tmp/hiresense-runner-x/1f2e/main.py" reads "main.py".
-_RUNNER_PATH = re.compile(r'(?:/[^\s"\'():]+)+/(?=main\.(?:py|js)\b)')
+# The candidate's code chooses this text, so each step takes one pass over it.
+_PATH_TEXT = re.compile(r'[^\s"\'():]+')
+_PROGRAM_FILE = re.compile(r'/main\.(?:py|js)\b')
+
+
+def _without_folder(match: re.Match) -> str:
+    text = match.group()
+    folder_start = text.find('/')
+    program_start = max((found.start() for found in _PROGRAM_FILE.finditer(text)), default=-1)
+    if program_start < folder_start + 2:
+        return text
+    return text[:folder_start] + text[program_start + 1:]
 
 
 def _tidy_errors(stderr: str) -> str:
-    return _RUNNER_PATH.sub('', stderr)
+    return _PATH_TEXT.sub(_without_folder, stderr)
 
 
 def _clip_output(text) -> str:

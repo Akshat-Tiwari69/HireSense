@@ -4,6 +4,7 @@ import ast
 import io
 import json
 import logging
+import time
 from pathlib import Path
 
 import pytest
@@ -423,6 +424,14 @@ def test_browser_reports_are_rate_limited_per_address():
 )
 def test_scrubbing_removes_personal_data_and_secrets(text, expected):
     assert error_tracking.scrub_text(text) == expected
+
+
+@pytest.mark.parametrize("piece", ["a", "%", "a.", "a@a.", "http://a"])
+def test_scrubbing_one_long_run_is_quick(piece):
+    started = time.perf_counter()
+    error_tracking.scrub_text(piece * (200_000 // len(piece)))
+
+    assert time.perf_counter() - started < 5
 
 
 def test_scrubbed_events_keep_the_stack_and_route_but_not_the_person():

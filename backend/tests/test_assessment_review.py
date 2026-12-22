@@ -1,5 +1,7 @@
 """What scoring keeps of each coding test, and how the review reads it back (#65)."""
 
+import time
+
 import pytest
 
 import assessment_review
@@ -85,6 +87,14 @@ def test_errors_name_the_program_file_not_the_runners_directory(monkeypatch, std
     result = _score(monkeypatch, _run(stderr=stderr, code=1, status="RE"))
 
     assert result["stderr"] == shown
+
+
+@pytest.mark.parametrize("piece", ["/", "/a", "/main.py", "//main.js:"])
+def test_long_error_output_is_tidied_quickly(piece):
+    started = time.perf_counter()
+    interviewee_answers._tidy_errors(piece * (1_000_000 // len(piece)))
+
+    assert time.perf_counter() - started < 5
 
 
 def test_a_malformed_case_fails_without_running(monkeypatch):
