@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ProctorMonitor from './ProctorMonitor';
 
-const harness = vi.hoisted(() => ({ token: 'staff-jwt', sockets: [], peers: [], stats: [] }));
+const harness = vi.hoisted(() => ({ token: 'staff-jwt', sockets: [], peers: [], route: 'relay' }));
 
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ token: harness.token, user: { id: 7 } }),
@@ -41,36 +41,22 @@ vi.mock('socket.io-client', () => ({
   },
 }));
 
-vi.mock('simple-peer', () => ({
-  default: class FakePeer {
-    constructor(options) {
-      this.options = options;
-      this.handlers = {};
-      this.signals = [];
-      this.destroyed = false;
-      harness.peers.push(this);
-    }
-
-    on(event, handler) {
-      this.handlers[event] = handler;
-      return this;
-    }
-
-    signal(data) {
-      this.signals.push(data);
-    }
-
-    destroy() {
-      this.destroyed = true;
-    }
-
-    getStats(callback) {
-      callback(null, harness.stats);
-    }
-
-    fire(event, ...args) {
-      return this.handlers[event]?.(...args);
-    }
+vi.mock('../lib/videoConnection', () => ({
+  openVideoConnection: (options) => {
+    const callbacks = {
+      signal: options.onSignal, connect: options.onConnect, stream: options.onStream, lost: options.onLost,
+    };
+    const peer = {
+      options,
+      signals: [],
+      closed: false,
+      signal: (data) => peer.signals.push(data),
+      close: () => { peer.closed = true; },
+      route: async () => harness.route,
+      fire: (event, ...args) => callbacks[event]?.(...args),
+    };
+    harness.peers.push(peer);
+    return peer;
   },
 }));
 
@@ -95,12 +81,6 @@ const open = async () => {
 beforeEach(() => {
   harness.sockets.length = 0;
   harness.peers.length = 0;
-  harness.stats = [
-    { id: 'T', type: 'transport', selectedCandidatePairId: 'P' },
-    { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', state: 'succeeded' },
-    { id: 'L', type: 'local-candidate', candidateType: 'relay' },
-    { id: 'R', type: 'remote-candidate', candidateType: 'relay' },
-  ];
 });
 
 afterEach(() => {
@@ -132,7 +112,6 @@ describe('ProctorMonitor', () => {
     await act(async () => socket.fire('webrtc_offer', { offer: { type: 'offer', sdp: 'x' } }));
     const [peer] = harness.peers;
     expect(peer.options).toMatchObject({
-      initiator: false,
       config: { iceServers: settings(LATER).iceServers, iceTransportPolicy: 'relay' },
     });
     expect(screen.getByText('Connecting video')).toBeInTheDocument();
@@ -171,8 +150,7 @@ describe('ProctorMonitor', () => {
     const [first] = harness.peers;
 
     await act(async () => {
-      first.fire('error', new Error('Ice connection failed.'));
-      first.fire('close');
+      first.fire('lost');
     });
 
     expect(screen.getByText('Video connection failed')).toBeInTheDocument();
@@ -196,7 +174,7 @@ describe('ProctorMonitor', () => {
       vi.advanceTimersByTime(30_000);
     });
 
-    expect(harness.peers[0].destroyed).toBe(true);
+    expect(harness.peers[0].closed).toBe(true);
     expect(screen.getByText('Video connection failed')).toBeInTheDocument();
     expect(socket.sent('video_state').at(-1)).toEqual({ assessment_id: 21, state: 'failed', route: null });
   });
@@ -207,9 +185,8 @@ describe('ProctorMonitor', () => {
     await act(async () => socket.fire('webrtc_offer', { offer: { type: 'offer', sdp: 'x' } }));
 
     await act(async () => socket.fire('candidate_disconnected'));
-    await act(async () => harness.peers[0].fire('close'));
 
-    expect(harness.peers[0].destroyed).toBe(true);
+    expect(harness.peers[0].closed).toBe(true);
     expect(screen.getByText('Waiting for candidate')).toBeInTheDocument();
     expect(socket.sent('video_state').map(({ state }) => state)).toEqual(['connecting']);
   });

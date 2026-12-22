@@ -1,9 +1,9 @@
 # HireSense production deployment
 
 Production uses Caddy for the compiled React application and a single hardened
-Gunicorn/Eventlet worker for Flask and Socket.IO. This is deliberate for the
-one-vCPU host: Caddy serves static assets without a second Node process, while
-the eventlet worker keeps WebSocket connections inside the same process.
+Gunicorn worker for Flask and Socket.IO. This is deliberate for a small host:
+Caddy serves static assets without a second Node process, while the worker gives
+each request and each WebSocket connection a thread of its own.
 
 The installed deployment command creates immutable releases under
 `/opt/hiresense/releases`, atomically switches `/opt/hiresense/current`, checks
@@ -248,9 +248,44 @@ release that carried the reconciliation script.
 Technical assessments stay off (`CODE_RUNNER_ENABLED=false`) until the code
 runner below is installed; non-technical hiring works without it.
 
-The single Eventlet worker is intentional on the one-vCPU host and preserves
-in-process Socket.IO room state. Live proctoring video needs a TURN relay on
+One worker is enough for the current host and needs no Redis; see
+[Workers](#workers). Live proctoring video needs a TURN relay on
 strict networks; see [Live proctoring video](#live-proctoring-video).
+
+## Workers
+
+`backend/gunicorn.conf.py` belongs to the release and sets how Gunicorn runs:
+threads, up to 256 of them, of which at most 192 can be open sockets. The service
+file adds only the address and the timeouts. One worker held 50 live proctored
+sessions (100 sockets) in `database/load_test_proctoring.py` while the dashboards
+stayed under 100 ms.
+
+A service file from before 1.1 asks for `--worker-class eventlet --workers 1`. It
+keeps working: the release runs threads under the old name. To replace it:
+
+```bash
+sudo install -m 0644 -o root -g root /opt/hiresense/current/deploy/hiresense.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart hiresense.service
+curl -s http://127.0.0.1:5000/api/health/ready
+```
+
+The new file cannot run a release from before 1.1, so put the old one back before
+going back that far.
+
+To run several workers, on this host or more, with the new service file:
+
+1. Run a Redis that only the backends can reach, and set `REDIS_URL`. It then holds
+   rate limits, live proctoring rooms, the messages between workers, and code-runner
+   turns. If it stops, open proctoring sockets cannot exchange messages until it is
+   back; the assessments themselves go on.
+2. Set `WEB_CONCURRENCY` to the number of workers. Gunicorn refuses to start with
+   more than one and no `REDIS_URL`.
+3. Set `DB_POOL_MAX` so that workers times `DB_POOL_MAX` stays below what the
+   database pooler allows. Each worker has a pool of its own.
+4. Restart the service.
+
+Browsers use WebSocket only, so the proxy needs no sticky sessions.
 
 ## Uploaded documents
 

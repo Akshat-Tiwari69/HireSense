@@ -18,7 +18,6 @@ import logging
 import secrets
 from time import perf_counter
 from functools import lru_cache
-from eventlet import patcher, tpool
 from werkzeug.security import generate_password_hash, check_password_hash
 from demo_mode import DEMO_ACCOUNTS, demo_mode_enabled
 from permissions import ROLE_PERMISSIONS
@@ -55,26 +54,15 @@ def validate_email(email):
     return _EMAIL_PATTERN_COMPILED.match(email) is not None
 
 
-def _off_event_loop(function, *args):
-    """Run slow password hashing in a real thread when eventlet runs the server.
-
-    The server is one eventlet process: scrypt on its thread would stall every
-    other request, live assessments included, for each login attempt.
-    """
-    if patcher.is_monkey_patched("thread"):
-        return tpool.execute(function, *args)
-    return function(*args)
-
-
 def hash_password(password):
     """Hash a password using Werkzeug's configured password hasher."""
-    return _off_event_loop(generate_password_hash, password)
+    return generate_password_hash(password)
 
 
 def verify_password(password, password_hash):
     """Verify a password hash and fail closed for malformed legacy values."""
     try:
-        return _off_event_loop(check_password_hash, password_hash, password)
+        return check_password_hash(password_hash, password)
     except Exception as exc:
         logger.warning(
             "Password hash could not be verified (%s)",

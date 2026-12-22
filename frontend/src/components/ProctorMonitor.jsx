@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import '../lib/nodeProcessShim';
-import SimplePeer from 'simple-peer';
 import { AlertCircle, Loader2, Video, Wifi, WifiOff } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
 import { API_BASE_URL } from '../services/api';
@@ -9,10 +7,10 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   CONNECT_TIMEOUT_MS,
   iceSettingsAreFresh,
-  peerRoute,
   requestIceSettings,
   rtcConfiguration,
 } from '../lib/proctoringVideo';
+import { openVideoConnection } from '../lib/videoConnection';
 
 // ICE candidates that arrive while the connection is still being made.
 const MAX_PENDING_SIGNALS = 64;
@@ -40,7 +38,7 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
     let connectTimer = null;
 
     const socket = io(API_BASE_URL, {
-      transports: ['websocket', 'polling'],
+      transports: ['websocket'],
       auth: (send) => send({
         role: 'staff',
         assessment_id: assessmentId,
@@ -52,14 +50,12 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
       socket.emit('video_state', { assessment_id: assessmentId, state, route });
     };
 
-    // Forget the peer first: simple-peer reports 'close' a moment after
-    // destroy(), and only the current peer's events count.
     const destroyPeer = () => {
       const old = peer;
       peer = null;
       pendingSignals = [];
       clearTimeout(connectTimer);
-      old?.destroy();
+      old?.close();
       if (videoRef.current) videoRef.current.srcObject = null;
       setHasActiveStream(false);
     };
@@ -75,58 +71,49 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
       }
       if (cancelled || serial !== offerSerial) return;
 
-      const current = new SimplePeer({
-        initiator: false,
-        trickle: true,
-        config: rtcConfiguration(iceSettings),
-      });
-      peer = current;
-
-      current.on('signal', (data) => {
-        if (data.type === 'answer') {
-          socket.emit('webrtc_answer', { assessment_id: assessmentId, answer: data });
-          return;
-        }
-        socket.emit('ice_candidate', {
-          assessment_id: assessmentId,
-          candidate: data,
-          target: 'candidate',
-        });
-      });
-
-      current.on('stream', (stream) => {
-        if (peer !== current || !videoRef.current) return;
-        videoRef.current.srcObject = stream;
-        setHasActiveStream(true);
-        setError(null);
-      });
-
-      current.on('connect', async () => {
-        if (peer !== current) return;
-        clearTimeout(connectTimer);
-        const route = await peerRoute(current);
-        if (peer !== current) return;
-        setVideo({ state: 'connected', route });
-        report('connected', route);
-      });
-
-      const lose = (state) => {
+      const lose = () => {
         if (peer !== current) return;
         peer = null;
         clearTimeout(connectTimer);
         setHasActiveStream(false);
         setVideo({ state: 'failed', route: null });
-        report(state);
-        setError(state === 'failed'
-          ? 'The video connection failed. The candidate\'s browser retries on its own; integrity events are still recorded.'
-          : 'The video connection closed. Waiting for the candidate\'s browser to reconnect.');
+        report('failed');
+        setError('The video connection failed. The candidate\'s browser retries on its own; integrity events are still recorded.');
       };
-      current.on('error', () => lose('failed'));
-      current.on('close', () => lose('closed'));
+      const current = openVideoConnection({
+        config: rtcConfiguration(iceSettings),
+        onSignal: (signal) => {
+          if (signal.type === 'answer') {
+            socket.emit('webrtc_answer', { assessment_id: assessmentId, answer: signal });
+            return;
+          }
+          socket.emit('ice_candidate', {
+            assessment_id: assessmentId,
+            candidate: signal,
+            target: 'candidate',
+          });
+        },
+        onStream: (stream) => {
+          if (peer !== current || !videoRef.current) return;
+          videoRef.current.srcObject = stream;
+          setHasActiveStream(true);
+          setError(null);
+        },
+        onConnect: async () => {
+          if (peer !== current) return;
+          clearTimeout(connectTimer);
+          const route = await current.route();
+          if (peer !== current) return;
+          setVideo({ state: 'connected', route });
+          report('connected', route);
+        },
+        onLost: lose,
+      });
+      peer = current;
       connectTimer = setTimeout(() => {
         if (peer !== current) return;
-        lose('failed');
-        current.destroy();
+        lose();
+        current.close();
       }, CONNECT_TIMEOUT_MS);
 
       current.signal(offer);

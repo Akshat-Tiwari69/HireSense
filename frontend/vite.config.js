@@ -6,7 +6,7 @@ import path from 'path'
 // Face detection (#54) runs MediaPipe's wasm runtime, which must be served from
 // our own origin under the production CSP. Rather than committing ~15 MB of
 // binaries, serve them from node_modules in dev and copy them into the build.
-const MEDIAPIPE_WASM_DIR = path.resolve(__dirname, 'node_modules/@mediapipe/tasks-vision/wasm')
+const MEDIAPIPE_WASM_DIR = path.resolve(import.meta.dirname, 'node_modules/@mediapipe/tasks-vision/wasm')
 const MEDIAPIPE_FILES = ['vision_wasm_internal.js', 'vision_wasm_internal.wasm']
 const MEDIAPIPE_PUBLIC_PATH = 'mediapipe'
 
@@ -30,6 +30,9 @@ const mediapipeWasm = () => ({
     }
   },
 })
+
+// Where the development server and `vite preview` send API calls and sockets.
+const BACKEND_URL = process.env.HIRESENSE_BACKEND_URL || 'http://127.0.0.1:5000'
 
 // Link previews and robots.txt need the site's full address.
 const SITE_URL = (process.env.VITE_SITE_URL || 'https://hiresense.tiwaribabu.in').replace(/\/+$/, '')
@@ -65,37 +68,22 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:5000',
+      '/api': BACKEND_URL,
       '/socket.io': {
-        target: 'http://127.0.0.1:5000',
+        target: BACKEND_URL,
         ws: true,
       },
     },
   },
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
-      "events": "events/",
-      "util": "util/",
+      "@": path.resolve(import.meta.dirname, "./src"),
     },
     extensions: ['.js', '.jsx', '.json'],
-  },
-  define: {
-    // Polyfill for simple-peer (expects Node.js global)
-    global: 'globalThis',
-    'process.env': '{}',
   },
   build: {
     outDir: 'dist',
     sourcemap: false,
-    rollupOptions: {
-      output: {
-        manualChunks: undefined,
-      },
-    },
-  },
-  ssr: {
-    noExternal: [],
   },
   test: {
     environment: 'jsdom',

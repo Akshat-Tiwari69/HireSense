@@ -9,8 +9,8 @@ never run the same task, and it runs inside the gunicorn worker like the
 assessment sweep, so it ships with ordinary deploys. Do not start gunicorn with
 ``--preload``: the app would then be imported in the arbiter. Running tasks in
 the web worker is safe because documents are read in a limited child process
-(document_text) and AI calls wait on the network, which eventlet multiplexes,
-so a task never holds the event loop for long.
+(document_text) and AI calls wait on the network, so a task leaves the CPU to
+the requests.
 
 A task that raises is retried with backoff until it runs out of attempts.
 An admin can then queue it again (``retry_task``), so its files are kept until

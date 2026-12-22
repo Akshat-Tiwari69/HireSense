@@ -61,15 +61,15 @@ HireSense is a full-stack AI-enabled hiring platform that covers the complete re
 
 | Layer | Technologies |
 |-------|-------------|
-| Frontend | React 18, Vite, Tailwind CSS, shadcn/ui, Socket.IO client |
+| Frontend | React 19, Vite, Tailwind CSS, shadcn/ui, Socket.IO client |
 | Backend | Flask 3.1, Flask-JWT-Extended, Flask-Limiter, Flask-CORS, Socket.IO, a PostgreSQL-backed task queue |
 | Database | PostgreSQL 15+ (Supabase PostgreSQL 17 in production), numbered migrations |
 | AI | OpenAI GPT-4o-mini (optional, deterministic fallbacks) |
-| Realtime | Socket.IO + WebRTC (simple-peer), STUN and an optional TURN relay |
+| Realtime | Socket.IO + WebRTC, STUN and an optional TURN relay |
 | Email | Resend API or SMTP |
 | Code execution | A sandboxed Piston-compatible runner on the same host (`deploy/runner`), on in production |
 | Testing | pytest (with PostgreSQL), Vitest, Playwright |
-| Hosting | Single VPS: Caddy + Gunicorn/eventlet, Supabase PostgreSQL |
+| Hosting | Single VPS: Caddy + Gunicorn, Supabase PostgreSQL |
 
 ---
 
@@ -78,7 +78,7 @@ HireSense is a full-stack AI-enabled hiring platform that covers the complete re
 ### Prerequisites
 
 - Python 3.12 (3.10 minimum)
-- Node.js 20–24
+- Node.js 22.12–24
 - PostgreSQL 15+ (or Supabase)
 - OpenAI API key (optional; deterministic fallbacks are available)
 

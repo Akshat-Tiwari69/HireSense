@@ -140,11 +140,18 @@ def test_deployment_commands_use_socketio_entry_point():
     exec_start = next(line for line in service.splitlines() if line.startswith("ExecStart="))
 
     assert "app:app_with_socketio" in exec_start
-    assert "--worker-class eventlet" in exec_start
-    assert "--workers 1" in exec_start
+    # gunicorn.conf.py, which a deploy does replace, decides how the workers run.
+    for option in ("--worker-class", "--workers", "--threads", "--config", "--preload"):
+        assert option not in exec_start
+        assert option not in browser_tests
     # The browser tests start the backend the way production does.
-    for part in ("'app:app_with_socketio'", "'--worker-class', 'eventlet'", "'--workers', '1'"):
-        assert part in browser_tests
+    assert "'app:app_with_socketio'" in browser_tests
+
+
+def test_nothing_uses_eventlet():
+    for path in BACKEND_DIR.glob("*.py"):
+        assert "import eventlet" not in path.read_text(encoding="utf-8"), path
+    assert "eventlet" not in (BACKEND_DIR / "requirements.txt").read_text(encoding="utf-8")
 
 
 def test_no_unused_platform_files_or_delete_everything_scripts_return():
@@ -168,10 +175,11 @@ def test_no_destructive_sql_script_is_in_the_repository():
         assert not destructive.search(path.read_text(encoding="utf-8")), path
 
 
-def test_development_server_disables_raw_eventlet_access_log():
+def test_development_server_writes_no_raw_access_log():
     source = (BACKEND_DIR / "run.py").read_text(encoding="utf-8")
 
-    assert "log_output=False" in source
+    assert "request_handler=QuietRequestHandler" in source
+    assert "def log_request" in source
 
 
 def test_frontend_api_does_not_enable_cookie_credentials():

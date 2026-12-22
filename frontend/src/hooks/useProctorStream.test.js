@@ -7,7 +7,7 @@ const harness = vi.hoisted(() => ({
   sockets: [],
   peers: [],
   iceAnswer: null,
-  stats: [],
+  route: 'relay',
 }));
 
 vi.mock('socket.io-client', () => ({
@@ -37,36 +37,22 @@ vi.mock('socket.io-client', () => ({
   },
 }));
 
-vi.mock('simple-peer', () => ({
-  default: class FakePeer {
-    constructor(options) {
-      this.options = options;
-      this.handlers = {};
-      this.signals = [];
-      this.destroyed = false;
-      harness.peers.push(this);
-    }
-
-    on(event, handler) {
-      this.handlers[event] = handler;
-      return this;
-    }
-
-    signal(data) {
-      this.signals.push(data);
-    }
-
-    destroy() {
-      this.destroyed = true;
-    }
-
-    getStats(callback) {
-      callback(null, harness.stats);
-    }
-
-    fire(event, ...args) {
-      return this.handlers[event]?.(...args);
-    }
+vi.mock('../lib/videoConnection', () => ({
+  openVideoConnection: (options) => {
+    const callbacks = {
+      signal: options.onSignal, connect: options.onConnect, stream: options.onStream, lost: options.onLost,
+    };
+    const peer = {
+      options,
+      signals: [],
+      closed: false,
+      signal: (data) => peer.signals.push(data),
+      close: () => { peer.closed = true; },
+      route: async () => harness.route,
+      fire: (event, ...args) => callbacks[event]?.(...args),
+    };
+    harness.peers.push(peer);
+    return peer;
   },
 }));
 
@@ -79,11 +65,6 @@ const ICE_ANSWER = {
   expiresAt: 9_999_999_999,
   relay: true,
 };
-const RELAYED_STATS = [
-  { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', state: 'succeeded', selected: true },
-  { id: 'L', type: 'local-candidate', candidateType: 'relay' },
-  { id: 'R', type: 'remote-candidate', candidateType: 'srflx' },
-];
 
 let track;
 
@@ -112,7 +93,6 @@ beforeEach(() => {
   harness.sockets.length = 0;
   harness.peers.length = 0;
   harness.iceAnswer = ICE_ANSWER;
-  harness.stats = RELAYED_STATS;
   track = { listeners: {}, stop: vi.fn(), addEventListener(event, listener) { this.listeners[event] = listener; } };
   const stream = { getTracks: () => [track], getVideoTracks: () => [track] };
   Object.defineProperty(navigator, 'mediaDevices', {
@@ -136,7 +116,6 @@ describe('useProctorStream', () => {
     expect(socket.sent('get_ice_servers')).toEqual([{ assessment_id: 21 }]);
     expect(harness.peers).toHaveLength(2);
     expect(first.options).toMatchObject({
-      initiator: true,
       config: { iceServers: ICE_ANSWER.iceServers, iceTransportPolicy: 'all' },
     });
 
@@ -177,8 +156,7 @@ describe('useProctorStream', () => {
 
     for (const delay of [2000, 8000, 30000]) {
       await act(async () => {
-        peer.fire('error', new Error('Ice connection failed.'));
-        peer.fire('close');
+        peer.fire('lost');
       });
       expect(hook.result.current.liveVideo.state).toBe('failed');
       await act(async () => {
@@ -188,7 +166,7 @@ describe('useProctorStream', () => {
       expect(harness.peers.at(-1)).not.toBe(peer);
       peer = harness.peers.at(-1);
     }
-    await act(async () => peer.fire('error', new Error('Ice connection failed.')));
+    await act(async () => peer.fire('lost'));
     await act(async () => {
       vi.advanceTimersByTime(60_000);
     });
@@ -212,7 +190,7 @@ describe('useProctorStream', () => {
       vi.advanceTimersByTime(1);
     });
 
-    expect(stuck.destroyed).toBe(true);
+    expect(stuck.closed).toBe(true);
     expect(hook.result.current.liveVideo.state).toBe('failed');
     expect(socket.sent('video_state').at(-1)).toEqual({ assessment_id: 21, viewer: 'viewer-1', state: 'failed', route: null });
     await act(async () => {
@@ -228,10 +206,9 @@ describe('useProctorStream', () => {
     const second = await announce(socket, { viewer: 'viewer-2' });
 
     await act(async () => socket.fire('interviewer_disconnected', { viewer: 'viewer-1' }));
-    await act(async () => first.fire('close'));
 
-    expect(first.destroyed).toBe(true);
-    expect(second.destroyed).toBe(false);
+    expect(first.closed).toBe(true);
+    expect(second.closed).toBe(false);
     expect(hook.result.current.liveVideo.viewers).toBe(1);
     expect(socket.sent('video_state').some(({ state }) => state === 'closed')).toBe(false);
   });
@@ -241,7 +218,7 @@ describe('useProctorStream', () => {
     const peer = await announce(socket, { viewer: 'viewer-1' });
 
     await act(async () => socket.fire('disconnect'));
-    expect(peer.destroyed).toBe(true);
+    expect(peer.closed).toBe(true);
     expect(hook.result.current.liveVideo).toEqual({ state: 'idle', route: null, viewers: 0 });
     expect(hook.result.current.isStreaming).toBe(false);
 

@@ -97,7 +97,6 @@ def test_abandoned_assessment_sweep_starts_in_the_worker():
 
     # The sweep starts when the worker imports the app. --preload would import
     # the app in the gunicorn arbiter instead and start the sweep there.
-    assert "--worker-class eventlet" in exec_start
     assert "--preload" not in exec_start
 
 

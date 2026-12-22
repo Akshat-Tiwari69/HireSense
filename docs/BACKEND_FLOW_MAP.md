@@ -7,8 +7,8 @@ boundaries; the canonical database contract remains in
 
 ## Runtime composition
 
-`backend/run.py` applies Eventlet monkey-patching before importing the app, then
-serves `backend/app.py:app_with_socketio` on port 5000. `backend/app.py` composes
+`backend/run.py` serves `backend/app.py:app_with_socketio` on port 5000 in
+development, and gunicorn does in production, both with a thread per request. `backend/app.py` composes
 Flask, CORS, header-only JWT authentication, request logging, response security
 headers, rate limits, seven HTTP blueprints, protected uploads, Socket.IO, and
 liveness/readiness endpoints.
@@ -143,7 +143,7 @@ active only where required for backward compatibility.
 | Email | Resend/SMTP timeout and fallback, duplicate-send protection, one final log record; business transaction remains committed if delivery fails. |
 | Code runner | Language allowlist, input/output bounds, per-call timeout, hidden-test cap, one running program per candidate. A runner outage or busy runner is reported as unavailable (the answer is not saved), never as a failed test; a program stopped at a time, memory or output limit fails its test. Readiness probes it with a trivial program at most every 30 s. |
 | Filesystem/object volume | Upload root is configurable. Production must mount durable private storage and define backup/retention/deletion policy. |
-| Socket.IO/WebRTC | Candidate token and assigned-staff authorization before room join or relay. Room state is process-local, so multi-worker deployment requires an external Socket.IO manager. |
+| Socket.IO/WebRTC | Candidate token and assigned-staff authorization before room join or relay. Rooms are in the worker's memory, or in Redis (`REDIS_URL`) for several workers. |
 
 ## Deployment order
 
@@ -152,7 +152,7 @@ active only where required for backward compatibility.
 3. For an existing database, run `backend/scripts/run_migration.py --upgrade`.
 4. Configure secrets and `UPLOAD_FOLDER`; never use the development JWT flag in
    production.
-5. Start `app:app_with_socketio` with an Eventlet-compatible worker.
+5. Start `gunicorn app:app_with_socketio` in `backend/`, where it reads `gunicorn.conf.py`.
 6. Require `/api/health/ready` to pass before sending traffic.
 
 ## Verification limits

@@ -60,12 +60,11 @@ Optional (for AI features):
    > file instead. The application loads `local.env` first when present,
    > falling back to `.env`.
 
-   **Rate limiting and Redis.** With no `REDIS_URL` set, the backend uses
-   in-process memory for rate limits. That is fine for the default
-   single-worker development server, but the limits are per-process and reset
-   on every restart. Set `REDIS_URL` to a `redis://` connection string only
-   when running multiple Gunicorn workers or separate backend processes, so
-   limits coordinate across workers and persist across restarts. The
+   **Redis.** With no `REDIS_URL` set, the backend keeps rate limits and live
+   proctoring rooms in its own memory. That is right for one worker, as in
+   development and production; both reset on every restart. Set `REDIS_URL` to a
+   `redis://` connection string when running several Gunicorn workers or separate
+   backend processes, so that they share both. The
    `redis` client package is pinned in `backend/requirements.txt`; the
    backend cannot start with `REDIS_URL` set and `redis` missing.
 
@@ -183,7 +182,8 @@ JWT and email settings above, the main groups are:
 
 The commands are in the README's [Quality Checks](../README.md#quality-checks).
 The PostgreSQL-backed backend tests run when `HIRESENSE_TEST_DATABASE_URL` and
-`HIRESENSE_TEST_APP_DATABASE_URL` point at a throwaway database, and the
+`HIRESENSE_TEST_APP_DATABASE_URL` point at a throwaway database, those of what
+several workers share when `HIRESENSE_TEST_REDIS_URL` names a Redis, and the
 browser tests are described in [e2e/README.md](../e2e/README.md).
 
 ## User roles
@@ -205,7 +205,7 @@ See [ROLES.md](ROLES.md) for details.
 
 ## Production deployment
 
-Production runs on a single VPS with Caddy and one Gunicorn/eventlet worker,
+Production runs on a single VPS with Caddy and one Gunicorn worker,
 deployed from `main` by GitHub Actions. See [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)
 and [deploy/README.md](../deploy/README.md).
 
@@ -229,8 +229,7 @@ The output is written to `frontend/dist/`.
 - **CORS errors** — Set `CORS_ORIGINS` to a comma-separated list of exact
   frontend origins. Do not use wildcard origins in production.
 - **WebSocket connection issues** — The Socket.IO server runs on the same
-  port as the Flask API (5000). Verify that eventlet is installed correctly
-  and that you opened the app through the Vite dev server so `/socket.io`
+  port as the Flask API (5000). Verify that you opened the app through the Vite dev server so `/socket.io`
   is proxied.
 - **Coding questions fail to run** — Code execution needs a runner that speaks
   Piston's v2 API. In development the runner is enabled by default and expects

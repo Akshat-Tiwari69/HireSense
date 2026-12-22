@@ -1,7 +1,7 @@
 # Browser tests
 
 These Playwright tests run HireSense the way people use it: a production build
-of the frontend, the real backend under gunicorn and eventlet, and a fresh
+of the frontend, the real backend under gunicorn, Redis, and a fresh
 PostgreSQL database with the full schema and every migration. CI runs them on
 every pull request (the `e2e` job in `.github/workflows/quality-and-deploy.yml`),
 and nothing deploys unless they pass.
@@ -12,6 +12,7 @@ and nothing deploys unless they pass.
 | `tests/staff-dashboards.spec.js` | The admin, interviewer and proctor workspaces open, and every admin and proctor tab loads without a server error. |
 | `tests/bulk-upload.spec.js` | The admin's resume import takes a ZIP of PDFs and adds each candidate. |
 | `tests/accessibility.spec.js` | axe finds no WCAG 2.1 A or AA violation on any public page (desktop and phone), workspace tab or main dialog; dialogs return the keyboard focus; and an assessment with a coding section is completed with the keyboard alone (its API is stubbed, because no code runner runs here). |
+| `tests/live-proctoring.spec.js` | A proctor watches a candidate's camera live, leaves and comes back, while each of them uses a different backend: the two share only the database and Redis, as several workers do. |
 | `tests/staff-password.spec.js` | A staff member changes their password from the workspace: this tab stays signed in, their other session ends, and only the new password signs in. It uses the super admin account, which no other test uses, and puts the old password back. |
 
 ## What is real and what is not
@@ -27,8 +28,8 @@ and nothing deploys unless they pass.
 
 ## Run them locally
 
-You need Python 3.12 with `backend/requirements.txt` installed, Node 24, and a
-PostgreSQL server you can create databases on.
+You need Python 3.12 with `backend/requirements.txt` installed, Node 24, a
+PostgreSQL server you can create databases on, and a Redis on port 6379.
 
 ```bash
 # 1. Build the frontend once (and again after frontend changes)
@@ -43,8 +44,8 @@ export E2E_DATABASE_ADMIN_URL=postgresql://postgres:postgres@localhost:5432/hire
 export E2E_DATABASE_URL=postgresql://hiresense_app:e2e-only-password@localhost:5432/hiresense_e2e
 python e2e/prepare_database.py
 
-# 4. Run the tests. Playwright starts the backend on port 5000 and the
-#    frontend preview on port 4173, so stop anything else using them first.
+# 4. Run the tests. Playwright starts two backends on ports 5000 and 5001 and
+#    their frontend previews on ports 4173 and 4174, so stop anything else using them first.
 cd e2e && npx playwright test
 ```
 
@@ -57,6 +58,7 @@ Optional settings:
 
 - `E2E_PYTHON`: the Python that runs gunicorn (default `python`), for example
   a virtualenv's `.venv/bin/python`.
+- `E2E_REDIS_URL`: the Redis to use (default `redis://127.0.0.1:6379/0`).
 - `E2E_CHROMIUM`: a Chromium binary to use instead of Playwright's own.
 - `E2E_UPLOAD_FOLDER`: where uploaded resumes go (default a temporary folder).
 - `E2E_STAFF_PASSWORD`: the staff accounts' password (default
@@ -65,8 +67,9 @@ Optional settings:
 Every run adds candidates with new names, so the tests can run again without
 step 3; run it when you want an empty database. Staff sign in through the API
 once per run (`global-setup.js`), and the hiring flow and the password test sign
-in through the form: 8 sign-ins a run, under the limit of 10 a minute. Repeating the hiring flow
-(`--repeat-each`) or starting runs back to back can pass that limit; a refused
+in through the form: 8 sign-ins a run, under the limit of 10 a minute. Each run
+comes from an address of its own, so earlier runs do not count. Repeating the hiring
+flow (`--repeat-each`) can pass that limit; a refused
 sign-in fails within 20 seconds and says which role it was.
 
 The backend's log is in `e2e/logs/backend.log`. A failed test keeps a trace and

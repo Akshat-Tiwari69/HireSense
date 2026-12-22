@@ -24,9 +24,6 @@ updates:
     ignore:
       - dependency-name: '*'
         update-types: ['version-update:semver-major']
-      # 0.5 needs ESLint 9.
-      - dependency-name: eslint-plugin-react-refresh
-        versions: ['>=0.5.0']
   - package-ecosystem: github-actions
     directory: /
     patterns: ['*']

@@ -551,7 +551,7 @@ def test_websocket_sector_reviewers_cannot_cross_sector(monkeypatch, role):
 
 
 def test_websocket_rejects_staff_not_assigned_to_assessment(monkeypatch):
-    websocket_server.active_rooms.clear()
+    websocket_server.rooms.clear()
     websocket_server.connections.clear()
     websocket_server.authenticated_sockets.clear()
     monkeypatch.setattr(websocket_server, "_verify_interviewer_jwt", lambda token: (7, "proctor"))
@@ -572,7 +572,7 @@ def test_websocket_rejects_staff_not_assigned_to_assessment(monkeypatch):
 
 
 def test_websocket_handshake_rejects_anonymous_and_duplicate_identities(monkeypatch):
-    websocket_server.active_rooms.clear()
+    websocket_server.rooms.clear()
     websocket_server.connections.clear()
     websocket_server.authenticated_sockets.clear()
     monkeypatch.setattr(
@@ -623,12 +623,12 @@ def test_candidate_socket_token_uses_forward_schedule_link(monkeypatch):
 
 def test_websocket_active_list_only_contains_joined_assessment(monkeypatch):
     emitted = []
-    websocket_server.active_rooms.clear()
+    websocket_server.rooms.clear()
     websocket_server.connections.clear()
-    websocket_server.active_rooms.update({
-        21: {"candidate": "candidate-21", "interviewers": ["staff"]},
-        22: {"candidate": "candidate-22", "interviewers": ["other-staff"]},
-    })
+    for assessment_id, staff in ((21, "staff"), (22, "other-staff")):
+        with websocket_server.rooms.edit(assessment_id) as room:
+            room["candidate"] = f"candidate-{assessment_id}"
+            room["viewers"][f"viewer-{assessment_id}"] = staff
     websocket_server.connections["staff"] = {
         "type": "interviewer",
         "assessment_id": 21,
@@ -658,9 +658,10 @@ def test_websocket_active_list_only_contains_joined_assessment(monkeypatch):
 
 def test_websocket_offer_requires_candidate_role(monkeypatch):
     emitted = []
-    websocket_server.active_rooms.clear()
+    websocket_server.rooms.clear()
     websocket_server.connections.clear()
-    websocket_server.active_rooms[21] = {"candidate": "candidate", "interviewers": ["staff"]}
+    with websocket_server.rooms.edit(21) as room:
+        room.update(candidate="candidate", viewers={"viewer": "staff"})
     websocket_server.connections["staff"] = {"type": "interviewer", "assessment_id": 21}
     monkeypatch.setattr(
         websocket_server.sio,

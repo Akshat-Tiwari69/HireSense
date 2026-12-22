@@ -1,7 +1,5 @@
 """Untrusted documents are read in a limited child process (#72)."""
 
-import json
-import subprocess
 import sys
 import textwrap
 import threading
@@ -256,66 +254,37 @@ def test_reads_beyond_the_concurrency_limit_wait_then_report_busy(monkeypatch, t
     assert read_document(path, max_chars=10).blocks == ["done"]
 
 
-def test_a_slow_document_does_not_stall_the_eventlet_worker(tmp_path):
-    """The API worker keeps serving while a reader spins, as under gunicorn."""
-    script = tmp_path / "eventlet_probe.py"
+def test_a_slow_document_does_not_stall_other_threads(tmp_path, monkeypatch):
+    """The API worker keeps serving while a reader spins."""
     child = tmp_path / "spinning_child.py"
     child.write_text("while True:\n    pass\n")
-    # Escaped as JSON, this is far more than a pipe buffer holds.
-    large = _docx(tmp_path / "large.docx", ["Café résumé naïve façade"] * 2_000)
-    script.write_text(
-        textwrap.dedent(
-            f"""
-            import eventlet
-            eventlet.monkey_patch()
-
-            import json, os, sys, time
-            sys.path.insert(0, {str(MODULE_PATH.parent)!r})
-            os.environ["DOCUMENT_PARSE_TIMEOUT_SECONDS"] = "2"
-            import document_text
-
-            large = document_text.read_document({str(large)!r}, max_chars=30_000)
-            document_text._child_command = lambda: [sys.executable, "-I", "-B", {str(child)!r}]
-            ticks = []
-
-            def ticker():
-                while True:
-                    ticks.append(time.monotonic())
-                    eventlet.sleep(0.01)
-
-            eventlet.spawn(ticker)
-            eventlet.sleep(0)
-            started = time.monotonic()
-            try:
-                document_text.read_document({str(tmp_path / "resume.pdf")!r}, max_chars=100)
-                reason = None
-            except document_text.DocumentTextError as error:
-                reason = error.reason
-            finished = time.monotonic()
-            during = [tick for tick in ticks if started <= tick <= finished]
-            gaps = [b - a for a, b in zip(during, during[1:])]
-            print(json.dumps({{
-                "large_chars": len("\\n".join(large.blocks)),
-                "large_truncated": large.truncated,
-                "reason": reason,
-                "elapsed": finished - started,
-                "ticks": len(during),
-                "longest_gap": max(gaps, default=0),
-            }}))
-            """
-        )
+    # Escaped as JSON, this is far more than a pipe buffer holds. It is read in full,
+    # up to the budget.
+    large = document_text.read_document(
+        str(_docx(tmp_path / "large.docx", ["Café résumé naïve façade"] * 2_000)), max_chars=30_000
     )
+    assert 29_900 < len("\n".join(large.blocks)) <= 30_000
+    assert large.truncated
 
-    completed = subprocess.run(
-        [sys.executable, str(script)], capture_output=True, text=True, timeout=60, check=True
-    )
-    result = json.loads(completed.stdout.strip().splitlines()[-1])
+    monkeypatch.setenv("DOCUMENT_PARSE_TIMEOUT_SECONDS", "2")
+    monkeypatch.setattr(document_text, "_child_command", lambda: [sys.executable, "-I", "-B", str(child)])
+    ticks, done = [], threading.Event()
 
-    # A large document is read in full under eventlet, up to the budget.
-    assert 29_900 < result["large_chars"] <= 30_000
-    assert result["large_truncated"]
-    assert result["reason"] == "too_slow"
-    assert 1.5 <= result["elapsed"] < 10
-    # The worker kept running its other green threads the whole time.
-    assert result["ticks"] > 50
-    assert result["longest_gap"] < 0.5
+    def ticker():
+        while not done.wait(0.01):
+            ticks.append(time.monotonic())
+
+    thread = threading.Thread(target=ticker)
+    thread.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(document_text.DocumentTextError) as raised:
+            document_text.read_document(str(tmp_path / "resume.pdf"), max_chars=100)
+    finally:
+        done.set()
+        thread.join(5)
+
+    assert raised.value.reason == "too_slow"
+    assert 1.5 <= time.monotonic() - started < 10
+    assert len(ticks) > 50
+    assert max(b - a for a, b in zip(ticks, ticks[1:])) < 0.5

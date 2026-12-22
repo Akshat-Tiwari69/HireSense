@@ -11,7 +11,7 @@ this guide explains the overall shape and the day-to-day release flow.
 
 ```
 Browser ──HTTPS──▶ Caddy ──┬── static files: compiled React app (frontend/dist)
-                           └── /api, /socket.io ──▶ Gunicorn (1 eventlet worker, 127.0.0.1:5000)
+                           └── /api, /socket.io ──▶ Gunicorn (1 worker, threads, 127.0.0.1:5000)
                                                         │
                                                         ├── PostgreSQL (Supabase pooler, TLS verify-full)
                                                         ├── Code runner (hiresense-runner, 127.0.0.1:2000, sandboxed)
@@ -25,10 +25,10 @@ Browser ──HTTPS──▶ Caddy ──┬── static files: compiled React 
   no Node process in production. The build includes the face detector's
   WebAssembly runtime (`/mediapipe`) and model (`/models`), so no CDN is used.
 - **Backend:** `hiresense.service` runs
-  `gunicorn --worker-class eventlet --workers 1 app:app_with_socketio`. One worker
-  is deliberate: Socket.IO room state lives in that process, and so do the
-  background task runner and the abandoned-assessment sweep. Never add
-  `--preload`.
+  `gunicorn app:app_with_socketio`, which reads `backend/gunicorn.conf.py`: one
+  worker with a thread for each request and socket. The background task runner and
+  the abandoned-assessment sweep run in it too. Never add `--preload`. More workers
+  need Redis; see [Workers](../deploy/README.md#workers).
 - **Code runner:** `hiresense-runner.socket` and `hiresense-runner.service` run
   candidate Python and JavaScript in a locked-down, socket-activated service
   with no network (see [Code runner](../deploy/README.md#code-runner)).
@@ -146,7 +146,8 @@ Optional: `OPENAI_API_KEY`, `DEMO_MODE`, `DEFAULT_TIME_ZONE`, `ORG_NAME` and
 `PROCTORING_TURN_*` relay settings (set them with `hiresense-set-turn`), the
 retention periods `RETENTION_EVIDENCE_DAYS` and `RETENTION_RESUME_DAYS`, and
 `SENTRY_DSN` for error tracking without personal data. `REDIS_URL`
-keeps rate limits in Redis; the single production worker does not need it.
+keeps rate limits and live proctoring rooms in Redis, and `WEB_CONCURRENCY` sets
+the number of workers; the single production worker needs neither.
 
 Generate a JWT secret with:
 
@@ -189,8 +190,9 @@ in `DEMO_MODE`.
 
 ## Known Limitations
 
-- **Single worker:** scaling out needs a shared Socket.IO message queue and
-  sticky sessions before adding Gunicorn workers or hosts.
+- **One host:** several workers are supported with Redis
+  ([Workers](../deploy/README.md#workers)), but uploads are files on this host, so
+  another host needs a shared volume first.
 - **Proctoring video on strict networks:** without a TURN relay, video uses
   public STUN servers only and can fail across restrictive or symmetric NAT
   networks. Readiness shows `"video_relay": "off"` until one is set.

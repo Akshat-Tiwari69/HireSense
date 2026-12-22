@@ -317,7 +317,7 @@ const InterviewerDashboardPage = () => {
       window.URL.revokeObjectURL(url);
 
       toast({ title: 'Success', description: 'Resume downloaded successfully' });
-    } catch (err) {
+    } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'Failed to download resume' });
     }
   }, [toast]);
