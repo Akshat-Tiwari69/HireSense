@@ -117,6 +117,12 @@ versioned; its history is in the merged pull requests.
   set than one tab showed, so its answers were refused or mis-scored. The first
   stored set is kept and served to every start.
 
+### Security
+
+- pypdf 6.21.4 is replaced by 7.4.2: a crafted PDF could use a lot of memory
+  (CVE-2026-150312). Documents are read in a child process with a memory limit,
+  so a hostile resume could only fail its own reading.
+
 ## [1.0.0] - 2026-12-19
 
 The first versioned release: every issue of the
