@@ -269,3 +269,56 @@ def test_searching_and_filtering_never_widens_what_a_person_may_see(world):
     public = world["get"](None, "/api/jobs/postings", status="all", q="listing").get_json()["data"]
     assert {row["title"] for row in public} == {"Listing Engineer", "Listing Analyst"}
     assert world["get"](None, "/api/jobs/postings", status="draft", q="draft").get_json()["data"] == []
+
+
+def test_blind_review_hides_who_applied_until_an_assessment_is_scheduled(world):
+    _sql("UPDATE job_descriptions SET blind_review = TRUE WHERE id = %s", (world["jobs"][0],))
+    hidden = world["candidate"]("Zubaida Listing", score=77)
+    _sql(
+        "UPDATE candidates SET phone = '9876512345', "
+        "screening_breakdown = '{\"rule_score\": 77}' WHERE id = %s", (hidden,),
+    )
+    email = _sql("SELECT email FROM candidates WHERE id = %s", (hidden,))[0][0]
+    # The same person's open application elsewhere must not say who this is.
+    other = world["candidate"]("Zubaida Listing", job=1)
+    _sql("UPDATE candidates SET email = %s WHERE id = %s", (email, other))
+    _sql(
+        "INSERT INTO candidate_job_matches (candidate_id, job_id, match_score) VALUES (%s, %s, 77)",
+        (hidden, world["jobs"][0]),
+    )
+    secrets_of = ("Zubaida", email, "9876512345", "/dev/null")
+
+    def seen(who, path, **params):
+        response = world["get"](who, path, **params)
+        assert response.status_code == 200, response.get_json()
+        return response.get_data(as_text=True)
+
+    details = f"/api/interviewer/candidates/{hidden}"
+    matches = f"/api/jobs/postings/{world['jobs'][0]}/candidates"
+    for path, params in (
+        ("/api/interviewer/candidates", {"job_id": world["jobs"][0]}), (details, {}), (matches, {}),
+    ):
+        text = seen("recruiter", path, **params)
+        assert f"Candidate #{hidden}" in text, path
+        assert not [secret for secret in secrets_of if secret in text], path
+    # Searching for a name or address does not confirm it either.
+    for guess in ("zubaida", email):
+        assert hidden not in [row["id"] for row in world["rows"]("pipeline", "recruiter", q=guess)["data"]]
+    [row] = world["rows"]("pipeline", "recruiter", q=f"candidate #{hidden}")["data"]
+    assert row["person_hidden"] is True and row["screening_breakdown"] == {"rule_score": 77}
+    assert row["other_applications"] == []
+    assert world["get"]("recruiter", f"{details}/resume").status_code == 403
+    others = [row for row in world["rows"]("pipeline", job_id=world["jobs"][1])["data"] if row["id"] == other]
+    assert others[0]["other_applications"] == []
+    # Whoever manages applications still sees the person.
+    assert "Zubaida" in seen("admin", "/api/admin/candidates", q="zubaida")
+    assert "Zubaida" in seen("admin", matches)
+    # Applicants are not told, nor how they will be tested and scored.
+    for path in ("/api/jobs/postings", f"/api/jobs/postings/{world['jobs'][0]}"):
+        text = seen(None, path)
+        assert "blind_review" not in text and "assessment_settings" not in text
+        assert "blind_review" in seen("admin", path)
+
+    world["session"](hidden)
+    assert "Zubaida" in seen("interviewer", details)
+    assert "Zubaida" in seen("interviewer", "/api/interviewer/candidates", job_id=world["jobs"][0])

@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-PRIVACY_NOTICE_VERSION = "2026-12-16"
+PRIVACY_NOTICE_VERSION = "2026-12-22"
 
 # What applying agrees to, as stored in each consent record.
 APPLICATION_CONSENT_PURPOSES = (

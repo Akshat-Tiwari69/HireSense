@@ -409,6 +409,6 @@ def test_no_admin_content_route_reads_documents_or_calls_the_ai_provider():
         source = inspect.getsource(route)
         for slow_call in (
             "read_question_bank_text", "read_document", "parse_questions_from_text",
-            "enhance_text", "extract_resume_zip", "_create_openai_client",
+            "enhance_text", "extract_resume_zip", "ask_json",
         ):
             assert not re.search(rf"\b{slow_call}\(", source), (route.__name__, slow_call)

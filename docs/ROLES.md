@@ -78,7 +78,8 @@ system-wide analytics and logs.
 
 ### Analytics, Email Logs, Audit Trail, and Tasks
 - **Analytics:** candidate, assessment, and score statistics
-- **Email Logs:** every email sent, with recipient, time, and delivery status
+- **Email Logs:** every email sent, with recipient, time, and delivery status.
+  Bounces appear when mail goes through Resend with its webhook set up
 - **Audit Trail:** every privileged action (who, what, which record, when, and
   what changed), filtered by person, action, record and date, with paging
 - **Background tasks:** the AI and document work in progress or failed
@@ -102,6 +103,12 @@ tabs.
 - Download the original resume (PDF/DOCX)
 - Dashboard metrics: total candidates, high match, scheduled, completed, hired
 
+### Fair screening
+- **How the score was made** on a candidate lists the required skills found and
+  missing, the experience gap and the AI's reason. A score never rejects anyone
+- A role with **Blind review** shows `Candidate #<id>` without contact details or
+  the resume until an assessment is scheduled
+
 ### Assessment Scheduling
 - Schedule an assessment at a date and time in your own time zone
 - Choose **Technical** (MCQ + Coding + Work style) or **Non-Technical**
@@ -110,6 +117,9 @@ tabs.
   candidate's resume and the job when AI is available
 - The candidate receives an email with a unique assessment link, the time in
   the scheduler's time zone and in UTC, and a calendar file
+- Candidates are reminded a day and an hour before the start
+- **Invitation not delivered** on a candidate means the email came back: choose
+  **Fix email** to correct the address and send a new link
 
 ### Live Monitoring
 - Open **Monitor** on a candidate with an assessment to watch the live

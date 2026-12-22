@@ -282,7 +282,7 @@ def test_the_reset_email_carries_the_link_and_the_log_only_its_subject(monkeypat
     assert logged == [{
         "recipient_email": "staff@example.com", "recipient_name": "Staff <Member>",
         "email_type": "password_reset", "subject": "Reset your HireSense password",
-        "status": "sent", "error_message": None,
+        "status": "sent", "error_message": None, "provider_message_id": None,
     }]
     assert link not in repr(logged)
 

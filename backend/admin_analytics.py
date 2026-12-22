@@ -128,8 +128,11 @@ EMAIL_LOGS = ListSpec(
     sorts={'sent_at': 'sent_at', 'recipient': 'LOWER(recipient_email)', 'status': 'status'},
     default_sort='sent_at',
     filters={
-        # Everything that is not "sent" needs a look, whatever the provider called it.
-        'status': {'sent': "status = 'sent'", 'failed': "status IS DISTINCT FROM 'sent'"},
+        # Everything else needs a look, whatever the provider called it.
+        'status': {
+            'sent': "status IN ('sent', 'delivered')",
+            'failed': "COALESCE(status, '') NOT IN ('sent', 'delivered')",
+        },
     },
 )
 

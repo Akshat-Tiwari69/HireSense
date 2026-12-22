@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% import "_parts.html" as parts %}
+{% block heading %}About your application{% endblock %}
+{% block content %}
+<p>Dear {{ name }},</p>
+<p>Thank you for your interest in joining our team and for taking the time to submit your application.</p>
+<p>After careful review of your qualifications, we regret to inform you that we will not be moving forward with {{ application }} at this time.</p>
+{% if reason %}
+{{ parts.note("Feedback", reason) }}
+{% endif %}
+<p>We encourage you to apply for future opportunities that match your skills and experience, and we wish you the best in your job search.</p>
+{% endblock %}

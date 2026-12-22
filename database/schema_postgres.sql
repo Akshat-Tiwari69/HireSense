@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     years_experience INTEGER,
     education TEXT,
     match_score INTEGER,                    -- 0-100
-    shortlist_status TEXT,                  -- 'High Match', 'Potential', 'Reject'
+    shortlist_status TEXT,                  -- 'High Match', 'Potential', 'Needs Review'
     pros TEXT,                              -- Newline-separated strengths
     cons TEXT,                              -- Newline-separated weaknesses
     status TEXT NOT NULL DEFAULT 'pending', -- Application lifecycle state
@@ -72,14 +72,19 @@ CREATE TABLE IF NOT EXISTS candidates (
     best_match_job_id INTEGER,              -- FK added after job_descriptions table
     sector_id INTEGER REFERENCES sectors(id) ON DELETE SET NULL,
     applied_job_id INTEGER,                 -- FK added after job_descriptions table
+    screening_breakdown JSONB,              -- What match_score is made of (resume_screening.py)
     CONSTRAINT candidates_years_experience_check CHECK (
         years_experience IS NULL OR years_experience >= 0
     ),
     CONSTRAINT candidates_match_score_check CHECK (
         match_score IS NULL OR match_score BETWEEN 0 AND 100
     ),
+    CONSTRAINT candidates_screening_breakdown_check CHECK (
+        screening_breakdown IS NULL OR jsonb_typeof(screening_breakdown) = 'object'
+    ),
     CONSTRAINT candidates_shortlist_status_check CHECK (
-        shortlist_status IS NULL OR shortlist_status IN ('High Match', 'Potential', 'Reject')
+        shortlist_status IS NULL
+        OR shortlist_status IN ('High Match', 'Potential', 'Needs Review', 'Reject')
     ),
     CONSTRAINT candidates_status_check CHECK (
         status IN (
@@ -128,6 +133,7 @@ CREATE TABLE IF NOT EXISTS job_descriptions (
     max_experience INTEGER,
     role_complexity_level TEXT NOT NULL DEFAULT 'intermediate',
     assessment_settings JSONB,              -- See backend/assessment_settings.py; NULL means the defaults
+    blind_review BOOLEAN NOT NULL DEFAULT FALSE, -- Hide who applied until an assessment is scheduled
     CONSTRAINT job_descriptions_assessment_settings_check CHECK (
         assessment_settings IS NULL OR jsonb_typeof(assessment_settings) = 'object'
     ),
@@ -235,6 +241,7 @@ CREATE TABLE IF NOT EXISTS scheduled_assessments (
     job_id INTEGER REFERENCES job_descriptions(id) ON DELETE SET NULL,
     proctor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     assessment_settings JSONB,              -- The job's settings when this was scheduled
+    time_zone TEXT,                         -- The zone the invitation showed the time in
     CONSTRAINT scheduled_assessments_settings_check CHECK (
         assessment_settings IS NULL OR jsonb_typeof(assessment_settings) = 'object'
     ),
@@ -476,17 +483,20 @@ CREATE TABLE IF NOT EXISTS email_logs (
     recipient_name TEXT NOT NULL,
     email_type TEXT NOT NULL,               -- 'rejection', 'assessment_invitation', 'final_decision'
     subject TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'sent',    -- 'sent', 'failed', 'bounced'
+    status TEXT NOT NULL DEFAULT 'sent',    -- 'sent', 'delivered', 'failed', 'bounced'
     error_message TEXT,
     sent_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    provider_message_id TEXT,               -- Resend's id; its delivery reports name the email by it
     CONSTRAINT email_logs_status_check CHECK (
-        status IN ('sent', 'failed', 'bounced')
+        status IN ('sent', 'delivered', 'failed', 'bounced')
     )
 );
 
 CREATE INDEX IF NOT EXISTS idx_email_logs_recipient ON email_logs(recipient_email);
 CREATE INDEX IF NOT EXISTS idx_email_logs_type ON email_logs(email_type);
 CREATE INDEX IF NOT EXISTS idx_email_logs_status ON email_logs(status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_logs_provider_message_unique
+    ON email_logs(provider_message_id) WHERE provider_message_id IS NOT NULL;
 
 
 -- ============================================================================
@@ -580,6 +590,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_question_bank_links_sector_unique
     ON question_bank_links(bank_id, sector_id);
 CREATE INDEX IF NOT EXISTS idx_question_bank_links_job ON question_bank_links(job_id);
 CREATE INDEX IF NOT EXISTS idx_question_bank_links_sector ON question_bank_links(sector_id);
+
+-- Requests to the AI provider, for the monthly budget. No text, nobody's data.
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id SERIAL PRIMARY KEY,
+    task TEXT NOT NULL,
+    model TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    cost_usd NUMERIC(12, 6),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ai_usage_outcome_check CHECK (outcome IN ('ok', 'unusable', 'failed'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_usage_created_at ON ai_usage(created_at);
 
 -- Staff sessions ended by signing out, kept until their tokens have expired
 -- (backend/user_db.py).
@@ -735,7 +762,7 @@ BEGIN
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
         'audit_log', 'custom_question_bank', 'background_tasks',
         'proctoring_verdicts', 'question_bank_links', 'revoked_sessions',
-        'coding_drafts'
+        'coding_drafts', 'ai_usage'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN

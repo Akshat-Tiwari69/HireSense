@@ -53,7 +53,7 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
     install, holder = fake_db
     new_time = SCHEDULE_TIME + timedelta(days=1)
     cursor = install([
-        (11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst", None),
+        (11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst", None, "Asia/Kolkata"),
         (new_time,),
     ])
 
@@ -71,7 +71,7 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
     assert lock_params == (assessment_db.START_WINDOW_MINUTES, 5, 7)
     update_sql, update_params = cursor.executed[1]
     assert update_sql.startswith("UPDATE scheduled_assessments SET scheduled_time = COALESCE")
-    assert update_params == (new_time, assessment_db.hash_assessment_token("new-token"), 11)
+    assert update_params == (new_time, None, assessment_db.hash_assessment_token("new-token"), 11)
     audit_sql, audit_params = cursor.executed[2]
     assert audit_sql.startswith("INSERT INTO audit_log")
     assert audit_params[2:5] == ("reschedule_assessment", "scheduled_assessment", 11)
@@ -85,7 +85,7 @@ def test_reissue_rotates_the_link_moves_the_time_and_audits(fake_db):
 
 def test_resend_without_a_new_time_needs_an_open_start_window(fake_db):
     install, holder = fake_db
-    install([(11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst", None)])
+    install([(11, SCHEDULE_TIME, True, "Asha", "asha@example.test", True, None, "Data Analyst", None, "Asia/Kolkata")])
 
     with pytest.raises(assessment_db.AssessmentStateError, match="start window has passed"):
         assessment_db.reissue_assessment_invitation(5, 7, "new-token")
@@ -101,7 +101,7 @@ def test_started_or_missing_schedules_cannot_be_changed(fake_db):
 
 def test_cancel_invalidates_the_link_frees_the_candidate_and_audits(fake_db):
     install, holder = fake_db
-    cursor = install([(11, SCHEDULE_TIME, False, "Asha", "asha@example.test", True, None, None, None)])
+    cursor = install([(11, SCHEDULE_TIME, False, "Asha", "asha@example.test", True, None, None, None, "Asia/Kolkata")])
 
     schedule = assessment_db.cancel_scheduled_assessment(5, 7, ip_address="203.0.113.9")
 
@@ -191,7 +191,8 @@ def test_reschedule_emails_a_new_link_for_the_new_time(monkeypatch, interviewer_
     calls = {}
     future = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0)
 
-    def reissue(candidate_id, interviewer_id, token, scheduled_time=None, ip_address=None):
+    def reissue(candidate_id, interviewer_id, token, scheduled_time=None, ip_address=None,
+                time_zone=None, candidate_email=None):
         calls["reissue"] = (candidate_id, interviewer_id, token, scheduled_time)
         return {
             "schedule_id": 11, "scheduled_time": scheduled_time, "window_passed": True,
@@ -266,7 +267,8 @@ def test_reschedule_validates_the_new_time(monkeypatch, interviewer_app, body, m
 
 
 def test_resend_keeps_the_time_and_returns_the_link_when_email_fails(monkeypatch, interviewer_app):
-    def reissue(candidate_id, interviewer_id, token, scheduled_time=None, ip_address=None):
+    def reissue(candidate_id, interviewer_id, token, scheduled_time=None, ip_address=None,
+                time_zone=None, candidate_email=None):
         assert scheduled_time is None
         return {
             "schedule_id": 11, "scheduled_time": SCHEDULE_TIME, "window_passed": False,
@@ -339,3 +341,20 @@ def test_cancel_notifies_only_candidates_whose_link_still_worked(
     assert response.get_json()["data"]["status"] == "applied"
     assert bool(emails) is expect_email
     assert response.get_json()["data"]["email_sent"] is expect_email
+
+
+def test_resend_can_correct_the_address_first(monkeypatch, interviewer_app):
+    corrected = []
+
+    def reissue(*_args, candidate_email=None, **_kwargs):
+        corrected.append(candidate_email)
+        raise assessment_db.AssessmentStateError("stop here")
+
+    monkeypatch.setattr(interviewer_routes, "reissue_assessment_invitation", reissue)
+    client, headers = interviewer_app.test_client(), _headers(interviewer_app)
+    path = "/api/interviewer/candidates/5/schedule/resend"
+
+    for bad in ("", "no-at-sign", 7, "a@b.co\r\nBcc: x@y.co"):
+        assert client.post(path, headers=headers, json={"email": bad}).status_code == 400
+    assert client.post(path, headers=headers, json={"email": " Asha@Example.com "}).status_code == 409
+    assert corrected == ["asha@example.com"]

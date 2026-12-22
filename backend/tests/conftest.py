@@ -33,6 +33,54 @@ def skip_live_user_version_check_for_unit_tests():
         app_module.app.config["JWT_SKIP_USER_VERSION_CHECK"] = previous
 
 
+class FakeAI:
+    """Stands in for the OpenAI client: answers with ``replies`` and keeps the requests.
+
+    A reply is the text of an answer, an exception to raise, or a function of
+    the request's user message that returns the text.
+    """
+
+    def __init__(self):
+        self.replies = []
+        self.requests = []
+        self.options = []
+        self.recorded = []
+        self.chat = SimpleNamespace(completions=self)
+
+    def with_options(self, **options):
+        self.options.append(options)
+        return self
+
+    def create(self, **request):
+        self.requests.append(request)
+        reply = self.replies[0] if len(self.replies) == 1 else self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        if callable(reply):
+            reply = reply(request["messages"][-1]["content"])
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=reply), finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=1_000, completion_tokens=200),
+        )
+
+
+@pytest.fixture
+def fake_ai(monkeypatch):
+    """AI is on, and a FakeAI answers. Usage is kept in ``recorded``, not in a database."""
+    import ai_provider
+
+    fake = FakeAI()
+    for name in ("AI_ENABLED", "AI_MONTHLY_BUDGET_USD", "OPENAI_MODEL", "OPENAI_PRICES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(ai_provider, "_client", lambda: fake)
+    monkeypatch.setattr(
+        ai_provider, "_record",
+        lambda task, model, outcome, started, usage=None: fake.recorded.append((task, outcome)),
+    )
+    return fake
+
+
 class _GmailLikeSMTP(socketserver.StreamRequestHandler):
     """A plain-text SMTP server that refuses a wrong password with 535 and then
     hangs up, as Gmail does. Its subclasses set `password` and `mechanisms`."""

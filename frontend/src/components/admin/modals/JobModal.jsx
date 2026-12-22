@@ -124,6 +124,20 @@ const JobModal = ({
                 placeholder="Kubernetes, AWS, GraphQL, TypeScript"
               />
             </div>
+            <label className="flex items-start gap-3 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1 h-4 w-4 shrink-0 accent-blue-600"
+                checked={Boolean(jobForm.blind_review)}
+                onChange={(event) => setJobForm({ ...jobForm, blind_review: event.target.checked })}
+              />
+              <span>
+                <span className="font-medium text-foreground">Blind review</span>
+                <span className="block text-muted-foreground">
+                  Interviewers and recruiters see skills and scores, but not names, contact details or resumes, until an assessment is scheduled.
+                </span>
+              </span>
+            </label>
           </section>
 
           <section className="space-y-4">

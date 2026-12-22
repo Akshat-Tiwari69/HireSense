@@ -26,9 +26,37 @@ describe('CandidateDetailsModal', () => {
       />,
     );
 
-    expect(screen.getByText('AI recommendation')).toBeInTheDocument();
+    expect(screen.getByText('Screening result')).toBeInTheDocument();
     expect(screen.getByText('High Match')).toBeInTheDocument();
     expect(screen.getByText(/applied/i)).toBeInTheDocument();
+  });
+
+  it('explains the score and hides the person during blind review', () => {
+    render(
+      <CandidateDetailsModal
+        open
+        onOpenChange={vi.fn()}
+        selectedCandidate={{
+          id: 7, name: 'Candidate #7', email: null, status: 'Applied', personHidden: true,
+          aiRecommendation: 'Needs Review', aiMatchScore: 38, pros: [], cons: [],
+          scoreBreakdown: {
+            rule_score: 41, ai_reason: 'Little SQL evidence.', matched_skills: ['Python'],
+            missing_skills: ['SQL', 'Kafka'], experience: 1, min_experience: 3, experience_gap: 2, blind: true,
+          },
+        }}
+        assessmentDetails={null}
+        decisionLoading={false}
+        onDownloadResume={vi.fn()}
+        onFinalDecision={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Blind review: shown once an assessment is scheduled')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /resume/i })).toBeDisabled();
+    expect(screen.getByText('SQL, Kafka')).toBeInTheDocument();
+    expect(screen.getByText('1 year found, 3 years required (2 years short)')).toBeInTheDocument();
+    expect(screen.getByText('Final score 38%. Little SQL evidence.')).toBeInTheDocument();
+    expect(screen.getByText(/low score never rejects anyone/)).toBeInTheDocument();
   });
 
   it('shows progress while completed assessment evidence is loading', () => {

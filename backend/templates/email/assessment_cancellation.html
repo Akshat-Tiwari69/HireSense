@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% import "_parts.html" as parts %}
+{% block heading %}Your assessment was cancelled{% endblock %}
+{% block content %}
+<p>Dear {{ name }},</p>
+<p>{{ assessment }} has been cancelled, and the assessment link we sent you no longer works.</p>
+<p>If the hiring team schedules a new assessment, you will receive a new invitation with a new link.</p>
+{% endblock %}

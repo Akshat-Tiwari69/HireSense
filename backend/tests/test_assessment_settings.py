@@ -91,7 +91,7 @@ def test_questions_follow_the_settings(monkeypatch):
         def generate_psychometric_scenarios(self, **_kwargs):
             pytest.fail("asked for scenarios the job does not use")
 
-    monkeypatch.setattr(assessment_questions, "get_ai_question_generator", Generator)
+    monkeypatch.setattr(assessment_questions, "AIQuestionGenerator", Generator)
     settings = {
         "mcq_count": 25, "mcq_difficulty": "hard", "scenario_count": 0, "coding_difficulty": "easy",
     }

@@ -289,4 +289,31 @@ describe('InterviewerDashboardPage for recruiters and sector admins', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByRole('region', { name: 'Role suggestions' })).not.toBeInTheDocument();
   });
+
+  it('shows a bounced invitation and sends a new link to the corrected address', async () => {
+    const bounced = {
+      ...applications[2], status: 'under_review', assessment_status: 'scheduled',
+      invitation_problem: 'The address did not accept the email: No such user',
+    };
+    api.get.mockImplementation((url) => Promise.resolve(candidateAnswer(url, [bounced])));
+    api.post.mockResolvedValue({ data: { data: { email_sent: true, assessment_link: 'https://x.test/a#token=1' } } });
+    renderPage();
+
+    expect((await screen.findAllByText('Invitation not delivered')).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole('button', { name: /fix grace candidate's email/i })[0]);
+    const dialog = await screen.findByRole('dialog', { name: 'Invitation not delivered' });
+    expect(within(dialog).getByText(/no such user/i)).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+
+    const email = within(dialog).getByLabelText('Candidate email');
+    expect(email).toHaveValue('grace@example.test');
+    fireEvent.change(email, { target: { value: 'grace.fixed@example.test' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send new link' }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      '/api/interviewer/candidates/12/schedule/resend',
+      expect.objectContaining({ email: 'grace.fixed@example.test' }),
+    ));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
 });

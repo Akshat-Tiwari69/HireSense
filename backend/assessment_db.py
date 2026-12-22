@@ -6,6 +6,8 @@ import hashlib
 import json
 import secrets
 
+import psycopg2
+
 import assessment_settings
 import audit_trail
 from db_config import db_connection
@@ -1117,12 +1119,14 @@ def create_scheduled_assessment(
     access_token=None,
     on_created=None,
     settings=None,
+    time_zone=None,
 ):
     """Schedule an assessment and move the candidate to under_review.
 
     ``on_created(cursor, schedule_id)`` runs inside the same transaction, for
     example to queue the task that prepares the questions. ``settings`` are the
     job's assessment settings, copied so that later edits leave this one alone.
+    ``time_zone`` is the zone the candidate is told the time in.
     """
     try:
         with db_connection() as conn:
@@ -1220,9 +1224,9 @@ def create_scheduled_assessment(
                 INSERT INTO scheduled_assessments (
                     candidate_id, interviewer_id, job_id, scheduled_time, status,
                     is_technical_role, questions_data, access_token_hash,
-                    assessment_settings
+                    assessment_settings, time_zone
                 )
-                VALUES (%s, %s, %s, %s, 'scheduled', %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, 'scheduled', %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (
@@ -1238,6 +1242,7 @@ def create_scheduled_assessment(
                     ),
                     hash_assessment_token(access_token),
                     json.dumps(assessment_settings.stored_settings(settings)),
+                    time_zone,
                 ),
             )
             result = cursor.fetchone()
@@ -1362,7 +1367,7 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
         SELECT sa.id, sa.scheduled_time,
                sa.scheduled_time < CURRENT_TIMESTAMP - make_interval(mins => %s),
                c.name, c.email, sa.is_technical_role, sa.questions_data, j.title,
-               sa.assessment_settings
+               sa.assessment_settings, sa.time_zone
         FROM scheduled_assessments sa
         JOIN candidates c ON c.id = sa.candidate_id
         LEFT JOIN job_descriptions j ON j.id = COALESCE(sa.job_id, c.applied_job_id)
@@ -1384,7 +1389,7 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
             "Only an assessment that has not started can be changed"
         )
     (schedule_id, scheduled_time, window_passed, name, email,
-     is_technical_role, questions_data, job_title, settings) = row
+     is_technical_role, questions_data, job_title, settings, time_zone) = row
     return {
         'schedule_id': schedule_id,
         'scheduled_time': scheduled_time,
@@ -1395,6 +1400,7 @@ def _lock_pre_start_schedule(cursor, candidate_id, interviewer_id):
         'questions_data': questions_data,
         'job_title': job_title,
         'settings': assessment_settings.stored_settings(settings),
+        'time_zone': time_zone,
     }
 
 
@@ -1426,11 +1432,14 @@ def reissue_assessment_invitation(
     access_token,
     scheduled_time=None,
     ip_address=None,
+    time_zone=None,
+    candidate_email=None,
 ):
     """Give an unstarted schedule a new link, and optionally a new time.
 
     The previous link stops working immediately. Without a new time the
     schedule keeps its time, which must still be inside the start window.
+    ``candidate_email`` corrects the application's address first.
     """
     try:
         with db_connection() as conn:
@@ -1444,6 +1453,7 @@ def reissue_assessment_invitation(
                 """
                 UPDATE scheduled_assessments
                 SET scheduled_time = COALESCE(%s, scheduled_time),
+                    time_zone = COALESCE(%s, time_zone),
                     access_token_hash = %s,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = %s AND status = 'scheduled'
@@ -1451,6 +1461,7 @@ def reissue_assessment_invitation(
                 """,
                 (
                     scheduled_time,
+                    time_zone,
                     hash_assessment_token(access_token),
                     schedule['schedule_id'],
                 ),
@@ -1458,6 +1469,20 @@ def reissue_assessment_invitation(
             updated = cursor.fetchone()
             if not updated:
                 raise AssessmentStateError("The assessment could not be updated")
+            if candidate_email and candidate_email != schedule['candidate_email']:
+                cursor.execute(
+                    "UPDATE candidates SET email = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                    (candidate_email, candidate_id),
+                )
+                audit_trail.record(
+                    cursor, 'update_candidate', entity_type='candidate', entity_id=candidate_id,
+                    actor_id=interviewer_id, ip_address=ip_address,
+                    changes=audit_trail.changes(
+                        {'email': schedule['candidate_email']}, {'email': candidate_email},
+                        hidden=('email',),
+                    ),
+                )
+                schedule['candidate_email'] = candidate_email
             audit_trail.record(
                 cursor,
                 'reschedule_assessment' if scheduled_time is not None else 'resend_invitation',
@@ -1474,6 +1499,10 @@ def reissue_assessment_invitation(
             return {**schedule, 'scheduled_time': updated[0]}
     except (AssessmentStateError, DatabaseError):
         raise
+    except psycopg2.errors.UniqueViolation as error:
+        raise AssessmentStateError(
+            "That email already has an application for this role"
+        ) from error
     except Exception as error:
         raise DatabaseError(f"Error updating assessment invitation: {str(error)}") from error
 

@@ -1,0 +1,38 @@
+Subject: Assessment Invitation - HireSense
+
+Dear Asha <Rao>,
+
+After reviewing your application, we are pleased to invite you to take the assessment for the R&D Analyst role.
+
+When: Tue 15 Dec 2026, 10:30 AM IST (05:00 UTC)
+Start window: any time from 10:00 AM to 11:00 AM IST
+Duration: 45 minutes, timed from when you select Start
+
+What the assessment covers:
+- Knowledge: 10 multiple-choice questions
+- Practical exercise: 1 coding problem, in Python or JavaScript
+
+Contact person: Riya Sen
+
+Bring your ID.
+Use a wired connection.
+
+Before you start:
+- Open the link before your start time to check your camera and see the time in your own time zone. Opening it does not start the timer.
+- Use a laptop or desktop computer with a current browser, a working camera and a stable internet connection.
+- Find a quiet, well-lit place where you will not be interrupted. Your camera stays on while you take the assessment.
+- Once you select Start, the 45 minutes run without pausing. If you lose your connection, open the same link to carry on.
+
+Assessment link: https://hire.example.test/assessment#token=abc
+
+A calendar file is attached so you can add the assessment to your calendar.
+
+If you need to reschedule or have any questions, please contact us as soon as possible.
+
+Good luck!
+
+Best regards,
+HireSense Team
+
+---
+This is an automated message. Please do not reply to this email.

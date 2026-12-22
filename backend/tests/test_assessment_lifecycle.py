@@ -330,8 +330,8 @@ def test_schedule_creation_persists_job_token_and_candidate_state(monkeypatch):
     assert "jd.id = %s OR ( %s IS NULL" in " ".join(job_sql.split())
     insert_params = connection.cursor_instance.executions[3][1]
     assert insert_params[0:4] == (3, 5, 42, "2026-07-14T10:00:00")
-    assert insert_params[-2] == hashlib.sha256(b"secure-token").hexdigest()
-    assert json.loads(insert_params[-1]) == DEFAULT_SETTINGS
+    assert insert_params[-3] == hashlib.sha256(b"secure-token").hexdigest()
+    assert json.loads(insert_params[-2]) == DEFAULT_SETTINGS
     assert "secure-token" not in insert_params
     assert connection.cursor_instance.executions[4][1] == (3,)
     # The scheduling interviewer is audited in the same commit, without the token.

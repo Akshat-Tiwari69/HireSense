@@ -1,0 +1,34 @@
+{% extends "base.txt" %}
+{% block content %}
+Dear {{ name }},
+
+{% if hired %}
+Congratulations! {{ offer }}
+
+We were impressed by your performance in the assessment and believe you will be a valuable addition to our team.
+{% else %}
+Thank you for completing our assessment. We appreciate the time and effort you invested in the process.
+
+After careful evaluation of your assessment results, we have decided not to proceed with {{ application }} at this time.
+{% endif %}
+{% if rationale %}
+
+Feedback: {{ rationale }}
+{% endif %}
+{% if scores %}
+
+{% for label, value in scores %}
+{{ label }}: {{ value }}
+{% endfor %}
+{% endif %}
+{% if hired %}
+
+Next steps:
+{{ next_steps }}
+
+Welcome to the team! We look forward to working with you.
+{% else %}
+
+We encourage you to apply for future opportunities with us, and we wish you the best in your job search.
+{% endif %}
+{% endblock %}

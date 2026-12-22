@@ -92,6 +92,8 @@ TASK_KINDS = {
     "candidate_match": TaskKind(priority=1, max_attempts=3),
     "question_bank": TaskKind(priority=2, max_attempts=3),
     "assessment_questions": TaskKind(priority=2, max_attempts=3),
+    "application_email": TaskKind(priority=3, max_attempts=3),
+    "assessment_reminder": TaskKind(priority=3, max_attempts=3, admin_retry=False),
     "resume_analysis": TaskKind(priority=3, max_attempts=3),
     "bulk_upload": TaskKind(priority=4, max_attempts=3),
     "resume_import": TaskKind(priority=BULK_PRIORITY, max_attempts=3),
@@ -673,10 +675,22 @@ class TaskRunner:
         if now - self._last_maintenance >= MAINTENANCE_SECONDS:
             self._last_maintenance = now
             run_maintenance()
+            self.queue_reminders()
         if now - self._last_retention >= RETENTION_SWEEP_SECONDS:
             self._last_retention = now
             self.purge_expired_data()
         self.fill_slots()
+
+    @staticmethod
+    def queue_reminders() -> None:
+        """Queue the assessment reminders that are due (assessment_reminders.py)."""
+        from assessment_reminders import queue_due_reminders
+
+        try:
+            queue_due_reminders()
+        except Exception:
+            # Tried again in a minute; queued work must not wait for it.
+            logger.exception("[REMINDERS] Could not queue assessment reminders")
 
     @staticmethod
     def purge_expired_data() -> None:

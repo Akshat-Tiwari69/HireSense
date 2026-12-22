@@ -16,7 +16,7 @@ const formatEmailType = (emailType) => (
 
 const STATUS_OPTIONS = [
   ['all', 'All emails'],
-  ['sent', 'Sent'],
+  ['sent', 'Sent or delivered'],
   ['failed', 'Not delivered'],
 ];
 

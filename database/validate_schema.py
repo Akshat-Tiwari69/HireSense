@@ -110,7 +110,7 @@ def validate_static_contract() -> None:
 
     column_pattern = re.compile(
         r"^\s*([a-z_][a-z0-9_]*)\s+"
-        r"(?:SERIAL|TEXT|INTEGER|REAL|BOOLEAN|JSONB|VARCHAR|TIMESTAMPTZ)\b",
+        r"(?:SERIAL|TEXT|INTEGER|REAL|BOOLEAN|JSONB|VARCHAR|TIMESTAMPTZ|NUMERIC)\b",
         re.IGNORECASE | re.MULTILINE,
     )
     for table_name, expected_columns in TABLE_COLUMNS.items():

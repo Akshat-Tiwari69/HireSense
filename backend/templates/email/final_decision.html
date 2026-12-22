@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% import "_parts.html" as parts %}
+{% block heading %}{{ "Congratulations!" if hired else "Assessment results" }}{% endblock %}
+{% block content %}
+<p>Dear {{ name }},</p>
+{% if hired %}
+<p><strong>{{ offer }}</strong></p>
+<p>We were impressed by your performance in the assessment and believe you will be a valuable addition to our team.</p>
+{% else %}
+<p>Thank you for completing our assessment. We appreciate the time and effort you invested in the process.</p>
+<p>After careful evaluation of your assessment results, we have decided not to proceed with {{ application }} at this time.</p>
+{% endif %}
+{% if rationale %}
+{{ parts.note("Feedback", rationale) }}
+{% endif %}
+{% if scores %}
+{{ parts.facts(scores) }}
+{% endif %}
+{% if hired %}
+{{ parts.note("Next steps", next_steps) }}
+<p>Welcome to the team! We look forward to working with you.</p>
+{% else %}
+<p>We encourage you to apply for future opportunities with us, and we wish you the best in your job search.</p>
+{% endif %}
+{% endblock %}

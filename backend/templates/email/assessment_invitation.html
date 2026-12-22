@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "_parts.html" as parts %}
+{% block heading %}You are invited to an assessment{% endblock %}
+{% block content %}
+<p>Dear {{ name }},</p>
+<p>After reviewing your application, we are pleased to invite you to take {{ assessment }}.</p>
+{{ parts.facts([("When", when), ("Start window", start_window), ("Duration", duration)]) }}
+{% if sections %}
+<p><strong>What the assessment covers</strong></p>
+{{ parts.bullets(sections) }}
+{% endif %}
+{% if interviewer %}
+<p><strong>Contact person:</strong> {{ interviewer }}</p>
+{% endif %}
+{% if additional_info %}
+{{ parts.note("", additional_info) }}
+{% endif %}
+<p><strong>Before you start</strong></p>
+{{ parts.bullets(preparation) }}
+{{ parts.button(link, "Open Assessment") }}
+<p>A calendar file is attached so you can add the assessment to your calendar.</p>
+<p>If you need to reschedule or have any questions, please contact us as soon as possible.</p>
+<p>Good luck!</p>
+{% endblock %}

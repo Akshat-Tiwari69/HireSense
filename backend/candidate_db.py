@@ -50,10 +50,13 @@ def _normalize_candidate_email(email):
 
 
 def shortlist_for_score(score):
-    """Bucket a 0-100 match score; thresholds mirror the dashboard's score colors."""
+    """Bucket a 0-100 match score; thresholds mirror the dashboard's score colors.
+
+    A low score never rejects anyone: it asks a person to look (#96).
+    """
     if score >= 70:
         return 'High Match'
-    return 'Potential' if score >= 40 else 'Reject'
+    return 'Potential' if score >= 40 else 'Needs Review'
 
 
 def _candidate_values(name, email, phone, resume_path, parsed_data, pros, cons, status):
@@ -72,7 +75,12 @@ def _candidate_values(name, email, phone, resume_path, parsed_data, pros, cons, 
         _serialize_lines(pros),
         _serialize_lines(cons),
         status,
+        _json_or_null(parsed_data.get('screening_breakdown')),
     )
+
+
+def _json_or_null(value):
+    return None if value is None else json.dumps(value)
 
 
 def get_application_for_job(email, job_id):
@@ -119,8 +127,8 @@ def insert_candidate_application(
                 INSERT INTO candidates
                 (name, email, phone, resume_path, parsed_skills, years_experience,
                  education, match_score, shortlist_status, pros, cons, status,
-                 applied_job_id, best_match_job_id, sector_id)
-                SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                 screening_breakdown, applied_job_id, best_match_job_id, sector_id)
+                SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                        j.id, j.id, j.sector_id
                 FROM job_descriptions j
                 WHERE j.id = %s
@@ -221,6 +229,7 @@ def record_application_analysis(
                     shortlist_status = %s,
                     pros = %s,
                     cons = %s,
+                    screening_breakdown = %s,
                     name = CASE WHEN %s AND %s <> '' THEN %s ELSE name END,
                     phone = CASE WHEN phone = '' THEN %s ELSE phone END,
                     updated_at = CURRENT_TIMESTAMP
@@ -234,6 +243,7 @@ def record_application_analysis(
                 shortlist_for_score(match_score),
                 _serialize_lines(pros),
                 _serialize_lines(cons),
+                _json_or_null(parsed_data.get('screening_breakdown')),
                 bool(fill_name), found_name, found_name,
                 found_phone,
                 candidate_id,
@@ -321,10 +331,32 @@ def get_application_job_title(candidate_id):
         raise DatabaseError(f"Error reading the application's job: {str(e)}") from e
 
 
+# Whether a role's blind review still hides who applied (#96): until an assessment
+# is scheduled or the application is decided. Needs c and applied_job.
+PERSON_HIDDEN = """(
+        COALESCE(applied_job.blind_review, FALSE)
+        AND c.status IN ('applied', 'pending', 'absence_of_details')
+        AND NOT EXISTS (
+            SELECT 1 FROM scheduled_assessments shown WHERE shown.candidate_id = c.id
+        )
+    )"""
+
+
+def hide_person(application):
+    """Take out who the application is from."""
+    # A stored file name can hold the person's name too.
+    application.update(
+        name=f"Candidate #{application['id']}", email=None, phone=None, resume_path=None,
+    )
+    return application
+
+
 def _attach_other_applications(cursor, applications, sector_id=None):
     """Give each application the person's other applications (same email).
 
     Sector-scoped reviewers see only the other applications in their sector.
+    Applications under blind review are left out: naming them here would tell
+    who they are from.
     """
     emails = sorted({
         application['email'].lower()
@@ -337,11 +369,12 @@ def _attach_other_applications(cursor, applications, sector_id=None):
         params = (emails, sector_id) if sector_id is not None else (emails,)
         cursor.execute(
             f"""
-            SELECT c.id, LOWER(c.email), c.applied_job_id, jd.title,
+            SELECT c.id, LOWER(c.email), c.applied_job_id, applied_job.title,
                    c.status, c.created_at
             FROM candidates c
-            LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
+            LEFT JOIN job_descriptions applied_job ON applied_job.id = c.applied_job_id
             WHERE LOWER(c.email) = ANY(%s){sector_clause}
+              AND NOT {PERSON_HIDDEN}
             ORDER BY c.created_at DESC, c.id DESC
             """,
             params,
@@ -382,13 +415,14 @@ def get_candidate_by_id(candidate_id):
                        c.shortlist_status, c.created_at, c.updated_at,
                        c.pros, c.cons, c.status, c.best_match_job_id, c.sector_id,
                        c.applied_job_id, applied_job.title,
-                       analysis.analysis_task_status, analysis.analysis_task_error
+                       analysis.analysis_task_status, analysis.analysis_task_error,
+                       c.screening_breakdown, {PERSON_HIDDEN}
                 FROM candidates c
                 LEFT JOIN job_descriptions applied_job
                   ON applied_job.id = c.applied_job_id
                 {ANALYSIS_JOIN}
                 WHERE c.id = %s
-            """.format(ANALYSIS_JOIN=ANALYSIS_JOIN), (candidate_id,))
+            """.format(ANALYSIS_JOIN=ANALYSIS_JOIN, PERSON_HIDDEN=PERSON_HIDDEN), (candidate_id,))
             row = cursor.fetchone()
 
         if not row:
@@ -420,6 +454,9 @@ def get_candidate_by_id(candidate_id):
             'applied_job_title': row[18],
             'analysis_status': analysis_status,
             'analysis_error': analysis_error,
+            'screening_breakdown': row[21],
+            # The role's blind review: routes for reviewers must not show the person.
+            'person_hidden': bool(row[22]),
         }
 
     except Exception as e:
@@ -464,7 +501,11 @@ _OWN_ASSIGNMENT_JOIN = """
 INTERVIEWER_CANDIDATES = ListSpec(
     key='c.id',
     source=f"""(
-        SELECT c.id, c.name, c.email, c.match_score, c.created_at, c.sector_id,
+        SELECT c.id,
+               -- Searching or sorting by name must not tell who is hidden either.
+               CASE WHEN {PERSON_HIDDEN} THEN 'Candidate #' || c.id ELSE c.name END AS name,
+               CASE WHEN {PERSON_HIDDEN} THEN NULL ELSE c.email END AS email,
+               c.match_score, c.created_at, c.sector_id,
                c.applied_job_id, applied_job.title AS job_title,
                {_PIPELINE_STATUS} AS pipeline_status
         FROM candidates c
@@ -544,12 +585,21 @@ def list_interviewer_candidates(interviewer_id, query, sector_id=None):
                        assignment.assessment_status,
                        c.applied_job_id, applied_job.title,
                        analysis.analysis_task_status, analysis.analysis_task_error,
-                       applied_job.assessment_settings
+                       applied_job.assessment_settings, c.screening_breakdown,
+                       {PERSON_HIDDEN}, invitation.status, invitation.error_message
                 FROM candidates c
                 LEFT JOIN job_descriptions applied_job
                   ON applied_job.id = c.applied_job_id
                 {ANALYSIS_JOIN}
                 {_OWN_ASSIGNMENT_JOIN}
+                LEFT JOIN LATERAL (
+                    SELECT log.status, log.error_message
+                    FROM email_logs log
+                    WHERE log.recipient_email = c.email
+                      AND log.email_type = 'assessment_invitation'
+                    ORDER BY log.id DESC
+                    LIMIT 1
+                ) invitation ON assignment.assessment_status = 'scheduled'
                 WHERE c.id = ANY(%s::int[])
                 ORDER BY array_position(%s::int[], c.id)
                 """,
@@ -579,7 +629,7 @@ def _parse_pros_cons(raw):
 
 def _interviewer_candidate(row):
     analysis_status, analysis_error = analysis_state(row[20], row[21])
-    return {
+    candidate = {
         'id': row[0],
         'name': row[1],
         'email': row[2],
@@ -589,7 +639,8 @@ def _interviewer_candidate(row):
         'years_experience': row[6],
         'education': row[7],
         'match_score': row[8],
-        'shortlist_status': row[9],
+        # Saved by the release before migration 0011's.
+        'shortlist_status': 'Needs Review' if row[9] == 'Reject' else row[9],
         'pros': _parse_pros_cons(row[10]),
         'cons': _parse_pros_cons(row[11]),
         'status': row[12],
@@ -604,4 +655,12 @@ def _interviewer_candidate(row):
         'assessment_settings': stored_settings(row[22]),
         'analysis_status': analysis_status,
         'analysis_error': analysis_error,
+        'screening_breakdown': row[23],
+        'person_hidden': bool(row[24]),
+        # Why the invitation to a coming assessment did not arrive, if it did not.
+        'invitation_problem': (
+            (row[26] or 'The invitation was not delivered')
+            if row[25] in ('failed', 'bounced') else None
+        ),
     }
+    return hide_person(candidate) if candidate['person_hidden'] else candidate

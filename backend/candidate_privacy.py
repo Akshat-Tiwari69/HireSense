@@ -110,7 +110,7 @@ def _applications(cursor, email, *, lock=False):
         f"""
         SELECT c.id, c.name, c.email, c.phone, c.status, c.resume_path,
                c.applied_job_id, j.title AS applied_job_title,
-               c.match_score, c.shortlist_status, c.parsed_skills, c.years_experience,
+               c.screening_breakdown, c.match_score, c.shortlist_status, c.parsed_skills, c.years_experience,
                c.education, c.pros, c.cons, c.created_at, c.updated_at
         FROM candidates c
         LEFT JOIN job_descriptions j ON j.id = c.applied_job_id
@@ -186,6 +186,7 @@ def _application_view(app, resume_file):
         "screening": {
             "match_score": app["match_score"],
             "shortlist": app["shortlist_status"],
+            "score_breakdown": app["screening_breakdown"],
             "skills": _skills(app["parsed_skills"]),
             "years_experience": app["years_experience"],
             "education": app["education"],

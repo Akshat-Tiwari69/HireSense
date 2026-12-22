@@ -22,6 +22,7 @@ import { api } from '../services/api';
 import ProctorMonitor from '../components/ProctorMonitor';
 import ScheduleModal from '../components/interviewer/ScheduleModal';
 import CandidateDetailsModal from '../components/interviewer/CandidateDetailsModal';
+import FixInvitationDialog from '../components/interviewer/FixInvitationDialog';
 import SectorJobs from '../components/interviewer/SectorJobs';
 import { useAuth } from '../contexts/AuthContext';
 import { SECTOR_STAFF_ROLES } from '../services/session';
@@ -75,6 +76,9 @@ const asCandidate = (c) => ({
   aiMatchScore: Math.round(Number(c.match_score) || 0),
   analysisStatus: c.analysis_status || 'done',
   analysisError: c.analysis_error || null,
+  scoreBreakdown: c.screening_breakdown || null,
+  personHidden: Boolean(c.person_hidden),
+  invitationProblem: c.invitation_problem || null,
   assessmentDecision: c.assessment_decision,
   assessmentScheduled: c.assessment_date || null,
   assessmentId: c.assessment_id || null,
@@ -119,6 +123,18 @@ const ApplicationRole = ({ candidate, className = '' }) => {
     </div>
   );
 };
+
+// The invitation email came back or was refused, so the candidate has no link.
+const CandidateState = ({ candidate }) => (
+  <>
+    <StatusBadge status={candidate.status} />
+    {candidate.invitationProblem ? (
+      <p className="mt-1.5 max-w-[220px] text-xs font-medium text-red-700" title={candidate.invitationProblem}>
+        Invitation not delivered
+      </p>
+    ) : null}
+  </>
+);
 
 const CandidateActions = ({
   candidate,
@@ -173,9 +189,11 @@ const CandidateActions = ({
           variant="outline"
           onClick={() => onResend(candidate)}
           disabled={busy}
-          aria-label={`Send ${candidate.name} a new assessment link`}
+          aria-label={candidate.invitationProblem
+            ? `Fix ${candidate.name}'s email and send a new link`
+            : `Send ${candidate.name} a new assessment link`}
         >
-          Resend link
+          {candidate.invitationProblem ? 'Fix email' : 'Resend link'}
         </Button>
         <Button
           size="sm"
@@ -229,6 +247,7 @@ const InterviewerDashboardPage = () => {
   const [assessmentLoading, setAssessmentLoading] = useState(false);
   const [decisionLoading, setDecisionLoading] = useState(false);
 
+  const [undelivered, setUndelivered] = useState(null);
   const [monitoringAssessmentId, setMonitoringAssessmentId] = useState(null);
 
   const [rejectingCandidateId, setRejectingCandidateId] = useState(null);
@@ -329,13 +348,21 @@ const InterviewerDashboardPage = () => {
     });
   }, [toast]);
 
-  const handleResend = useCallback(async (candidate) => {
+  // Without an address the last email reached the candidate, so it is just sent again.
+  const handleResend = useCallback(async (candidate, email) => {
+    if (candidate.invitationProblem && !email) {
+      setUndelivered(candidate);
+      return;
+    }
     setBusyCandidateId(candidate.id);
     try {
       const response = await api.post(`/api/interviewer/candidates/${candidate.id}/schedule/resend`, {
         time_zone: browserTimeZone(),
+        ...(email && { email }),
       });
       const data = response?.data?.data || {};
+      setUndelivered(null);
+      if (email) refreshCandidatesQuietly();
       showLinkToast(
         data.email_sent ? 'New link sent' : 'New link created',
         data.email_sent
@@ -350,7 +377,7 @@ const InterviewerDashboardPage = () => {
     } finally {
       setBusyCandidateId(null);
     }
-  }, [fetchCandidates, showLinkToast, toast]);
+  }, [fetchCandidates, refreshCandidatesQuietly, showLinkToast, toast]);
 
   const handleCancel = useCallback(async (candidate) => {
     if (!window.confirm(`Cancel ${candidate.name}'s assessment? Their link stops working and they move back to Applied.`)) return;
@@ -585,7 +612,7 @@ const InterviewerDashboardPage = () => {
                       <ScoreBadge candidate={candidate} />
                     </div>
                     <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-                      <div><StatusBadge status={candidate.status} /></div>
+                      <div><CandidateState candidate={candidate} /></div>
                       <CandidateActions
                         candidate={candidate}
                         rejecting={rejectingCandidateId === candidate.id}
@@ -625,7 +652,7 @@ const InterviewerDashboardPage = () => {
                           <ApplicationRole candidate={candidate} />
                         </TableCell>
                         <TableCell><ScoreBadge candidate={candidate} /></TableCell>
-                        <TableCell><StatusBadge status={candidate.status} /></TableCell>
+                        <TableCell><CandidateState candidate={candidate} /></TableCell>
                         <TableCell className="min-w-[250px] text-right">
                           <CandidateActions
                             candidate={candidate}
@@ -710,6 +737,13 @@ const InterviewerDashboardPage = () => {
         codingAvailable={codingAvailable}
         includeCoding={includeCoding}
         setIncludeCoding={setIncludeCoding}
+      />
+
+      <FixInvitationDialog
+        candidate={undelivered}
+        sending={busyCandidateId !== null}
+        onClose={() => setUndelivered(null)}
+        onSend={handleResend}
       />
 
       {/* Candidate Details Modal */}

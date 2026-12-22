@@ -11,7 +11,6 @@ import os
 import re
 import time
 import uuid
-import json as _json
 import zipfile
 import contextlib
 import logging
@@ -21,7 +20,8 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import get_jwt_identity
 from psycopg2.extras import Json
 from werkzeug.utils import secure_filename
-from ai_provider import chat_model, chat_params
+import ai_provider
+from ai_provider import STRING, list_of, nullable, object_of, one_of
 from db_config import get_connection, return_connection, db_connection
 from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
 from permissions import require_permission
@@ -138,23 +138,6 @@ def extract_resume_zip(archive_path, destination):
     return extracted
 
 
-def _create_openai_client():
-    api_key = os.environ.get('OPENAI_API_KEY')
-    if not api_key:
-        raise RuntimeError('OPENAI_API_KEY not configured')
-    from openai import OpenAI
-    return OpenAI(api_key=api_key, timeout=30.0, max_retries=1)
-
-
-def _parse_ai_json(raw):
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError('AI provider returned an empty response')
-    content = raw.strip()
-    if content.startswith('```'):
-        content = content.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
-    return _json.loads(content)
-
-
 def _normalize_parsed_questions(value):
     if not isinstance(value, list):
         raise ValueError('Question parser did not return a list')
@@ -261,17 +244,20 @@ Extract ALL questions from the given text. For each question, identify:
 - A category/topic tag
 - Difficulty level (easy/medium/hard)
 
-Return a JSON array. Each element:
-{
-  "question": "...",
-  "options": ["A", "B", "C", "D"] or null if not MCQ,
-  "correct_answer": "..." or null,
-  "category": "topic",
-  "difficulty": "medium"
-}
+Return a JSON object whose questions list has the fields question, options (null if the
+question is not multiple-choice), correct_answer (or null), category and difficulty.
 
-If the document contains free-form questions (not MCQ), still include them with options=null.
-Return ONLY valid JSON, no markdown."""
+If the document contains free-form questions (not MCQ), still include them with options=null."""
+
+_QUESTION_BANK_SCHEMA = object_of(questions=list_of(object_of(
+    question=STRING, options=nullable(list_of(STRING)), correct_answer=nullable(STRING),
+    category=STRING, difficulty=one_of("easy", "medium", "hard"),
+)))
+_SECTOR_TEXT_SCHEMA = object_of(enhanced_title=STRING, enhanced_description=STRING)
+_JOB_TEXT_SCHEMA = object_of(
+    enhanced_title=STRING, enhanced_description=STRING,
+    required_skills=list_of(STRING), preferred_skills=list_of(STRING),
+)
 
 
 def _question_text_chunks(text, limit=QUESTION_CHUNK_CHARS):
@@ -298,15 +284,16 @@ def _question_text_chunks(text, limit=QUESTION_CHUNK_CHARS):
     return [chunk for chunk in chunks if chunk.strip()]
 
 
-def _parse_question_chunk(client, chunk):
-    response = client.chat.completions.create(
-        messages=[
-            {"role": "system", "content": _QUESTION_PARSER_PROMPT},
-            {"role": "user", "content": f"Parse all questions from this document:\n\n{chunk}"},
-        ],
-        **chat_params(chat_model(), max_tokens=4000, temperature=0.2),
+def _parse_question_chunk(chunk):
+    reply = ai_provider.ask_json(
+        "question_bank",
+        _QUESTION_PARSER_PROMPT,
+        f"Parse all questions from this document:\n\n{chunk}",
+        _QUESTION_BANK_SCHEMA,
+        max_tokens=4000,
+        temperature=0.2,
     )
-    return _normalize_parsed_questions(_parse_ai_json(response.choices[0].message.content))
+    return _normalize_parsed_questions(reply["questions"])
 
 
 def parse_questions_from_text(text):
@@ -316,31 +303,24 @@ def parse_questions_from_text(text):
     costs the rest of the document. Once the provider itself fails (after its
     own retry), the remaining parts are read by pattern without waiting for it.
     """
-    try:
-        client = _create_openai_client()
-    except Exception as ai_err:
-        logger.warning("[CUSTOM QB] AI parsing unavailable (%s)", type(ai_err).__name__)
+    if not ai_provider.available():
         return _parse_questions_by_pattern(text)
 
     questions = []
-    try:
-        provider_up = True
-        for chunk in _question_text_chunks(text):
-            if not provider_up:
-                questions.extend(_parse_questions_by_pattern(chunk))
-                continue
-            try:
-                questions.extend(_parse_question_chunk(client, chunk))
-            except Exception as ai_err:
-                provider_up = isinstance(ai_err, ValueError)
-                logger.warning(
-                    "[CUSTOM QB] AI parsing failed for one part (%s); reading it by pattern",
-                    type(ai_err).__name__,
-                )
-                questions.extend(_parse_questions_by_pattern(chunk))
-    finally:
-        with contextlib.suppress(Exception):
-            client.close()
+    provider_up = True
+    for chunk in _question_text_chunks(text):
+        if not provider_up:
+            questions.extend(_parse_questions_by_pattern(chunk))
+            continue
+        try:
+            questions.extend(_parse_question_chunk(chunk))
+        except Exception as ai_err:
+            provider_up = isinstance(ai_err, ValueError)
+            logger.warning(
+                "[CUSTOM QB] AI parsing failed for one part (%s); reading it by pattern",
+                type(ai_err).__name__,
+            )
+            questions.extend(_parse_questions_by_pattern(chunk))
     logger.info("[CUSTOM QB] Parsed %s questions from uploaded document", len(questions))
     return questions
 
@@ -502,18 +482,29 @@ def _enhance_input(data):
     return (text_type, title, description), None
 
 
+def _official_skills(skills):
+    """The skills as one comma-separated text.
+
+    Only an all-lowercase skill is capitalised: "AWS", "PostgreSQL" and
+    "Internet of Things" stay as written.
+    """
+    return ', '.join(
+        ' '.join(word[0].upper() + word[1:] for word in skill.split()) if skill.islower() else skill
+        for skill in (str(item).strip() for item in skills) if skill
+    )
+
+
 def enhance_text(text_type, title, description):
     """Ask the AI provider to polish a job or sector text (the text_enhance task).
 
-    Raises RuntimeError when no provider is configured.
+    Raises ai_provider.AIUnavailable when AI is off, not configured or out of budget.
     """
-    client = _create_openai_client()
-
+    schema = _SECTOR_TEXT_SCHEMA if text_type == "sector" else _JOB_TEXT_SCHEMA
     if text_type == 'sector':
         system_msg = (
             "You are a corporate branding specialist. The user will give you a sector/department name and description. "
             "Polish them to sound professional and clear. Keep it concise. "
-            "Return JSON with keys: enhanced_title (string), enhanced_description (single plain-text string, not nested). No markdown fences."
+            "Return JSON with keys: enhanced_title (string), enhanced_description (one plain-text string)."
         )
         user_msg = f"Sector name: {title}\nDescription: {description}"
     else:
@@ -529,66 +520,23 @@ def enhance_text(text_type, title, description):
             "For non-tech roles these would be domain expertise areas (e.g. Contract Law, Corporate Governance, Financial Modelling, Supply Chain Management, Talent Acquisition). "
             "Do NOT list soft skills or vague abilities like 'communication', 'problem solving', 'team management', 'leadership' as skills — those belong in the description. "
             "Write every skill with its official capitalisation (AWS, PostgreSQL, Node.js, Contract Law). "
-            "Split them into required_skills and preferred_skills (comma-separated strings). "
+            "Split them into required_skills and preferred_skills. "
             "Return JSON with keys: enhanced_title (string), enhanced_description (plain-text string, responsibilities only), "
-            "required_skills (comma-separated string of must-have domain skills), preferred_skills (comma-separated string of nice-to-have domain skills). "
-            "No markdown fences."
+            "required_skills (list of must-have domain skills), preferred_skills (list of nice-to-have domain skills)."
         )
         user_msg = f"Job title: {title}\nDescription draft: {description}"
 
-    response = client.chat.completions.create(
-        messages=[
-            {'role': 'system', 'content': system_msg},
-            {'role': 'user', 'content': user_msg}
-        ],
-        **chat_params(chat_model(), max_tokens=1500, temperature=0.7),
+    result = ai_provider.ask_json(
+        "writing_help", system_msg, user_msg, schema, max_tokens=1500, temperature=0.7
     )
 
-    result = _parse_ai_json(response.choices[0].message.content)
-    if not isinstance(result, dict):
-        raise ValueError('AI provider returned an invalid response')
-
-    enhanced_title = result.get('enhanced_title', title)
-    enhanced_desc = result.get('enhanced_description', description)
-
-    if isinstance(enhanced_title, dict):
-        enhanced_title = str(enhanced_title)
-    if isinstance(enhanced_desc, dict):
-        parts = []
-        for key, val in enhanced_desc.items():
-            heading = key.replace('_', ' ').title()
-            if isinstance(val, list):
-                val = '\n'.join(f'- {item}' for item in val)
-            parts.append(f"{heading}:\n{val}")
-        enhanced_desc = '\n\n'.join(parts)
-    elif isinstance(enhanced_desc, list):
-        enhanced_desc = '\n'.join(str(item) for item in enhanced_desc)
-
-    required_skills = result.get('required_skills', '')
-    preferred_skills = result.get('preferred_skills', '')
-    if isinstance(required_skills, list):
-        required_skills = ', '.join(str(s) for s in required_skills)
-    if isinstance(preferred_skills, list):
-        preferred_skills = ', '.join(str(s) for s in preferred_skills)
-
-    def _title_case_skills(skills_str):
-        if not skills_str:
-            return ''
-        # Only an all-lowercase skill is capitalised: "AWS", "PostgreSQL" and
-        # "Internet of Things" stay as written.
-        return ', '.join(
-            ' '.join(word[0].upper() + word[1:] for word in skill.split())
-            if skill.islower() else skill.strip()
-            for skill in str(skills_str).split(',') if skill.strip()
-        )
-
     resp = {
-        'enhanced_title': str(enhanced_title),
-        'enhanced_description': str(enhanced_desc)
+        'enhanced_title': str(result.get('enhanced_title') or title),
+        'enhanced_description': str(result.get('enhanced_description') or description),
     }
     if text_type == 'job':
-        resp['required_skills'] = _title_case_skills(required_skills)
-        resp['preferred_skills'] = _title_case_skills(preferred_skills)
+        for field in ('required_skills', 'preferred_skills'):
+            resp[field] = _official_skills(result.get(field) or [])
 
     return resp
 
@@ -600,7 +548,7 @@ def ai_enhance_text():
     request_input, error = _enhance_input(request.get_json(silent=True))
     if error:
         return jsonify({'status': 'error', 'message': error}), 400
-    if not os.environ.get('OPENAI_API_KEY'):
+    if not ai_provider.available():
         return jsonify({'status': 'error', 'message': 'AI enhancement is not configured'}), 503
     text_type, title, description = request_input
     try:

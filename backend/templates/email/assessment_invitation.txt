@@ -1,0 +1,38 @@
+{% extends "base.txt" %}
+{% block content %}
+Dear {{ name }},
+
+After reviewing your application, we are pleased to invite you to take {{ assessment }}.
+
+When: {{ when }}
+Start window: {{ start_window }}
+Duration: {{ duration }}
+{% if sections %}
+
+What the assessment covers:
+{% for line in sections %}
+- {{ line }}
+{% endfor %}
+{% endif %}
+{% if interviewer %}
+
+Contact person: {{ interviewer }}
+{% endif %}
+{% if additional_info %}
+
+{{ additional_info }}
+{% endif %}
+
+Before you start:
+{% for line in preparation %}
+- {{ line }}
+{% endfor %}
+
+Assessment link: {{ link }}
+
+A calendar file is attached so you can add the assessment to your calendar.
+
+If you need to reschedule or have any questions, please contact us as soon as possible.
+
+Good luck!
+{% endblock %}

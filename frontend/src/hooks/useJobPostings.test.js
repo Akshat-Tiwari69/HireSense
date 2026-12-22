@@ -25,12 +25,13 @@ const form = {
   salary_range: '',
   closes_at: '',
   role_complexity_level: 'intermediate',
+  blind_review: true,
 };
 
 describe('jobPayload', () => {
   it('sends the chosen sector for admins, or none', () => {
     expect(jobPayload(form)).toEqual(expect.objectContaining({
-      sector_id: 3, min_experience: 2, max_experience: 5, closes_at: null,
+      sector_id: 3, min_experience: 2, max_experience: 5, closes_at: null, blind_review: true,
     }));
     expect(jobPayload({ ...form, sector_id: 'none' }).sector_id).toBeNull();
     expect(jobPayload({ ...form, sector_id: '' }).sector_id).toBeNull();

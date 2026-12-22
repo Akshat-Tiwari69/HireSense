@@ -3,8 +3,7 @@
 import json
 import subprocess
 import sys
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -86,15 +85,8 @@ def _raw_problem(solution):
     }
 
 
-def _generator():
-    with patch.dict("os.environ", {}, clear=True):
-        generator = AIQuestionGenerator()
-    generator.client = MagicMock()
-    return generator
-
-
-def test_generation_retries_once_and_never_returns_the_solution(runner):
-    generator = _generator()
+def test_generation_retries_once_and_never_returns_the_solution(runner, fake_ai):
+    generator = AIQuestionGenerator()
     replies = [_raw_problem("def add(a, b):\n    return 7"), _raw_problem(SOLUTION)]
     with patch.object(generator, "_generate_problem_from_api", side_effect=replies) as call:
         problem = generator.generate_coding_problem(["Python"])
@@ -103,12 +95,12 @@ def test_generation_retries_once_and_never_returns_the_solution(runner):
     assert "return a + b" not in json.dumps(problem)
 
 
-def test_generation_uses_the_bank_when_the_runner_is_down(runner, monkeypatch):
+def test_generation_uses_the_bank_when_the_runner_is_down(runner, monkeypatch, fake_ai):
     def down(*_args):
         raise interviewee_answers.CodeRunnerBusy("busy")
 
     monkeypatch.setattr(interviewee_answers, "_call_runner", down)
-    generator = _generator()
+    generator = AIQuestionGenerator()
     with patch.object(
         generator, "_generate_problem_from_api", return_value=_raw_problem(SOLUTION)
     ) as call:
@@ -122,21 +114,11 @@ def test_generation_uses_the_bank_when_the_runner_is_down(runner, monkeypatch):
     ("C++", '["python","javascript"]'),
     ("Node.js", '["javascript"]'),
 ])
-def test_only_languages_the_runner_supports_are_requested(skill, languages):
-    generator = _generator()
+def test_only_languages_the_runner_supports_are_requested(skill, languages, fake_ai):
+    generator = AIQuestionGenerator()
     with patch.object(generator, "_generate_problem_from_api", return_value={}) as call:
         generator.generate_coding_problem([skill])
     assert f'"languages":{languages}' in call.call_args.args[1]
-
-
-def _client(reply):
-    def create(**kwargs):
-        content = reply(kwargs["messages"][-1]["content"])
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
-
-    client = MagicMock()
-    client.chat.completions.create.side_effect = create
-    return client
 
 
 def _bank(count):
@@ -152,20 +134,18 @@ def _numbers(questions):
 
 
 def _reply_for(chunk):
-    return json.dumps([
+    return json.dumps({"questions": [
         {"question": line.split(". ", 1)[1], "options": ["one", "two", "three", "four"],
          "correct_answer": "two"}
         for line in chunk.splitlines() if ". Question" in line
-    ])
+    ]})
 
 
-def test_a_long_question_bank_is_read_to_the_end(monkeypatch):
-    client = _client(_reply_for)
-    monkeypatch.setattr(admin_content, "_create_openai_client", lambda: client)
+def test_a_long_question_bank_is_read_to_the_end(fake_ai):
+    fake_ai.replies = [_reply_for]
     questions = admin_content.parse_questions_from_text(_bank(100))
-    assert client.chat.completions.create.call_count > 1
+    assert len(fake_ai.requests) > 1
     assert _numbers(questions) == list(range(1, 101))
-    client.close.assert_called_once()
 
 
 def test_short_questions_are_limited_by_number_per_part():
@@ -173,42 +153,38 @@ def test_short_questions_are_limited_by_number_per_part():
     assert [len(chunk.splitlines()) for chunk in chunks] == [20, 20, 10]
 
 
-def test_an_unusable_reply_only_affects_its_own_part(monkeypatch):
+def test_an_unusable_reply_only_affects_its_own_part(fake_ai):
     replies = iter(["[{ cut off"])
-    client = _client(lambda chunk: next(replies, None) or _reply_for(chunk))
-    monkeypatch.setattr(admin_content, "_create_openai_client", lambda: client)
+    fake_ai.replies = [lambda chunk: next(replies, None) or _reply_for(chunk)]
     assert _numbers(admin_content.parse_questions_from_text(_bank(60))) == list(range(1, 61))
-    assert client.chat.completions.create.call_count > 1
+    assert len(fake_ai.requests) > 1
 
 
-def test_a_provider_outage_is_not_waited_for_again(monkeypatch):
-    client = MagicMock()
-    client.chat.completions.create.side_effect = RuntimeError("down")
-    monkeypatch.setattr(admin_content, "_create_openai_client", lambda: client)
+def test_a_provider_outage_is_not_waited_for_again(fake_ai):
+    fake_ai.replies = [RuntimeError("down")]
     assert _numbers(admin_content.parse_questions_from_text(_bank(60))) == list(range(1, 61))
-    assert client.chat.completions.create.call_count == 1
+    assert len(fake_ai.requests) == 1
 
 
-def test_enhanced_skills_keep_their_official_spelling(monkeypatch):
-    client = _client(lambda _message: json.dumps({
+def test_enhanced_skills_keep_their_official_spelling(fake_ai):
+    fake_ai.replies = [json.dumps({
         "enhanced_title": "Engineer", "enhanced_description": "Builds things",
-        "required_skills": "AWS, PostgreSQL, CI/CD, Internet of Things",
+        "required_skills": ["AWS", "PostgreSQL", "CI/CD", "Internet of Things"],
         "preferred_skills": ["contract law", "iOS"],
-    }))
-    monkeypatch.setattr(admin_content, "_create_openai_client", lambda: client)
+    })]
     result = admin_content.enhance_text("job", "engineer", "things")
     assert result["required_skills"] == "AWS, PostgreSQL, CI/CD, Internet of Things"
     assert result["preferred_skills"] == "Contract Law, iOS"
 
 
-def test_each_request_draws_its_own_subjects():
-    generator = _generator()
+def test_each_request_draws_its_own_subjects(fake_ai):
+    generator = AIQuestionGenerator()
     with patch.object(generator, "_generate_problem_from_api", return_value={}) as call:
         for _ in range(20):
             generator.generate_coding_problem(["Python"])
     assert len({item.args[1] for item in call.call_args_list}) > 1
 
-    with patch.object(generator, "_call_openai_api", return_value="[]") as call:
+    with patch.object(generator, "_ask", return_value={"scenarios": []}) as call:
         for _ in range(20):
             generator.generate_psychometric_scenarios("Engineer", 3)
     assert len({item.kwargs["user_message"] for item in call.call_args_list}) > 1

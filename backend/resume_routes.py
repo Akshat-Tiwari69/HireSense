@@ -319,6 +319,12 @@ def upload_resume():
             subject=('candidate', candidate_id),
             cursor=cursor,
         )
+        enqueue_task(
+            'application_email',
+            payload={'name_given': bool(manual_name)},
+            subject=('candidate', candidate_id),
+            cursor=cursor,
+        )
 
     try:
         candidate_id = insert_pending_application(

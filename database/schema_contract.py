@@ -12,20 +12,20 @@ TABLE_COLUMNS = {
         "id", "name", "email", "phone", "resume_path", "parsed_skills",
         "years_experience", "education", "match_score", "shortlist_status",
         "pros", "cons", "status", "created_at", "updated_at",
-        "best_match_job_id", "sector_id", "applied_job_id",
+        "best_match_job_id", "sector_id", "applied_job_id", "screening_breakdown",
     },
     "job_descriptions": {
         "id", "title", "description", "required_skills", "min_experience",
         "department", "work_mode", "created_at", "updated_at", "sector_id",
         "status", "preferred_skills", "salary_range", "employment_type",
         "experience_level", "closes_at", "created_by", "max_experience",
-        "role_complexity_level", "assessment_settings",
+        "role_complexity_level", "assessment_settings", "blind_review",
     },
     "scheduled_assessments": {
         "id", "candidate_id", "interviewer_id", "scheduled_time", "status",
         "created_at", "updated_at", "access_token_hash", "started_at",
         "is_technical_role", "questions_data", "job_id", "proctor_id",
-        "assessment_settings",
+        "assessment_settings", "time_zone",
     },
     "assessments": {
         "id", "candidate_id", "job_id", "technical_score",
@@ -54,7 +54,7 @@ TABLE_COLUMNS = {
     },
     "email_logs": {
         "id", "recipient_email", "recipient_name", "email_type", "subject",
-        "status", "error_message", "sent_at",
+        "status", "error_message", "sent_at", "provider_message_id",
     },
     "candidate_job_matches": {
         "id", "candidate_id", "job_id", "match_score", "skill_match_score",
@@ -72,6 +72,10 @@ TABLE_COLUMNS = {
     },
     "question_bank_links": {"id", "bank_id", "job_id", "sector_id"},
     "revoked_sessions": {"id", "session_id", "expires_at"},
+    "ai_usage": {
+        "id", "task", "model", "outcome", "input_tokens", "cached_tokens", "output_tokens",
+        "latency_ms", "cost_usd", "created_at",
+    },
     "coding_drafts": {"id", "assessment_id", "problem_id", "language", "code", "updated_at"},
     "background_tasks": {
         "id", "kind", "status", "priority", "parent_id", "subject_type",
@@ -115,6 +119,7 @@ FORBIDDEN_COLUMNS = {
 }
 
 TIMESTAMP_COLUMNS = {
+    ("ai_usage", "created_at"),
     ("assessments", "started_at"),
     ("assessments", "completed_at"),
     ("assessments", "created_at"),
@@ -157,6 +162,7 @@ REQUIRED_UNIQUE_INDEXES = {
     "idx_candidates_email_job_unique",
     "idx_coding_assessment_problem_unique",
     "idx_coding_drafts_assessment_language_unique",
+    "idx_email_logs_provider_message_unique",
     "idx_mcq_assessment_question_unique",
     "idx_proctoring_verdicts_assessment_unique",
     "idx_psychometric_assessment_question_unique",
@@ -167,6 +173,7 @@ REQUIRED_UNIQUE_INDEXES = {
 }
 
 REQUIRED_INDEXES = REQUIRED_UNIQUE_INDEXES | {
+    "idx_ai_usage_created_at",
     "idx_assessments_candidate",
     "idx_assessments_job",
     "idx_assessments_status",
@@ -238,8 +245,10 @@ REQUIRED_CHECK_CONSTRAINTS = {
     "candidate_job_matches_scores_check",
     "candidate_job_matches_status_check",
     "candidates_match_score_check",
+    "candidates_screening_breakdown_check",
     "candidates_shortlist_status_check",
     "candidates_status_check",
+    "ai_usage_outcome_check",
     "coding_drafts_code_check",
     "candidates_years_experience_check",
     "coding_submissions_counts_check",
@@ -302,6 +311,14 @@ REQUIRED_FOREIGN_KEYS = {
 REQUIRED_NOT_NULL_COLUMNS = {
     (table_name, "id") for table_name in APP_TABLES
 } | {
+    ("ai_usage", "cached_tokens"),
+    ("ai_usage", "created_at"),
+    ("ai_usage", "input_tokens"),
+    ("ai_usage", "latency_ms"),
+    ("ai_usage", "model"),
+    ("ai_usage", "outcome"),
+    ("ai_usage", "output_tokens"),
+    ("ai_usage", "task"),
     ("assessments", "candidate_id"),
     ("assessments", "created_at"),
     ("assessments", "proctoring_violations"),
@@ -356,6 +373,7 @@ REQUIRED_NOT_NULL_COLUMNS = {
     ("email_logs", "sent_at"),
     ("email_logs", "status"),
     ("email_logs", "subject"),
+    ("job_descriptions", "blind_review"),
     ("job_descriptions", "created_at"),
     ("job_descriptions", "employment_type"),
     ("job_descriptions", "experience_level"),

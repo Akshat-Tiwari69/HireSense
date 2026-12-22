@@ -30,7 +30,7 @@ _CANDIDATE_STATUSES = {
     'applied', 'absence_of_details', 'pending', 'under_review',
     'rejected', 'completed', 'hired',
 }
-_SHORTLIST_STATUSES = {'High Match', 'Potential', 'Reject'}
+_SHORTLIST_STATUSES = {'High Match', 'Potential', 'Needs Review'}
 _AUDITED_CANDIDATE_FIELDS = (
     'name', 'email', 'phone', 'status', 'shortlist_status', 'match_score',
 )

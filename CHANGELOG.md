@@ -40,6 +40,24 @@ versioned; its history is in the merged pull requests.
 - Code a candidate has typed but not saved is also kept on the server, so they can
   go on from another device. Drafts are never scored and are removed when the
   assessment is finished. Needs database migration 0009.
+- Every AI request goes through one place, with a switch to turn AI off
+  (`AI_ENABLED`), an optional monthly cost limit (`AI_MONTHLY_BUDGET_USD`), a model per
+  kind of work and a record of tokens, time and estimated cost. Answers must follow a
+  fixed structure. `scripts/ai_eval.py` checks a new model against a small set of
+  made-up resumes and jobs. Needs database migration 0010.
+- The AI no longer sees an applicant's name, contact details, address, age, gender or
+  similar when it scores a resume (`AI_BLIND_SCREENING`). Reviewers see how a score was
+  made, a low score reads "Needs Review" instead of "Reject", and a role can hide who
+  applied until an assessment is scheduled. The privacy notice says what AI does and
+  does not decide, so its version changed. Needs database migration 0011.
+- A single public job posting no longer includes the job's assessment settings, such as
+  the score needed to recommend hiring.
+- Applicants get an email that their application arrived, and candidates are reminded a
+  day and an hour before an assessment. When mail goes through Resend, its delivery
+  reports (`RESEND_WEBHOOK_SECRET`) show interviewers an invitation that bounced, and
+  they can correct the address and send a new link. Emails share one layout, have a
+  plain-text version everywhere and carry the organization's name and logo (`ORG_NAME`,
+  `EMAIL_LOGO_URL`). Needs database migration 0012.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 
@@ -98,6 +116,12 @@ versioned; its history is in the merged pull requests.
 - Starting an assessment from two tabs at once could store a different question
   set than one tab showed, so its answers were refused or mis-scored. The first
   stored set is kept and served to every start.
+
+### Security
+
+- pypdf 6.21.4 is replaced by 7.4.2: a crafted PDF could use a lot of memory
+  (CVE-2026-150312). Documents are read in a child process with a memory limit,
+  so a hostile resume could only fail its own reading.
 
 ## [1.0.0] - 2026-12-19
 

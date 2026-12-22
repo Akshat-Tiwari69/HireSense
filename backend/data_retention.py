@@ -133,13 +133,19 @@ def purge_expired_resumes(days: int, *, now=None, batch_size: int = BATCH_SIZE) 
 
 
 def run_retention(*, now=None, environ=os.environ) -> dict:
-    """Apply both rules; returns how many screenshots and resumes were purged."""
+    """Apply both rules and drop old AI usage rows; returns how many screenshots and resumes were purged."""
     settings = retention_settings(environ)
     moment = _now(now)
     result = {
         "screenshots": purge_expired_evidence(settings.evidence_days, now=moment),
         "resumes": purge_expired_resumes(settings.resume_days, now=moment),
     }
+    with db_connection() as conn:
+        # A year of AI costs to compare with, and the month being counted.
+        conn.cursor().execute(
+            "DELETE FROM ai_usage WHERE created_at < %s", (moment - timedelta(days=396),)
+        )
+        conn.commit()
     if result["screenshots"] or result["resumes"]:
         logger.info(
             "[RETENTION] Purged %s screenshot(s) and %s resume(s) past their retention period",

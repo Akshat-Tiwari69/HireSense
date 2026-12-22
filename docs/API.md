@@ -354,10 +354,13 @@ file never contains the assessment link.
 | Method | Path | Body | Description |
 |--------|------|------|-------------|
 | `POST` | `/api/interviewer/candidates/:candidate_id/schedule/reschedule` | `scheduled_time`, optional `time_zone` | Move an unstarted or missed assessment; emails a new link |
-| `POST` | `/api/interviewer/candidates/:candidate_id/schedule/resend` | optional `time_zone` | Email a new link for the same time; the old link stops working |
+| `POST` | `/api/interviewer/candidates/:candidate_id/schedule/resend` | optional `time_zone`, `email` | Email a new link for the same time; the old link stops working. `email` corrects the candidate's address first |
 | `POST` | `/api/interviewer/candidates/:candidate_id/schedule/cancel` | none | Cancel an unstarted or missed assessment |
 
 All API dates and times are ISO 8601 with their offset.
+
+A candidate whose latest invitation bounced or was refused has the reason in
+`invitation_problem` (`GET /api/interviewer/candidates`), else `null`.
 
 ### Assessment results
 
@@ -594,6 +597,16 @@ puts the job back on the defaults. Staff get the complete object with every
 posting; public responses never include it. An assessment keeps the settings
 its job had when it was scheduled.
 
+They also accept `blind_review` (`true` or `false`, default `false`; staff only).
+While it is on, reviewers get `Candidate #<id>` instead of the name, no email or
+phone, and `403` for the resume, until an assessment is scheduled or the
+application is decided. Such rows have `person_hidden: true`. Admins who manage
+applications still see the person.
+
+Reviewers' candidate responses carry `screening_breakdown`: what the match score is
+made of (`rule_score`, `ai_reason`, `matched_skills`, `missing_skills`, `experience`,
+`min_experience`, `experience_gap`, `blind`), or `null` for older applications.
+
 | Setting | Values | Default |
 |---------|--------|---------|
 | `duration_minutes` | 10 to 240 | 60 |
@@ -778,3 +791,14 @@ an optional `route` (`direct` or `relay`). Each change is logged as a
 | `ice_candidate` | Target peer | Forwarded ICE candidate (with `viewer` when it goes to the candidate) |
 | `active_assessments` | Requester | List of active assessment rooms |
 | `error` | Caller | Error message |
+
+---
+
+## Webhooks
+
+`POST /api/webhooks/resend` takes Resend's delivery reports and saves them in the
+email log: `email.delivered` as `delivered`; `email.bounced`, `email.failed` and
+`email.suppressed` as `bounced` with the reason. Other events are accepted and
+ignored. A report must carry a valid signature (`svix-id`, `svix-timestamp`,
+`svix-signature`) made with `RESEND_WEBHOOK_SECRET` within the last five minutes;
+otherwise the answer is `401`, or `503` while no secret is set.
