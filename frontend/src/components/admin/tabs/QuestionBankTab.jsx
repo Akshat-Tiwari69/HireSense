@@ -77,6 +77,7 @@ const QuestionBankTab = ({
                 <input
                   ref={fileInputRef}
                   id="question-bank-file"
+                  aria-label="Question document (PDF or DOCX)"
                   type="file"
                   accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   className="sr-only"

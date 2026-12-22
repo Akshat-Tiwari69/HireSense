@@ -75,7 +75,6 @@ const JobModal = ({
               <Label htmlFor="job-title">Role title</Label>
               <Input
                 id="job-title"
-                autoFocus
                 value={jobForm.title}
                 onChange={(event) => setJobForm({ ...jobForm, title: event.target.value })}
                 placeholder="Senior Software Engineer"

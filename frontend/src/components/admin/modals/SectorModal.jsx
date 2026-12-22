@@ -59,7 +59,6 @@ const SectorModal = ({
             <Label htmlFor="sector-name">Sector name</Label>
             <Input
               id="sector-name"
-              autoFocus
               value={sectorForm.name}
               onChange={(event) => setSectorForm({ ...sectorForm, name: event.target.value })}
               placeholder="Product Engineering"

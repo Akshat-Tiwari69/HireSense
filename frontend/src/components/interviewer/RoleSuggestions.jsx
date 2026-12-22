@@ -73,7 +73,7 @@ const RoleSuggestions = ({ candidateId, appliedJobIds = [] }) => {
     <section aria-labelledby="role-suggestions-heading">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-slate-500" aria-hidden="true" />
+          <Sparkles className="h-4 w-4 text-slate-600" aria-hidden="true" />
           <h3 id="role-suggestions-heading" className="text-sm font-semibold text-slate-950">
             Role suggestions
           </h3>
@@ -85,9 +85,9 @@ const RoleSuggestions = ({ candidateId, appliedJobIds = [] }) => {
       </div>
 
       {loading ? (
-        <p className="text-sm text-slate-500" role="status">Loading suggestions</p>
+        <p className="text-sm text-slate-600" role="status">Loading suggestions</p>
       ) : matches.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-slate-200 px-5 py-4 text-sm text-slate-500">
+        <p className="rounded-xl border border-dashed border-slate-200 px-5 py-4 text-sm text-slate-600">
           {matched
             ? 'No open role in your sector is a close match.'
             : 'No roles in your sector have been suggested yet.'}
@@ -98,7 +98,7 @@ const RoleSuggestions = ({ candidateId, appliedJobIds = [] }) => {
             <li key={match.job_id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-slate-950">{match.job_title || 'Untitled role'}</p>
-                <p className="mt-0.5 text-xs text-slate-500">{roleNote(match, applied)}</p>
+                <p className="mt-0.5 text-xs text-slate-600">{roleNote(match, applied)}</p>
               </div>
               <div className="flex items-center gap-3">
                 <span className="text-sm font-semibold tabular-nums text-slate-950">
@@ -114,7 +114,7 @@ const RoleSuggestions = ({ candidateId, appliedJobIds = [] }) => {
       {error ? (
         <p className="mt-2 text-sm text-red-700" role="alert">{error}</p>
       ) : null}
-      <p className="mt-2 text-xs leading-5 text-slate-500">
+      <p className="mt-2 text-xs leading-5 text-slate-600">
         To add this person to a suggested role&apos;s pipeline, confirm the match under Jobs.
       </p>
     </section>

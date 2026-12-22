@@ -56,7 +56,7 @@ const McqReview = ({ items, sections }) => (
   <div>
     <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
       <h4 className="text-sm font-semibold text-slate-950">Multiple choice</h4>
-      <p className="text-xs text-slate-500">
+      <p className="text-xs text-slate-600">
         {sections.mcq_correct} of {sections.mcq_total} correct
         {sections.mcq_total > sections.mcq_answered
           ? `, ${sections.mcq_total - sections.mcq_answered} not answered`
@@ -68,7 +68,7 @@ const McqReview = ({ items, sections }) => (
         {items.map((item) => (
           <li key={item.number} className="rounded-lg border border-slate-200 p-4">
             <div className="flex items-center justify-between gap-3">
-              <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-500">Question {item.number}</p>
+              <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-600">Question {item.number}</p>
               <Outcome kind={!item.answered ? 'unanswered' : item.is_correct ? 'correct' : 'incorrect'} />
             </div>
             <p className="mt-1 text-sm font-medium leading-6 text-slate-950">{item.question}</p>
@@ -101,7 +101,7 @@ const McqReview = ({ items, sections }) => (
         ))}
       </ol>
     ) : (
-      <p className="text-sm text-slate-500">This assessment had no multiple-choice questions.</p>
+      <p className="text-sm text-slate-600">This assessment had no multiple-choice questions.</p>
     )}
   </div>
 );
@@ -112,7 +112,7 @@ const ScenarioReview = ({ items }) => {
     <div>
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h4 className="text-sm font-semibold text-slate-950">Scenarios</h4>
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-slate-600">
           {matched} of {items.length} matched the best response
         </p>
       </div>
@@ -125,7 +125,7 @@ const ScenarioReview = ({ items }) => {
             return (
               <li key={item.number} className="rounded-lg border border-slate-200 p-4">
                 <div className="flex items-center justify-between gap-3">
-                  <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-500">
+                  <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-600">
                     {item.trait.replace(/_/g, ' ')}
                   </p>
                   <Outcome kind={!item.answered ? 'unanswered' : matchedBest ? 'best' : 'not-best'} />
@@ -133,11 +133,11 @@ const ScenarioReview = ({ items }) => {
                 <p className="mt-1 text-sm leading-6 text-slate-950">{item.scenario}</p>
                 <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
                   <div>
-                    <dt className="text-xs text-slate-500">Candidate chose</dt>
+                    <dt className="text-xs text-slate-600">Candidate chose</dt>
                     <dd className="mt-0.5 text-slate-800">{choice ?? 'Nothing'}</dd>
                   </div>
                   <div>
-                    <dt className="text-xs text-slate-500">Best response</dt>
+                    <dt className="text-xs text-slate-600">Best response</dt>
                     <dd className="mt-0.5 text-slate-800">{best ?? 'Not recorded'}</dd>
                   </div>
                 </dl>
@@ -146,7 +146,7 @@ const ScenarioReview = ({ items }) => {
           })}
         </ol>
       ) : (
-        <p className="text-sm text-slate-500">This assessment had no scenarios.</p>
+        <p className="text-sm text-slate-600">This assessment had no scenarios.</p>
       )}
     </div>
   );
@@ -154,7 +154,7 @@ const ScenarioReview = ({ items }) => {
 
 const Output = ({ label, children }) => (
   <div>
-    <dt className="text-xs text-slate-500">{label}</dt>
+    <dt className="text-xs text-slate-600">{label}</dt>
     <dd>
       <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-slate-50 px-3 py-2 font-mono text-xs leading-5 text-slate-800">
         {children}
@@ -189,7 +189,7 @@ const TestResult = ({ test, coding }) => {
               {test.stderr ? <Output label="Errors">{test.stderr}</Output> : null}
               {test.message ? (
                 <div>
-                  <dt className="text-xs text-slate-500">Runner</dt>
+                  <dt className="text-xs text-slate-600">Runner</dt>
                   <dd className="mt-0.5 text-sm text-slate-800">{test.message}</dd>
                 </div>
               ) : null}
@@ -214,7 +214,7 @@ const CodingReview = ({ coding, sections }) => {
     <div>
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h4 className="text-sm font-semibold text-slate-950">Coding: {coding.problem.title}</h4>
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-slate-600">
           {sections.coding_tests_passed ?? 0} of {sections.coding_tests_total ?? 0} tests passed
         </p>
       </div>
@@ -222,19 +222,19 @@ const CodingReview = ({ coding, sections }) => {
         <div className="space-y-3">
           <dl className="grid gap-3 text-sm sm:grid-cols-4">
             <div>
-              <dt className="text-xs text-slate-500">Language</dt>
+              <dt className="text-xs text-slate-600">Language</dt>
               <dd className="mt-0.5 text-slate-950">{languageName}</dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Submitted</dt>
+              <dt className="text-xs text-slate-600">Submitted</dt>
               <dd className="mt-0.5 text-slate-950">{formatLocalDateTime(coding.submitted_at) || 'Not recorded'}</dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Examples</dt>
+              <dt className="text-xs text-slate-600">Examples</dt>
               <dd className="mt-0.5 text-slate-950">{tally(coding.examples, coding)}</dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Hidden tests</dt>
+              <dt className="text-xs text-slate-600">Hidden tests</dt>
               <dd className="mt-0.5 text-slate-950">{tally(coding.hidden_tests, coding)}</dd>
             </div>
           </dl>
@@ -242,7 +242,7 @@ const CodingReview = ({ coding, sections }) => {
             <CodeViewer code={coding.code} language={coding.language} label={codeLabel} />
           </Suspense>
           {!coding.results_recorded ? (
-            <p className="text-xs leading-5 text-slate-500">
+            <p className="text-xs leading-5 text-slate-600">
               This solution was saved before each test&apos;s result was kept, so only the totals are known.
             </p>
           ) : null}
@@ -285,7 +285,7 @@ const AssessmentReview = ({ assessmentId }) => {
     <section aria-labelledby="answer-review-heading">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <ListChecks className="h-4 w-4 text-slate-500" aria-hidden="true" />
+          <ListChecks className="h-4 w-4 text-slate-600" aria-hidden="true" />
           <h3 id="answer-review-heading" className="text-sm font-semibold text-slate-950">
             Answers and code
           </h3>
@@ -299,7 +299,7 @@ const AssessmentReview = ({ assessmentId }) => {
       </div>
 
       {status === 'idle' || status === 'loading' ? (
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-slate-600">
           See each question with the candidate&apos;s answer, their scenario choices, and the code they submitted with
           every test&apos;s result.
         </p>

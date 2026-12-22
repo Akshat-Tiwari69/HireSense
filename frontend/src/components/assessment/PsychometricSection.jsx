@@ -30,7 +30,7 @@ const PsychometricSection = ({
     <section className="space-y-6" aria-labelledby="work-style-heading">
       <div>
         <p className="text-xs font-medium uppercase tracking-[0.14em] text-slate-500">Work style</p>
-        <h2 id="work-style-heading" className="mt-1 text-2xl font-semibold tracking-tight text-slate-950">
+        <h2 id="work-style-heading" tabIndex={-1} className="focus:outline-none mt-1 text-2xl font-semibold tracking-tight text-slate-950">
           Scenario {currentQuestion + 1} of {scenarios.length}
         </h2>
         <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
@@ -40,13 +40,14 @@ const PsychometricSection = ({
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
-        <p className="text-base font-medium leading-7 text-slate-950 sm:text-lg">{scenario.scenario}</p>
+        <p id="work-style-scenario-text" className="text-base font-medium leading-7 text-slate-950 sm:text-lg">{scenario.scenario}</p>
         <p className="mt-3 text-sm text-slate-500">Choose the response closest to how you would act.</p>
         <RadioGroup
           className="mt-6 space-y-3"
           value={selectedAnswer === undefined ? '' : String(selectedAnswer)}
           onValueChange={(value) => onAnswer(scenario.id, Number(value))}
           aria-label={`Responses for scenario ${currentQuestion + 1}`}
+          aria-describedby="work-style-scenario-text"
         >
           {scenario.options?.map((option, index) => {
             const optionId = `work-style-${scenario.id}-${index}`;

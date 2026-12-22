@@ -30,7 +30,7 @@ const VerdictCard = ({ verdict, proctorAssigned }) => {
   return (
     <div className="rounded-xl border border-slate-200 p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-500">Proctor verdict</p>
+        <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-600">Proctor verdict</p>
         {known ? <Pill className={known.className}>{known.label}</Pill> : null}
       </div>
       {known ? (
@@ -38,13 +38,13 @@ const VerdictCard = ({ verdict, proctorAssigned }) => {
           <p className="mt-3 whitespace-pre-line break-words text-sm leading-6 text-slate-700">
             {verdict.notes || known.description}
           </p>
-          <p className="mt-3 text-xs text-slate-500">
+          <p className="mt-3 text-xs text-slate-600">
             {verdict.proctor_name || 'A former proctor'}
             {verdict.recorded_at ? `, ${formatLocalDateTime(verdict.recorded_at, { withYear: true })}` : ''}
           </p>
         </>
       ) : (
-        <p className="mt-3 text-sm leading-6 text-slate-500">
+        <p className="mt-3 text-sm leading-6 text-slate-600">
           {proctorAssigned
             ? 'The proctor has not recorded a verdict yet.'
             : 'No proctor was assigned to this session, so there is no verdict.'}
@@ -59,7 +59,7 @@ const EventCounts = ({ integrity }) => {
   return (
     <div className="rounded-xl border border-slate-200 p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-500">Recorded events</p>
+        <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-600">Recorded events</p>
         <p className="text-sm font-semibold tabular-nums text-slate-950">{describeEventCount(total)}</p>
       </div>
       {total ? (
@@ -85,15 +85,15 @@ const EventCounts = ({ integrity }) => {
             {(integrity.by_type || []).map((entry) => (
               <li key={entry.type} className="flex items-baseline justify-between gap-3">
                 <span className="min-w-0 break-words">{formatEventType(entry.type)}</span>
-                <span className="shrink-0 tabular-nums text-slate-500">{entry.count}</span>
+                <span className="shrink-0 tabular-nums text-slate-600">{entry.count}</span>
               </li>
             ))}
           </ul>
         </>
       ) : (
-        <p className="mt-3 text-sm leading-6 text-slate-500">No integrity events were recorded during this assessment.</p>
+        <p className="mt-3 text-sm leading-6 text-slate-600">No integrity events were recorded during this assessment.</p>
       )}
-      <p className="mt-4 text-xs leading-5 text-slate-500">
+      <p className="mt-4 text-xs leading-5 text-slate-600">
         These signals come from the candidate&apos;s browser and can be wrong. Weigh them as evidence; they never change the scores.
       </p>
     </div>
@@ -112,7 +112,7 @@ const Timeline = ({ events, total, startedAt }) => {
     <div className="mt-5">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h4 className="text-sm font-semibold text-slate-950">Timeline</h4>
-        {note ? <p className="text-xs text-slate-500">{note}</p> : null}
+        {note ? <p className="text-xs text-slate-600">{note}</p> : null}
       </div>
       <ol className="divide-y divide-slate-100 rounded-xl border border-slate-200" aria-label="Integrity events in order">
         {shown.map((event) => {
@@ -128,7 +128,7 @@ const Timeline = ({ events, total, startedAt }) => {
                 {event.description ? (
                   <p className="mt-1.5 break-words text-sm leading-6 text-slate-600">{event.description}</p>
                 ) : null}
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-slate-600">
                   <time dateTime={event.timestamp}>{formatLocalDateTime(event.timestamp)}</time>
                   {minutes === null ? '' : `, ${minutes ? `${minutes} min into the session` : 'in the first minute'}`}
                 </p>
@@ -159,7 +159,7 @@ const IntegritySummary = ({ integrity, startedAt }) => {
   return (
     <section aria-labelledby="integrity-heading">
       <div className="mb-4 flex items-center gap-2">
-        <ShieldAlert className="h-4 w-4 text-slate-500" aria-hidden="true" />
+        <ShieldAlert className="h-4 w-4 text-slate-600" aria-hidden="true" />
         <h3 id="integrity-heading" className="text-sm font-semibold text-slate-950">
           Integrity
         </h3>

@@ -56,7 +56,7 @@ const CodingSection = ({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-medium uppercase tracking-[0.14em] text-slate-500">Practical exercise</p>
-          <h2 id="coding-heading" className="mt-1 text-2xl font-semibold tracking-tight text-slate-950">{problem.title}</h2>
+          <h2 id="coding-heading" tabIndex={-1} className="focus:outline-none mt-1 text-2xl font-semibold tracking-tight text-slate-950">{problem.title}</h2>
         </div>
         <Badge variant="outline" className="capitalize">{problem.difficulty || 'Standard'}</Badge>
       </div>

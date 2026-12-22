@@ -31,6 +31,7 @@ import { useFaceDetection } from '../hooks/useFaceDetection';
 import { useProctorStream } from '../hooks/useProctorStream';
 import {
   describeRunResult,
+  describeTimeWarning,
   finalizeAssessmentSubmission,
   formatAssessmentTime,
   getCodeLanguages,
@@ -52,9 +53,9 @@ import {
 import { candidateVideoText } from '../lib/proctoringVideo';
 
 const SECTION_META = {
-  knowledge: { label: 'Knowledge', icon: BookOpen },
-  coding: { label: 'Practical exercise', icon: Code2 },
-  workstyle: { label: 'Work style', icon: ShieldCheck },
+  knowledge: { label: 'Knowledge', icon: BookOpen, headingId: 'knowledge-question-heading' },
+  coding: { label: 'Practical exercise', icon: Code2, headingId: 'coding-heading' },
+  workstyle: { label: 'Work style', icon: ShieldCheck, headingId: 'work-style-heading' },
 };
 
 // Browser activity can fire in bursts (several pastes, focus flapping), so
@@ -633,6 +634,15 @@ const AssessmentPage = () => {
 
   submitRef.current = handleSubmit;
 
+  // A new question, section or the final screen replaces the control that was
+  // pressed, so keyboard and screen-reader focus moves to the new heading.
+  const headingId = !session ? null : submitted
+    ? 'assessment-submitted-heading'
+    : SECTION_META[currentSection].headingId;
+  useEffect(() => {
+    if (headingId) document.getElementById(headingId)?.focus({ preventScroll: true });
+  }, [headingId, mcqQuestion, workstyleQuestion]);
+
   const moveSection = (offset) => {
     const index = sections.indexOf(currentSection);
     const next = sections[index + offset];
@@ -686,7 +696,7 @@ const AssessmentPage = () => {
           <div className="mx-auto mt-8 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50">
             <Check className="h-6 w-6 text-emerald-700" aria-hidden="true" />
           </div>
-          <h1 className="mt-5 text-2xl font-semibold tracking-tight text-slate-950">Assessment submitted</h1>
+          <h1 id="assessment-submitted-heading" tabIndex={-1} className="mt-5 text-2xl font-semibold tracking-tight text-slate-950 focus:outline-none">Assessment submitted</h1>
           <p className="mt-3 text-sm leading-6 text-slate-600">Thank you, {session?.candidate_name}. Your responses are recorded and the hiring team will contact you about next steps.</p>
           <Button asChild className="mt-7"><Link to="/">Return home</Link></Button>
         </div>
@@ -706,6 +716,7 @@ const AssessmentPage = () => {
   }
 
   const timerUrgent = timeRemaining <= 300;
+  const timeWarning = describeTimeWarning(timeRemaining);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-950">
@@ -720,7 +731,8 @@ const AssessmentPage = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 sm:gap-3">
-            <div className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold tabular-nums ${timerUrgent ? 'border-red-200 bg-red-50 text-red-700' : 'border-slate-200 bg-slate-50 text-slate-800'}`} aria-label={`${formatAssessmentTime(timeRemaining)} remaining`}>
+            <p className="sr-only" role="status">{timeWarning}</p>
+            <div role="timer" className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold tabular-nums ${timerUrgent ? 'border-red-200 bg-red-50 text-red-700' : 'border-slate-200 bg-slate-50 text-slate-800'}`} aria-label={`${formatAssessmentTime(timeRemaining)} remaining`}>
               <Clock3 className="h-4 w-4" aria-hidden="true" />
               {formatAssessmentTime(timeRemaining)}
             </div>

@@ -333,7 +333,7 @@ const AssessmentLobby = ({ verification, onStart, starting = false, startError =
             </Button>
           </div>
           {verification.rules_version && (
-            <p className="mt-4 text-xs text-slate-400">Rules version {verification.rules_version}</p>
+            <p className="mt-4 text-xs text-slate-600">Rules version {verification.rules_version}</p>
           )}
         </section>
       </div>

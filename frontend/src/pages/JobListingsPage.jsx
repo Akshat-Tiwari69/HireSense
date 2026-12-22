@@ -96,14 +96,14 @@ const JobListingsPage = () => {
               <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search role, skill, or work mode" className="pl-9" />
             </label>
             <Select value={sectorFilter} onValueChange={setSectorFilter}>
-              <SelectTrigger><Building2 className="mr-2 h-4 w-4 text-muted-foreground" /><SelectValue placeholder="All sectors" /></SelectTrigger>
+              <SelectTrigger aria-label="Filter by sector"><Building2 className="mr-2 h-4 w-4 text-muted-foreground" /><SelectValue placeholder="All sectors" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All sectors</SelectItem>
                 {sectors.map((sector) => <SelectItem key={sector.id} value={String(sector.id)}>{sector.name}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={levelFilter} onValueChange={setLevelFilter}>
-              <SelectTrigger><GraduationCap className="mr-2 h-4 w-4 text-muted-foreground" /><SelectValue placeholder="All levels" /></SelectTrigger>
+              <SelectTrigger aria-label="Filter by experience level"><GraduationCap className="mr-2 h-4 w-4 text-muted-foreground" /><SelectValue placeholder="All levels" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All levels</SelectItem>
                 {['junior', 'mid', 'senior', 'lead', 'principal'].map((level) => <SelectItem key={level} value={level}>{level[0].toUpperCase() + level.slice(1)}</SelectItem>)}

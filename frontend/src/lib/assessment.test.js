@@ -6,6 +6,7 @@ import {
   describeRunResult,
   describeSectionScores,
   finalizeAssessmentSubmission,
+  describeTimeWarning,
   formatAssessmentTime,
   formatWaitTime,
   getCodeLanguages,
@@ -51,6 +52,12 @@ describe('assessment utilities', () => {
   it('formats remaining time without producing negative values', () => {
     expect(formatAssessmentTime(65)).toBe('01:05');
     expect(formatAssessmentTime(-10)).toBe('00:00');
+  });
+
+  it('announces the last five minutes and the last minute, once each', () => {
+    expect([301, 0].map(describeTimeWarning)).toEqual(['', '']);
+    expect(new Set([300, 200, 61].map(describeTimeWarning))).toEqual(new Set(['Less than 5 minutes remaining.']));
+    expect(new Set([60, 1].map(describeTimeWarning))).toEqual(new Set(['Less than 1 minute remaining.']));
   });
 
   it('prefers a route token and stores it for the tab-scoped session', () => {

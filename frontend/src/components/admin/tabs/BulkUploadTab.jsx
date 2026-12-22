@@ -397,6 +397,7 @@ const BulkUploadTab = ({
                   <input
                     ref={fileInputRef}
                     id="bulk-zip-input"
+                    aria-label="ZIP archive of resumes"
                     type="file"
                     accept=".zip,application/zip"
                     className="sr-only"

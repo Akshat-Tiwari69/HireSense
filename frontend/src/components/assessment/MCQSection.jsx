@@ -31,7 +31,7 @@ const MCQSection = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs font-medium uppercase tracking-[0.14em] text-slate-500">Knowledge check</p>
-            <h2 id="knowledge-question-heading" className="mt-1 text-2xl font-semibold tracking-tight text-slate-950">
+            <h2 id="knowledge-question-heading" tabIndex={-1} className="focus:outline-none mt-1 text-2xl font-semibold tracking-tight text-slate-950">
               Question {currentQuestion + 1} of {questions.length}
             </h2>
           </div>
@@ -44,12 +44,13 @@ const MCQSection = ({
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
-        <p className="text-base font-medium leading-7 text-slate-950 sm:text-lg">{question.question}</p>
+        <p id="knowledge-question-text" className="text-base font-medium leading-7 text-slate-950 sm:text-lg">{question.question}</p>
         <RadioGroup
           className="mt-6 space-y-3"
           value={selectedAnswer === undefined ? '' : String(selectedAnswer)}
           onValueChange={(value) => onAnswer(question.id, Number(value))}
           aria-label={`Answers for question ${currentQuestion + 1}`}
+          aria-describedby="knowledge-question-text"
         >
           {question.options?.map((option, index) => {
             const optionId = `mcq-${question.id}-${index}`;

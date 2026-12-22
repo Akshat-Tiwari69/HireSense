@@ -59,7 +59,7 @@ const InsightList = ({ items, emptyLabel, tone }) => {
   const iconClass = tone === 'positive' ? 'text-emerald-600' : 'text-amber-600';
 
   if (!values.length) {
-    return <p className="text-sm text-slate-500">{emptyLabel}</p>;
+    return <p className="text-sm text-slate-600">{emptyLabel}</p>;
   }
 
   return (
@@ -78,7 +78,7 @@ const InsightList = ({ items, emptyLabel, tone }) => {
 const OtherApplications = ({ applications }) => (
   <section aria-labelledby="other-applications-heading">
     <div className="mb-4 flex items-center gap-2">
-      <Briefcase className="h-4 w-4 text-slate-500" aria-hidden="true" />
+      <Briefcase className="h-4 w-4 text-slate-600" aria-hidden="true" />
       <h3 id="other-applications-heading" className="text-sm font-semibold text-slate-950">
         Other applications
       </h3>
@@ -92,14 +92,14 @@ const OtherApplications = ({ applications }) => (
               <p className="truncate text-sm font-medium text-slate-950">
                 {application.jobTitle || 'Role not recorded'}
               </p>
-              {appliedOn ? <p className="mt-0.5 text-xs text-slate-500">Applied {appliedOn}</p> : null}
+              {appliedOn ? <p className="mt-0.5 text-xs text-slate-600">Applied {appliedOn}</p> : null}
             </div>
             <StatusBadge status={application.status} />
           </li>
         );
       })}
     </ul>
-    <p className="mt-2 text-xs leading-5 text-slate-500">
+    <p className="mt-2 text-xs leading-5 text-slate-600">
       Each application has its own match, assessment and decision.
     </p>
   </section>
@@ -194,18 +194,18 @@ const CandidateDetailsModal = ({
           <div className="min-w-0 space-y-8 px-6 py-6 sm:px-8">
             <section aria-labelledby="candidate-evidence-heading">
               <div className="mb-4 flex items-center gap-2">
-                <FileText className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                <FileText className="h-4 w-4 text-slate-600" aria-hidden="true" />
                 <h3 id="candidate-evidence-heading" className="text-sm font-semibold text-slate-950">
                   Application evidence
                 </h3>
               </div>
               <div className="grid gap-5 rounded-xl border border-slate-200 bg-white p-5 md:grid-cols-[12rem_1fr]">
                 <div className="border-b border-slate-200 pb-5 md:border-b-0 md:border-r md:pb-0 md:pr-5">
-                  <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-500">Role match</p>
+                  <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-600">Role match</p>
                   {selectedCandidate.analysisStatus === 'pending' || selectedCandidate.analysisStatus === 'failed' ? (
                     <div className="mt-2">
                       <ScreeningScore status={selectedCandidate.analysisStatus} error={selectedCandidate.analysisError} />
-                      <p className="mt-2 text-xs text-slate-500">
+                      <p className="mt-2 text-xs text-slate-600">
                         {selectedCandidate.analysisStatus === 'pending'
                           ? 'The resume is being screened. The score appears here in a minute or two.'
                           : selectedCandidate.analysisError || 'The resume could not be screened.'}
@@ -222,7 +222,7 @@ const CandidateDetailsModal = ({
                     </>
                   )}
                   <div className="mt-4 border-t border-slate-200 pt-4">
-                    <p className="text-xs text-slate-500">AI recommendation</p>
+                    <p className="text-xs text-slate-600">AI recommendation</p>
                     <p className="mt-1 text-sm font-semibold text-slate-950">
                       {selectedCandidate.aiRecommendation || 'Not available'}
                     </p>
@@ -266,7 +266,7 @@ const CandidateDetailsModal = ({
 
             <section aria-labelledby="assessment-evidence-heading">
               <div className="mb-4 flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                <ShieldCheck className="h-4 w-4 text-slate-600" aria-hidden="true" />
                 <h3 id="assessment-evidence-heading" className="text-sm font-semibold text-slate-950">
                   Assessment evidence
                 </h3>
@@ -284,20 +284,20 @@ const CandidateDetailsModal = ({
                         ['Coding', sectionScores.coding],
                       ].map(([label, section]) => (
                         <div key={label}>
-                          <p className="text-xs text-slate-500">{label}</p>
+                          <p className="text-xs text-slate-600">{label}</p>
                           <p className="mt-1 font-semibold tabular-nums text-slate-950">{section.value}</p>
-                          <p className="mt-0.5 text-xs text-slate-500">{section.detail}</p>
+                          <p className="mt-0.5 text-xs text-slate-600">{section.detail}</p>
                         </div>
                       ))}
                     </div>
-                    <p className="border-t border-slate-200 pt-4 text-xs leading-5 text-slate-500">
+                    <p className="border-t border-slate-200 pt-4 text-xs leading-5 text-slate-600">
                       {describeRulesAcceptance(assessmentDetails.rules_acceptance)}
                     </p>
                   </div>
 
                   <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-500">
+                      <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-600">
                         System recommendation
                       </p>
                       {assessmentDetails.automated_recommendation && (
@@ -318,20 +318,20 @@ const CandidateDetailsModal = ({
                     ) : null}
                     {assessmentDetails.recommended_next_step && (
                       <div className="border-t border-slate-200 pt-4">
-                        <p className="text-xs font-medium text-slate-500">Recommended next step</p>
+                        <p className="text-xs font-medium text-slate-600">Recommended next step</p>
                         <p className="mt-1 text-sm leading-6 text-slate-700">
                           {assessmentDetails.recommended_next_step}
                         </p>
                       </div>
                     )}
-                    <p className="text-xs leading-5 text-slate-500">
+                    <p className="text-xs leading-5 text-slate-600">
                       Use this as supporting evidence only. The final hiring decision remains with the reviewer.
                     </p>
                   </div>
                 </div>
               ) : assessmentLoading ? (
                 <div
-                  className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 px-5 py-8 text-sm text-slate-500"
+                  className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 px-5 py-8 text-sm text-slate-600"
                   role="status"
                   aria-label="Loading assessment evidence"
                 >
@@ -339,7 +339,7 @@ const CandidateDetailsModal = ({
                   Loading assessment evidence
                 </div>
               ) : (
-                <div className="rounded-xl border border-dashed border-slate-300 px-5 py-8 text-center text-sm text-slate-500">
+                <div className="rounded-xl border border-dashed border-slate-300 px-5 py-8 text-center text-sm text-slate-600">
                   Assessment results are not available for this candidate yet.
                 </div>
               )}
@@ -376,7 +376,7 @@ const CandidateDetailsModal = ({
                   <h3 id="final-decision-heading" className="text-base font-semibold text-slate-950">
                     Final hiring decision
                   </h3>
-                  <p className="mt-1 text-sm leading-6 text-slate-500">
+                  <p className="mt-1 text-sm leading-6 text-slate-600">
                     Record the reviewer rationale before closing the candidate. This action is final and may email the candidate.
                   </p>
                 </div>
