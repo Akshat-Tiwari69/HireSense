@@ -197,6 +197,14 @@ const CandidateDetailsModal = ({
           // min-w-0 lets wide content, such as long lines of code, scroll inside
           // its own box instead of widening the dialog.
           <div className="min-w-0 space-y-8 px-6 py-6 sm:px-8">
+            {selectedCandidate.invitationProblem ? (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm leading-6 text-red-800">
+                <p className="font-semibold">The assessment invitation was not delivered</p>
+                <p className="break-words">{selectedCandidate.invitationProblem}</p>
+                <p>Close this and choose Fix email to correct the address and send a new link.</p>
+              </div>
+            ) : null}
+
             <section aria-labelledby="candidate-evidence-heading">
               <div className="mb-4 flex items-center gap-2">
                 <FileText className="h-4 w-4 text-slate-600" aria-hidden="true" />

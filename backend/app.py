@@ -254,6 +254,10 @@ app.register_blueprint(privacy_bp, url_prefix='/api')
 from sitemap_routes import sitemap_bp
 app.register_blueprint(sitemap_bp, url_prefix='/api')
 
+# Delivery reports from the email provider
+from webhook_routes import webhook_bp
+app.register_blueprint(webhook_bp, url_prefix='/api/webhooks')
+
 # Initialize rate limiting after blueprint registration
 from rate_limiter import init_rate_limiting
 init_rate_limiting(app)

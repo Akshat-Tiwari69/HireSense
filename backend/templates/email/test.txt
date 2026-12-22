@@ -1,0 +1,4 @@
+{% extends "base.txt" %}
+{% block content %}
+This is a test email. If you can read it, {{ org }} can send assessment invitations, reminders and results.
+{% endblock %}

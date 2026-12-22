@@ -586,12 +586,20 @@ def list_interviewer_candidates(interviewer_id, query, sector_id=None):
                        c.applied_job_id, applied_job.title,
                        analysis.analysis_task_status, analysis.analysis_task_error,
                        applied_job.assessment_settings, c.screening_breakdown,
-                       {PERSON_HIDDEN}
+                       {PERSON_HIDDEN}, invitation.status, invitation.error_message
                 FROM candidates c
                 LEFT JOIN job_descriptions applied_job
                   ON applied_job.id = c.applied_job_id
                 {ANALYSIS_JOIN}
                 {_OWN_ASSIGNMENT_JOIN}
+                LEFT JOIN LATERAL (
+                    SELECT log.status, log.error_message
+                    FROM email_logs log
+                    WHERE log.recipient_email = c.email
+                      AND log.email_type = 'assessment_invitation'
+                    ORDER BY log.id DESC
+                    LIMIT 1
+                ) invitation ON assignment.assessment_status = 'scheduled'
                 WHERE c.id = ANY(%s::int[])
                 ORDER BY array_position(%s::int[], c.id)
                 """,
@@ -649,5 +657,10 @@ def _interviewer_candidate(row):
         'analysis_error': analysis_error,
         'screening_breakdown': row[23],
         'person_hidden': bool(row[24]),
+        # Why the invitation to a coming assessment did not arrive, if it did not.
+        'invitation_problem': (
+            (row[26] or 'The invitation was not delivered')
+            if row[25] in ('failed', 'bounced') else None
+        ),
     }
     return hide_person(candidate) if candidate['person_hidden'] else candidate

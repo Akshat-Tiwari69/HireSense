@@ -60,7 +60,7 @@ values.
 | `users` | Staff authentication and RBAC | `id`, `email`, `password_hash`, `role`, `name`, `sector_id`, `created_at`, `updated_at` |
 | `candidates` | One application: a person (by email) applying for one job, with resume analysis and match summary | `id`, `name`, `email`, `phone`, `resume_path`, `parsed_skills`, `years_experience`, `education`, `match_score`, `shortlist_status`, `pros`, `cons`, `status`, `created_at`, `updated_at`, `best_match_job_id`, `sector_id`, `applied_job_id`, `screening_breakdown` |
 | `job_descriptions` | Job postings and matching requirements | `id`, `title`, `description`, `required_skills`, `min_experience`, `department`, `work_mode`, `created_at`, `updated_at`, `sector_id`, `status`, `preferred_skills`, `salary_range`, `employment_type`, `experience_level`, `closes_at`, `created_by`, `max_experience`, `role_complexity_level`, `assessment_settings`, `blind_review` |
-| `scheduled_assessments` | Invitation, assignment, question cache, and scheduling lifecycle | `id`, `candidate_id`, `interviewer_id`, `scheduled_time`, `status`, `created_at`, `updated_at`, `access_token_hash`, `started_at`, `is_technical_role`, `questions_data`, `job_id`, `proctor_id`, `assessment_settings` |
+| `scheduled_assessments` | Invitation, assignment, question cache, and scheduling lifecycle | `id`, `candidate_id`, `interviewer_id`, `scheduled_time`, `status`, `created_at`, `updated_at`, `access_token_hash`, `started_at`, `is_technical_role`, `questions_data`, `job_id`, `proctor_id`, `assessment_settings`, `time_zone` |
 | `assessments` | Candidate session, timer, scoring, and decision record | `id`, `candidate_id`, `job_id`, `technical_score`, `psychometric_score`, `overall_score`, `automated_recommendation`, `automated_rationale`, `recommended_next_step`, `final_decision`, `final_rationale`, `proctoring_violations`, `status`, `scheduled_assessment_id`, `started_at`, `completed_at`, `created_at`, `questions_data`, `time_elapsed_seconds`, `assessment_settings` |
 | `mcq_responses` | Latest answer per assessment question | `id`, `assessment_id`, `question_id`, `selected_answer`, `is_correct`, `time_spent`, `created_at` |
 | `coding_submissions` | Latest code per assessment problem, with each scored test's result for reviewers | `id`, `assessment_id`, `problem_id`, `language`, `code`, `test_cases_passed`, `total_test_cases`, `submitted_at`, `test_results` |
@@ -69,7 +69,7 @@ values.
 | `psychometric_responses` | Latest response and score per scenario | `id`, `assessment_id`, `question_id`, `trait`, `score`, `scenario_response`, `created_at` |
 | `proctoring_violations` | Canonical monitoring event and optional evidence path | `id`, `assessment_id`, `violation_type`, `description`, `screenshot_path`, `timestamp`, `severity` |
 | `proctoring_verdicts` | The assigned proctor's current conclusion about a finished session, with notes for the hiring reviewer | `id`, `assessment_id`, `verdict`, `notes`, `proctor_id`, `created_at`, `updated_at` |
-| `email_logs` | Delivery audit for system email | `id`, `recipient_email`, `recipient_name`, `email_type`, `subject`, `status`, `error_message`, `sent_at` |
+| `email_logs` | Delivery audit for system email | `id`, `recipient_email`, `recipient_name`, `email_type`, `subject`, `status`, `error_message`, `sent_at`, `provider_message_id` |
 | `candidate_job_matches` | Per-job matching score, explanation, and review state | `id`, `candidate_id`, `job_id`, `match_score`, `skill_match_score`, `experience_match_score`, `ai_reasoning`, `status`, `matched_at`, `reviewed_by`, `reviewed_at` |
 | `audit_log` | Immutable-style staff action trail | `id`, `user_id`, `user_email`, `action`, `entity_type`, `entity_id`, `details`, `ip_address`, `created_at` |
 | `custom_question_bank` | Uploaded source file, extracted text, and parsed questions | `id`, `original_filename`, `file_path`, `questions_text`, `parsed_questions`, `uploaded_by`, `description`, `tags`, `is_active`, `created_at`, `updated_at` |
@@ -116,7 +116,7 @@ proctor and its hiring reviewer.
 | `assessments.final_decision` | null, `Hire`, `No-Hire` |
 | `proctoring_violations.severity` | `low`, `medium`, `high`, `critical` |
 | `proctoring_verdicts.verdict` | `clear`, `review_needed`, `integrity_concern` |
-| `email_logs.status` | `sent`, `failed`, `bounced` |
+| `email_logs.status` | `sent`, `delivered`, `failed`, `bounced` (`delivered` and `bounced` come from Resend's reports) |
 | `candidate_job_matches.status` | `auto_matched`, `confirmed`, `rejected` |
 | `background_tasks.status` | `queued`, `running`, `succeeded`, `failed`, `cancelled` |
 | `background_tasks.kind` | lowercase letters and underscores; the application defines the kinds |

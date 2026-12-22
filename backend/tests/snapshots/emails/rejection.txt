@@ -1,0 +1,18 @@
+Subject: Your application for R&D Analyst - HireSense
+
+Dear Asha <Rao>,
+
+Thank you for your interest in joining our team and for taking the time to submit your application.
+
+After careful review of your qualifications, we regret to inform you that we will not be moving forward with your application for the R&D Analyst role at this time.
+
+Feedback: Needs more SQL.
+Try again in a year.
+
+We encourage you to apply for future opportunities that match your skills and experience, and we wish you the best in your job search.
+
+Best regards,
+HireSense Team
+
+---
+This is an automated message. Please do not reply to this email.

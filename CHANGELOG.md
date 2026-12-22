@@ -52,6 +52,12 @@ versioned; its history is in the merged pull requests.
   does not decide, so its version changed. Needs database migration 0011.
 - A single public job posting no longer includes the job's assessment settings, such as
   the score needed to recommend hiring.
+- Applicants get an email that their application arrived, and candidates are reminded a
+  day and an hour before an assessment. When mail goes through Resend, its delivery
+  reports (`RESEND_WEBHOOK_SECRET`) show interviewers an invitation that bounced, and
+  they can correct the address and send a new link. Emails share one layout, have a
+  plain-text version everywhere and carry the organization's name and logo (`ORG_NAME`,
+  `EMAIL_LOGO_URL`). Needs database migration 0012.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

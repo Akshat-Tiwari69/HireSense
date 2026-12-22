@@ -1,0 +1,14 @@
+{% extends "base.txt" %}
+{% block content %}
+Dear {{ name }},
+
+This is a reminder of {{ assessment }}. It starts in {{ starts_in }}.
+
+When: {{ when }}
+Start window: {{ start_window }}
+Duration: {{ duration }}
+
+To begin, open the link in your latest invitation email. For your security, we do not repeat the link here.
+
+Use a laptop or desktop computer with a camera and a stable internet connection. If you cannot find the invitation or cannot take part, please contact the hiring team.
+{% endblock %}

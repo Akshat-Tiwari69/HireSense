@@ -1,0 +1,20 @@
+{% macro button(link, label) %}
+<p style="margin: 24px 0;"><a href="{{ link }}" style="display: inline-block; padding: 12px 24px; background-color: #2563eb; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">{{ label }}</a></p>
+{% endmacro %}
+{% macro bullets(lines) %}
+<ul style="padding-left: 20px;">
+{% for line in lines %}
+<li>{{ line }}</li>
+{% endfor %}
+</ul>
+{% endmacro %}
+{% macro facts(rows) %}
+<table role="presentation" style="width: 100%; margin: 16px 0; background-color: #f8fafc; border-collapse: collapse;">
+{% for label, value in rows %}
+<tr><td style="padding: 8px 12px; vertical-align: top; white-space: nowrap; color: #475569;">{{ label }}</td><td style="padding: 8px 12px; vertical-align: top;"><strong>{{ value }}</strong></td></tr>
+{% endfor %}
+</table>
+{% endmacro %}
+{% macro note(label, text) %}
+<div style="margin: 16px 0; padding: 12px 16px; background-color: #f8fafc; border-left: 4px solid #94a3b8;">{% if label %}<strong>{{ label }}</strong><br>{% endif %}<span style="white-space: pre-line;">{{ text }}</span></div>
+{% endmacro %}

@@ -339,6 +339,13 @@ def test_successful_public_upload_stores_the_application_and_queues_its_analysis
             "subject": ("candidate", 123),
             "cursor": "transaction cursor",
         },
+    ), (
+        "application_email",
+        {
+            "payload": {"name_given": True},
+            "subject": ("candidate", 123),
+            "cursor": "transaction cursor",
+        },
     )]
     assert woken == [True]
     # Consent to the notice the applicant read is saved in the same transaction.

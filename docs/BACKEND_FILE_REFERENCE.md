@@ -33,6 +33,7 @@ approximate (December 2026). Request and response details are in
 | `task_routes.py` | ~230 | `GET /api/tasks/<id>`, the admin task list and retry |
 | `ops_routes.py` | ~120 | `GET /api/health/metrics` (loopback only) and `POST /api/client-errors` |
 | `privacy_routes.py` | ~20 | `GET /api/privacy`: the notice version and retention periods |
+| `webhook_routes.py` | ~140 | `POST /api/webhooks/resend`: signed delivery reports, saved in the email log |
 | `sitemap_routes.py` | ~70 | `GET /api/sitemap.xml`: the public pages and open roles for search engines |
 | `interviewee_routes.py` | ~30 | Parent candidate blueprint that registers the three sub-blueprints |
 | `interviewee_session.py` | ~470 | Token verification, start/resume, remaining time |
@@ -49,7 +50,7 @@ approximate (December 2026). Request and response details are in
 | `candidate_db.py` | ~540 | Applications: one row per person and job |
 | `assessment_db.py` | ~2,060 | Assessments, answers, scoring, scheduling, token access |
 | `proctoring_db.py` | ~220 | Violation recording and counts |
-| `email_db.py` | ~100 | Email log reads and writes |
+| `email_db.py` | ~140 | Email log reads and writes, and delivery reports |
 
 ### Background Work
 
@@ -100,7 +101,9 @@ the arbiter instead of the worker.
 | `resume_name.py` | ~160 | The candidate's name from the top of a resume without AI, or none when nothing looks like one |
 | `resume_parser.py` | ~90 | `job_skill_list()`, `read_resume_text()`, `parse_resume()`, `calculate_match_score()` |
 | `job_matcher.py` | ~380 | Rule-based scoring plus AI re-ranking of the top 5 matches |
-| `email_service.py` | ~1,250 | Email through Resend or SMTP (`EMAIL_PROVIDER` `auto`, `resend` or `smtp`): invitations, cancellations, rejections, decisions, password resets |
+| `email_service.py` | ~840 | Email through Resend or SMTP (`EMAIL_PROVIDER` `auto`, `resend` or `smtp`): confirmations, invitations, reminders, cancellations, rejections, decisions, password resets |
+| `email_templates.py` | ~65 | Renders `templates/email/*.html` and `.txt` with the organization's name and logo. Stored copies are compared in `tests/test_email_templates.py` |
+| `assessment_reminders.py` | ~95 | Queues assessment reminders; the task itself is the record that one was made |
 | `calendar_invite.py` | ~70 | The `assessment.ics` file attached to invitations; it never holds the assessment link |
 | `frontend_url.py` | ~30 | The web app's public address (`FRONTEND_URL`) for emailed links |
 | `storage_config.py` | ~110 | Private upload root and safe paths inside it |

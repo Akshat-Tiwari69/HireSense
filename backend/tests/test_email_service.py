@@ -225,7 +225,7 @@ def test_invitation_escapes_untrusted_html_and_rejects_unsafe_links():
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_body
     assert "&lt;b&gt;Candidate&lt;/b&gt;" in html_body
     assert "&lt;i&gt;Lead&lt;/i&gt;" in html_body
-    assert "&quot;quoted&quot;" in html_body
+    assert "&#34;quoted&#34;" in html_body
 
     with (
         patch.object(service, "_send_email") as send,

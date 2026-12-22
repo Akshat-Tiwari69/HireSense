@@ -122,6 +122,8 @@ PUBLIC = {
     "GET /api/privacy",
     "POST /api/resume/upload",
     "GET /api/sitemap.xml",
+    # Signed by the email provider instead (test_webhook_routes.py).
+    "POST /api/webhooks/resend",
     "GET /static/<path:filename>",
 }
 

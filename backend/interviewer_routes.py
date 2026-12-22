@@ -12,7 +12,8 @@ from pathlib import Path
 from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import get_jwt_identity, get_jwt
 import logging
-from datetime_utils import NaiveDatetimeError, parse_client_datetime
+from auth import validate_email
+from datetime_utils import NaiveDatetimeError, parse_client_datetime, resolve_time_zone
 from frontend_url import frontend_base_url
 from db_config import db_connection, get_connection, return_connection
 from candidate_db import (
@@ -591,6 +592,7 @@ def schedule_assessment(candidate_id):
             access_token=access_token,
             on_created=queue_question_preparation,
             settings=settings,
+            time_zone=resolve_time_zone(data.get('time_zone')).key,
         )
         wake_task_runner()
         # FRONTEND_URL was validated before any schedule state was created.
@@ -703,8 +705,11 @@ def _parse_future_schedule_time(value):
     return scheduled_time
 
 
-def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None):
-    """Give an unstarted schedule a new link (and optionally a new time) and email it."""
+def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None, email=None):
+    """Give an unstarted schedule a new link and email it.
+
+    Optionally at a new time, and to a corrected address.
+    """
     scheduled_time = None
     if scheduled_time_input is not None:
         try:
@@ -728,6 +733,8 @@ def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None)
             access_token,
             scheduled_time=scheduled_time,
             ip_address=request.remote_addr,
+            time_zone=resolve_time_zone(time_zone).key if time_zone else None,
+            candidate_email=email,
         )
     except AssessmentStateError as error:
         return jsonify({'status': 'error', 'message': str(error)}), 409
@@ -741,7 +748,7 @@ def _reissue_invitation(candidate_id, scheduled_time_input=None, time_zone=None)
             assessment_link=assessment_link,
             scheduled_time=schedule['scheduled_time'],
             interviewer_name=get_jwt().get('name', 'The Hiring Team'),
-            time_zone=time_zone,
+            time_zone=time_zone or schedule.get('time_zone'),
             sections=section_outline(
                 schedule.get('questions_data'), schedule.get('is_technical_role'),
                 schedule['settings'],
@@ -799,13 +806,19 @@ def reschedule_assessment(candidate_id):
 @require_permission('assessments:schedule')
 @require_candidate_schedule_access
 def resend_assessment_invitation(candidate_id):
-    """Email a fresh link for the same time; the previous link stops working."""
+    """Email a fresh link for the same time; the previous link stops working.
+
+    ``email`` corrects the candidate's address first, for an invitation that bounced.
+    """
     data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    email = data.get('email')
+    if email is not None:
+        email = email.strip().lower() if isinstance(email, str) else ''
+        if not validate_email(email) or len(email) > 254:
+            return jsonify({'status': 'error', 'message': 'Enter a valid email address'}), 400
     try:
-        return _reissue_invitation(
-            candidate_id,
-            time_zone=data.get('time_zone') if isinstance(data, dict) else None,
-        )
+        return _reissue_invitation(candidate_id, time_zone=data.get('time_zone'), email=email)
     except Exception as error:
         logger.error(
             "Resending the invitation failed for candidate id=%s (%s)",

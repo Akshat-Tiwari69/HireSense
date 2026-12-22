@@ -29,6 +29,7 @@ from admin_content import (
     read_question_bank_text,
 )
 from assessment_db import schedule_question_state, store_prepared_questions
+from assessment_reminders import REMINDERS, reminder_details
 from assessment_questions import generate_assessment_questions, section_outline
 from background_tasks import (
     PermanentTaskError,
@@ -46,8 +47,10 @@ from candidate_db import (
     insert_candidate_application,
     record_application_analysis,
 )
+from assessment_settings import stored_settings
 from db_config import db_connection
 from document_text import DocumentTextError
+from email_service import send_application_received, send_assessment_reminder
 from psycopg2.extras import Json
 from resume_screening import NO_REQUIREMENTS, job_requirements, screen_resume
 from storage_config import get_upload_root, get_upload_subdirectory, is_within_upload_root
@@ -119,6 +122,45 @@ def analyse_application(task):
         "recommendation": analysis.get("recommendation") if analysis else None,
         "text_found": screening["text_found"],
     }
+
+
+# --------------------------------------------------------------------------
+# Emails nobody waits for
+# --------------------------------------------------------------------------
+
+NOT_SENT_MESSAGE = "The email could not be delivered. The email log says why."
+
+
+@handler("application_email")
+def confirm_application(task):
+    """Tell an applicant that their application arrived."""
+    candidate = get_candidate_by_id(task.subject_id)
+    if not candidate:
+        raise TaskCancelled("The application was deleted.")
+    sent = send_application_received(
+        candidate["email"],
+        # A name guessed from the address or resume is not used to greet someone.
+        candidate["name"] if task.payload.get("name_given") else None,
+        candidate.get("applied_job_title"),
+    )
+    if not sent:
+        raise RetryableTaskError(NOT_SENT_MESSAGE)
+
+
+@handler("assessment_reminder")
+def remind_candidate(task):
+    """Remind a candidate of their assessment, unless it started, moved or was cancelled."""
+    details = reminder_details(task.subject_id, task.payload["scheduled_time"])
+    if details is None:
+        raise TaskCancelled("The assessment started, moved or was cancelled.")
+    email, name, scheduled_time, time_zone, job_title, settings = details
+    sent = send_assessment_reminder(
+        email, name, scheduled_time, REMINDERS[task.payload["hours"]][1],
+        time_zone=time_zone, job_title=job_title,
+        duration_minutes=stored_settings(settings)["duration_minutes"],
+    )
+    if not sent:
+        raise RetryableTaskError(NOT_SENT_MESSAGE)
 
 
 # --------------------------------------------------------------------------

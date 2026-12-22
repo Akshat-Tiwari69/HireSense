@@ -1,0 +1,8 @@
+{% extends "base.txt" %}
+{% block content %}
+Dear {{ name }},
+
+{{ assessment }} has been cancelled, and the assessment link we sent you no longer works.
+
+If the hiring team schedules a new assessment, you will receive a new invitation with a new link.
+{% endblock %}

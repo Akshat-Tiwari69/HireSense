@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% import "_parts.html" as parts %}
+{% block heading %}We received your application{% endblock %}
+{% block content %}
+<p>{{ greeting }}</p>
+<p>Thank you for applying{% if job_title %} for the {{ job_title }} role{% endif %}. Your application and resume have reached the hiring team.</p>
+<p>A person will review it. If they would like to take it further, you will receive an invitation to an online assessment at this address.</p>
+<p>You do not need to do anything now.</p>
+{% endblock %}

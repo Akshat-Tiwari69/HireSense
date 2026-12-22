@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% import "_parts.html" as parts %}
+{% block heading %}Your assessment starts in {{ starts_in }}{% endblock %}
+{% block content %}
+<p>Dear {{ name }},</p>
+<p>This is a reminder of {{ assessment }}.</p>
+{{ parts.facts([("When", when), ("Start window", start_window), ("Duration", duration)]) }}
+<p>To begin, open the link in your latest invitation email. For your security, we do not repeat the link here.</p>
+<p>Use a laptop or desktop computer with a camera and a stable internet connection. If you cannot find the invitation or cannot take part, please contact the hiring team.</p>
+{% endblock %}

@@ -19,7 +19,6 @@ from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr, parseaddr
-from html import escape
 from typing import Dict, NamedTuple, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -36,6 +35,7 @@ from datetime_utils import (
 )
 from demo_mode import demo_mode_enabled
 from email_db import log_email
+from email_templates import org_name, render
 
 # Setup logger
 logger = logging.getLogger(__name__)
@@ -145,7 +145,7 @@ class EmailService:
         self.smtp_pass = smtp_pass or os.environ.get("SMTP_PASS")
         self.use_tls = use_tls
         self.sender_email = os.environ.get("SMTP_SENDER_EMAIL") or self.smtp_user
-        self.sender_name = os.environ.get("SMTP_SENDER_NAME", "HireSense")
+        self.sender_name = os.environ.get("SMTP_SENDER_NAME") or org_name()
         self._last_provider_error = "delivery failed"
 
     @staticmethod
@@ -203,6 +203,7 @@ class EmailService:
         subject: str,
         status: str,
         error_message: Optional[str] = None,
+        provider_message_id: Optional[str] = None,
     ) -> None:
         """Persist one final outcome without changing the delivery result."""
         try:
@@ -213,6 +214,7 @@ class EmailService:
                 subject=subject,
                 status=status,
                 error_message=error_message,
+                provider_message_id=provider_message_id,
             )
         except Exception as exc:
             # Database failures must never trigger a duplicate provider send.
@@ -224,10 +226,11 @@ class EmailService:
         recipient_name: str,
         subject: str,
         html_body: str,
+        text_body: Optional[str],
         email_type: str,
         attachments: tuple = (),
-    ) -> bool:
-        """Send through Resend with a bounded HTTP timeout."""
+    ) -> Optional[str]:
+        """Send through Resend with a bounded HTTP timeout; return the message's id there."""
         del recipient_name, email_type
         message = {
             "from": formataddr(
@@ -237,6 +240,8 @@ class EmailService:
             "subject": subject,
             "html": html_body,
         }
+        if text_body:
+            message["text"] = text_body
         if attachments:
             # Resend derives each file's content type from its filename.
             message["attachments"] = [
@@ -264,12 +269,12 @@ class EmailService:
                 status_code = getattr(response, "status", None) or response.getcode()
             if not 200 <= status_code < 300:
                 self._last_provider_error = f"Resend rejected request (HTTP {status_code})"
-                return False
+                return None
             result = json.loads(response_body or b"{}")
             if not isinstance(result, dict) or not result.get("id"):
                 self._last_provider_error = "Resend returned an invalid response"
-                return False
-            return True
+                return None
+            return str(result["id"])[:200]
         except HTTPError as exc:
             self._last_provider_error = f"Resend rejected request (HTTP {exc.code})"
         except (URLError, TimeoutError, socket.timeout):
@@ -279,7 +284,7 @@ class EmailService:
         except Exception as exc:
             self._last_provider_error = "Resend delivery failed"
             logger.warning("Unexpected Resend failure (%s)", type(exc).__name__)
-        return False
+        return None
 
     def _send_email(
         self,
@@ -339,12 +344,15 @@ class EmailService:
                     recipient_name,
                     subject,
                     html_body,
+                    text_body,
                     email_type,
                     attachments=attachments,
                 )
             if sent:
                 self._safe_log_email(
-                    recipient_email, recipient_name, email_type, subject, "sent"
+                    recipient_email, recipient_name, email_type, subject, "sent",
+                    # Resend's id, to match its delivery reports (webhook_routes.py).
+                    provider_message_id=sent if isinstance(sent, str) else None,
                 )
                 return True
 
@@ -452,6 +460,32 @@ class EmailService:
             logger.warning("Unexpected SMTP failure (%s)", type(exc).__name__)
             return False
     
+    def _refuse(self, recipient_email, name, email_type, subject, reason) -> bool:
+        """Log an email that cannot be written, and send nothing."""
+        self._safe_log_email(
+            str(recipient_email or "").strip(), name, email_type, subject, "failed", reason
+        )
+        return False
+
+    def send_application_received(
+        self, candidate_email: str, candidate_name: Optional[str], job_title: Optional[str] = None
+    ) -> bool:
+        """Confirm an application. Without a name the applicant typed, greet no one by name."""
+        role = self._safe_display_name(job_title) if job_title else None
+        subject = (
+            f"We received your application for {role} - {org_name()}"
+            if role else f"We received your application - {org_name()}"
+        )
+        return self._send_email(
+            recipient_email=candidate_email,
+            recipient_name=candidate_name,
+            email_type="application_received",
+            **render(
+                "application_received", subject[:255], job_title=role,
+                greeting=f"Dear {self._safe_display_name(candidate_name)}," if candidate_name else "Hello,",
+            ),
+        )
+
     def send_rejection_email(
         self,
         candidate_email: str,
@@ -459,115 +493,26 @@ class EmailService:
         reason: Optional[str] = None,
         job_title: Optional[str] = None,
     ) -> bool:
+        """Tell a candidate they were rejected, with feedback if there is any.
+
+        ``job_title`` names the application; a person may have several.
         """
-        Send rejection email to candidate
-        
-        Args:
-            candidate_email: Candidate's email address
-            candidate_name: Candidate's name
-            reason: Optional reason for rejection
-            job_title: The role applied for; a person may have several applications
-        
-        Returns:
-            bool: True if sent successfully
-        """
-        role_text = self._safe_display_name(job_title) if job_title else None
+        role = self._safe_display_name(job_title) if job_title else None
         subject = (
-            f"Your application for {role_text} - HireSense"
-            if role_text
-            else "Application Status - HireSense"
+            f"Your application for {role} - {org_name()}" if role else f"Application Status - {org_name()}"
         )
-        application_text = (
-            f"your application for the {role_text} role" if role_text else "your application"
-        )
-        candidate_name = self._safe_display_name(candidate_name)
-        candidate_name_html = escape(candidate_name)
-        reason_text = str(reason).strip()[:4_000] if reason else None
-        reason_html = escape(reason_text) if reason_text else None
-        
-        # HTML email template
-        html_body = f"""
-<!DOCTYPE html>
-<html>
-<head>
-    <style>
-        body {{ font-family: Arial, sans-serif; line-height: 1.6; color: #333; }}
-        .container {{ max-width: 600px; margin: 0 auto; padding: 20px; }}
-        .header {{ background-color: #2c3e50; color: white; padding: 20px; text-align: center; }}
-        .content {{ background-color: #f9f9f9; padding: 30px; border: 1px solid #ddd; }}
-        .footer {{ text-align: center; padding: 20px; color: #777; font-size: 12px; }}
-        .button {{ 
-            display: inline-block; 
-            padding: 12px 24px; 
-            background-color: #3498db; 
-            color: white; 
-            text-decoration: none; 
-            border-radius: 5px; 
-            margin: 20px 0;
-        }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>HireSense</h1>
-        </div>
-        <div class="content">
-            <h2>Dear {candidate_name_html},</h2>
-            
-            <p>Thank you for your interest in joining our team and for taking the time to submit your application.</p>
-            
-            <p>After careful review of your qualifications, we regret to inform you that we will not be moving forward with {escape(application_text)} at this time.</p>
-            
-            {f'<p><strong>Feedback:</strong> {reason_html}</p>' if reason_html else ''}
-            
-            <p>We appreciate the effort you put into your application. We encourage you to apply for future opportunities that match your skills and experience.</p>
-            
-            <p>We wish you the best in your job search and future career endeavors.</p>
-            
-            <p>Best regards,<br>
-            <strong>HireSense Team</strong></p>
-        </div>
-        <div class="footer">
-            <p>This is an automated message. Please do not reply to this email.</p>
-            <p>&copy; 2026 HireSense. All rights reserved.</p>
-        </div>
-    </div>
-</body>
-</html>
-"""
-        
-        # Plain text version
-        text_body = f"""
-Dear {candidate_name},
-
-Thank you for your interest in joining our team and for taking the time to submit your application.
-
-After careful review of your qualifications, we regret to inform you that we will not be moving forward with {application_text} at this time.
-
-{'Feedback: ' + reason_text if reason_text else ''}
-
-We appreciate the effort you put into your application. We encourage you to apply for future opportunities that match your skills and experience.
-
-We wish you the best in your job search and future career endeavors.
-
-Best regards,
-HireSense Team
-
----
-This is an automated message. Please do not reply to this email.
-© 2026 HireSense. All rights reserved.
-"""
-        
+        name = self._safe_display_name(candidate_name)
         return self._send_email(
             recipient_email=candidate_email,
-            recipient_name=candidate_name,
-            subject=subject,
-            html_body=html_body,
-            text_body=text_body,
-            email_type="rejection"
+            recipient_name=name,
+            email_type="rejection",
+            **render(
+                "rejection", subject, name=name,
+                application=f"your application for the {role} role" if role else "your application",
+                reason=str(reason).strip()[:4_000] if reason else None,
+            ),
         )
-    
+
     def send_assessment_cancellation(
         self,
         candidate_email: str,
@@ -575,58 +520,20 @@ This is an automated message. Please do not reply to this email.
         job_title: Optional[str] = None,
     ) -> bool:
         """Tell a candidate their scheduled assessment was cancelled."""
-        role_text = self._safe_display_name(job_title) if job_title else None
-        subject = (
-            f"Assessment for {role_text} cancelled - HireSense"
-            if role_text
-            else "Assessment cancelled - HireSense"
-        )
-        assessment_text = (
-            f"Your scheduled HireSense assessment for the {role_text} role"
-            if role_text
-            else "Your scheduled HireSense assessment"
-        )
-        candidate_name = self._safe_display_name(candidate_name)
-        candidate_name_html = escape(candidate_name)
-        html_body = f"""
-<!DOCTYPE html>
-<html>
-<body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-    <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-        <h2>Dear {candidate_name_html},</h2>
-        <p>{escape(assessment_text)} has been cancelled, and the
-        assessment link we sent you no longer works.</p>
-        <p>If the hiring team schedules a new assessment, you will receive a new
-        invitation with a new link.</p>
-        <p>Best regards,<br><strong>HireSense Team</strong></p>
-        <p style="color: #777; font-size: 12px;">This is an automated message.
-        Please do not reply to this email.</p>
-    </div>
-</body>
-</html>
-"""
-        text_body = f"""
-Dear {candidate_name},
-
-{assessment_text} has been cancelled, and the assessment link
-we sent you no longer works.
-
-If the hiring team schedules a new assessment, you will receive a new invitation
-with a new link.
-
-Best regards,
-HireSense Team
-
----
-This is an automated message. Please do not reply to this email.
-"""
+        org = org_name()
+        role = self._safe_display_name(job_title) if job_title else None
+        name = self._safe_display_name(candidate_name)
+        assessment = f"Your scheduled {org} assessment"
         return self._send_email(
             recipient_email=candidate_email,
-            recipient_name=candidate_name,
-            subject=subject,
-            html_body=html_body,
-            text_body=text_body,
+            recipient_name=name,
             email_type="assessment_cancellation",
+            **render(
+                "assessment_cancellation",
+                f"Assessment for {role} cancelled - {org}" if role else f"Assessment cancelled - {org}",
+                name=name,
+                assessment=f"{assessment} for the {role} role" if role else assessment,
+            ),
         )
 
     def send_password_reset(
@@ -641,62 +548,30 @@ This is an automated message. Please do not reply to this email.
         The link carries a secret: it is never logged, and email_logs keeps
         only the subject.
         """
+        subject = f"Reset your {org_name()} password"
         if not self._is_valid_http_url(reset_link):
-            self._safe_log_email(
-                staff_email, staff_name, "password_reset", "Reset your HireSense password",
-                "failed", "invalid reset link",
-            )
-            return False
-        staff_name = self._safe_display_name(staff_name)
-        link_html = escape(reset_link, quote=True)
-        html_body = f"""
-<!DOCTYPE html>
-<html>
-<body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-    <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
-        <h2>Hello {escape(staff_name)},</h2>
-        <p>Someone asked to reset the password of your HireSense staff account.
-        To choose a new password, open this link within {valid_minutes} minutes:</p>
-        <p style="margin: 24px 0;">
-            <a href="{link_html}" style="background: #2563eb; color: #fff; padding: 12px 20px;
-               border-radius: 6px; text-decoration: none; display: inline-block;">Choose a new password</a>
-        </p>
-        <p>The link works once. Choosing a new password signs your account out
-        everywhere else.</p>
-        <p>If you did not ask for this, ignore this email: your password stays
-        the same.</p>
-        <p style="color: #777; font-size: 12px;">If the button does not work, copy
-        this address into your browser:<br>{link_html}</p>
-        <p style="color: #777; font-size: 12px;">This is an automated message.
-        Please do not reply to this email.</p>
-    </div>
-</body>
-</html>
-"""
-        text_body = f"""
-Hello {staff_name},
-
-Someone asked to reset the password of your HireSense staff account. To choose
-a new password, open this link within {valid_minutes} minutes:
-
-{reset_link}
-
-The link works once. Choosing a new password signs your account out everywhere
-else.
-
-If you did not ask for this, ignore this email: your password stays the same.
-
----
-This is an automated message. Please do not reply to this email.
-"""
+            return self._refuse(staff_email, staff_name, "password_reset", subject, "invalid reset link")
+        name = self._safe_display_name(staff_name)
         return self._send_email(
             recipient_email=staff_email,
-            recipient_name=staff_name,
-            subject="Reset your HireSense password",
-            html_body=html_body,
-            text_body=text_body,
+            recipient_name=name,
             email_type="password_reset",
+            **render("password_reset", subject, name=name, link=reset_link, valid_minutes=valid_minutes),
         )
+
+    @staticmethod
+    def _timing(start, time_zone, duration_minutes) -> dict:
+        """When an assessment is, as the invitation and the reminders say it."""
+        zone = resolve_time_zone(time_zone)
+        window = timedelta(minutes=START_WINDOW_MINUTES)
+        return {
+            "when": format_meeting_time(start, zone),
+            "start_window": (
+                f"any time from {format_clock_time(start - window, zone)} to "
+                f"{format_clock_time(start + window, zone)} {zone_label(start.astimezone(zone))}"
+            ),
+            "duration": f"{duration_minutes} minutes, timed from when you select Start",
+        }
 
     def send_assessment_invitation(
         self,
@@ -716,12 +591,8 @@ This is an automated message. Please do not reply to this email.
         """Invite a candidate to an assessment, with a calendar file attached.
 
         Args:
-            candidate_email: Candidate's email address
-            candidate_name: Candidate's name
             assessment_link: Link to the assessment (carries the candidate's token)
             scheduled_time: An aware datetime, or an ISO 8601 string with an offset
-            interviewer_name: Name of the interviewer (optional)
-            additional_info: Additional instructions (optional)
             time_zone: IANA zone to show the time in, normally the interviewer's.
                 Without one, DEFAULT_TIME_ZONE, else Asia/Kolkata. The time is
                 also shown in UTC, and the link shows it in the candidate's zone.
@@ -729,12 +600,10 @@ This is an automated message. Please do not reply to this email.
             job_title: The role the assessment is for, when known
             schedule_id: Keeps the calendar event the same when it is rescheduled
             duration_minutes: How long the assessment lasts
-
-        Returns:
-            bool: True if sent successfully
         """
-        subject = "Assessment Invitation - HireSense"
-        candidate_name = self._safe_display_name(candidate_name)
+        org = org_name()
+        subject = f"Assessment Invitation - {org}"
+        name = self._safe_display_name(candidate_name)
         assessment_link = str(assessment_link or "").strip()
         start = None
         failure = None
@@ -746,165 +615,28 @@ This is an automated message. Please do not reply to this email.
             except (TypeError, ValueError):
                 failure = "invalid scheduled time"
         if failure:
-            self._safe_log_email(
-                str(candidate_email or "").strip(),
-                candidate_name,
-                "assessment_invitation",
-                subject,
-                "failed",
-                failure,
-            )
-            return False
+            return self._refuse(candidate_email, name, "assessment_invitation", subject, failure)
 
-        zone = resolve_time_zone(time_zone)
-        window = timedelta(minutes=START_WINDOW_MINUTES)
-        when_text = format_meeting_time(start, zone)
-        window_text = (
-            f"any time from {format_clock_time(start - window, zone)} to "
-            f"{format_clock_time(start + window, zone)} {zone_label(start.astimezone(zone))}"
+        role = self._safe_display_name(job_title) if job_title else None
+        message = render(
+            "assessment_invitation", subject, name=name,
+            assessment=f"the assessment for the {role} role" if role else "our assessment",
+            sections=_describe_sections(sections),
+            interviewer=self._safe_display_name(interviewer_name) if interviewer_name else None,
+            additional_info=str(additional_info).strip()[:8_000] if additional_info else None,
+            preparation=[
+                "Open the link before your start time to check your camera and see the "
+                "time in your own time zone. Opening it does not start the timer.",
+                "Use a laptop or desktop computer with a current browser, a working "
+                "camera and a stable internet connection.",
+                "Find a quiet, well-lit place where you will not be interrupted. Your "
+                "camera stays on while you take the assessment.",
+                f"Once you select Start, the {duration_minutes} minutes run without "
+                "pausing. If you lose your connection, open the same link to carry on.",
+            ],
+            link=assessment_link,
+            **self._timing(start, time_zone, duration_minutes),
         )
-        duration_text = f"{duration_minutes} minutes, timed from when you select Start"
-        role_text = self._safe_display_name(job_title) if job_title else None
-        assessment_name = f"the assessment for the {role_text} role" if role_text else "our assessment"
-        section_lines = _describe_sections(sections)
-        preparation = [
-            "Open the link before your start time to check your camera and see the "
-            "time in your own time zone. Opening it does not start the timer.",
-            "Use a laptop or desktop computer with a current browser, a working "
-            "camera and a stable internet connection.",
-            "Find a quiet, well-lit place where you will not be interrupted. Your "
-            "camera stays on while you take the assessment.",
-            f"Once you select Start, the {duration_minutes} minutes run without "
-            "pausing. If you lose your connection, open the same link to carry on.",
-        ]
-        interviewer_text = (
-            self._safe_display_name(interviewer_name) if interviewer_name else None
-        )
-        additional_text = str(additional_info).strip()[:8_000] if additional_info else None
-
-        candidate_name_html = escape(candidate_name)
-        assessment_link_html = escape(assessment_link, quote=True)
-        interviewer_html = escape(interviewer_text) if interviewer_text else None
-        additional_html = escape(additional_text) if additional_text else None
-        sections_html = (
-            '<div class="instructions"><h3>What the assessment covers</h3><ul>'
-            + "".join(f"<li>{escape(line)}</li>" for line in section_lines)
-            + "</ul></div>"
-            if section_lines
-            else ""
-        )
-        preparation_html = "".join(f"<li>{escape(line)}</li>" for line in preparation)
-
-        html_body = f"""
-<!DOCTYPE html>
-<html>
-<head>
-    <style>
-        body {{ font-family: Arial, sans-serif; line-height: 1.6; color: #333; }}
-        .container {{ max-width: 600px; margin: 0 auto; padding: 20px; }}
-        .header {{ background-color: #27ae60; color: white; padding: 20px; text-align: center; }}
-        .content {{ background-color: #f9f9f9; padding: 30px; border: 1px solid #ddd; }}
-        .highlight {{ background-color: #fff3cd; padding: 15px; border-left: 4px solid #ffc107; margin: 20px 0; }}
-        .button {{
-            display: inline-block;
-            padding: 15px 30px;
-            background-color: #27ae60;
-            color: white !important;
-            text-decoration: none;
-            border-radius: 5px;
-            margin: 20px 0;
-            font-weight: bold;
-        }}
-        .footer {{ text-align: center; padding: 20px; color: #777; font-size: 12px; }}
-        .instructions {{ background-color: #e8f5e9; padding: 15px; border-radius: 5px; margin: 15px 0; }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>🎉 Congratulations!</h1>
-        </div>
-        <div class="content">
-            <h2>Dear {candidate_name_html},</h2>
-
-            <p>Great news! After reviewing your application, we are pleased to invite you to take {escape(assessment_name)}.</p>
-
-            <div class="highlight">
-                <p><strong>📅 When:</strong> {escape(when_text)}</p>
-                <p><strong>⏰ Start window:</strong> {escape(window_text)}</p>
-                <p><strong>⏱️ Duration:</strong> {escape(duration_text)}</p>
-            </div>
-
-            {sections_html}
-
-            {f'<p><strong>Contact Person:</strong> {interviewer_html}</p>' if interviewer_html else ''}
-
-            {f'<div class="instructions"><p>{additional_html}</p></div>' if additional_html else ''}
-
-            <p><strong>Before you start:</strong></p>
-            <ul>{preparation_html}</ul>
-
-            <center>
-                <a href="{assessment_link_html}" class="button">Open Assessment</a>
-            </center>
-
-            <p>A calendar file is attached so you can add the assessment to your calendar.</p>
-
-            <p>If you need to reschedule or have any questions, please contact us as soon as possible.</p>
-
-            <p>Good luck! We're excited to see your skills in action.</p>
-
-            <p>Best regards,<br>
-            <strong>HireSense Team</strong></p>
-        </div>
-        <div class="footer">
-            <p>This is an automated message. Please do not reply to this email.</p>
-            <p>&copy; 2026 HireSense. All rights reserved.</p>
-        </div>
-    </div>
-</body>
-</html>
-"""
-
-        sections_text = (
-            "What the assessment covers:\n"
-            + "\n".join(f"- {line}" for line in section_lines)
-            + "\n\n"
-            if section_lines
-            else ""
-        )
-        contact_text = f"Contact Person: {interviewer_text}\n\n" if interviewer_text else ""
-        extra_text = f"{additional_text}\n\n" if additional_text else ""
-        preparation_text = "\n".join(f"- {line}" for line in preparation)
-        text_body = f"""
-🎉 Congratulations!
-
-Dear {candidate_name},
-
-Great news! After reviewing your application, we are pleased to invite you to take {assessment_name}.
-
-📅 When: {when_text}
-⏰ Start window: {window_text}
-⏱️ Duration: {duration_text}
-
-{sections_text}{contact_text}{extra_text}Before you start:
-{preparation_text}
-
-Assessment Link: {assessment_link}
-
-A calendar file is attached so you can add the assessment to your calendar.
-
-If you need to reschedule or have any questions, please contact us as soon as possible.
-
-Good luck! We're excited to see your skills in action.
-
-Best regards,
-HireSense Team
-
----
-This is an automated message. Please do not reply to this email.
-© 2026 HireSense. All rights reserved.
-"""
 
         # The calendar file never carries the link: calendars sync and share
         # events, and the link is the candidate's credential.
@@ -913,7 +645,7 @@ This is an automated message. Please do not reply to this email.
             uid=f"assessment-{schedule_id if schedule_id is not None else uuid.uuid4().hex}@{host}",
             start=start,
             duration_minutes=duration_minutes,
-            summary=f"HireSense assessment for {role_text}" if role_text else "HireSense assessment",
+            summary=f"{org} assessment for {role}" if role else f"{org} assessment",
             description=(
                 f"Start any time from {START_WINDOW_MINUTES} minutes before to "
                 f"{START_WINDOW_MINUTES} minutes after this time. The assessment "
@@ -921,18 +653,42 @@ This is an automated message. Please do not reply to this email.
                 "Open the link in your invitation email to begin."
             ),
         )
-
         return self._send_email(
             recipient_email=candidate_email,
-            recipient_name=candidate_name,
-            subject=subject,
-            html_body=html_body,
-            text_body=text_body,
+            recipient_name=name,
             email_type="assessment_invitation",
             attachments=(
                 EmailAttachment(
                     "assessment.ics", calendar_file, "text/calendar", (("method", "PUBLISH"),)
                 ),
+            ),
+            **message,
+        )
+
+    def send_assessment_reminder(
+        self,
+        candidate_email: str,
+        candidate_name: str,
+        scheduled_time,
+        starts_in: str,
+        *,
+        time_zone: Optional[str] = None,
+        job_title: Optional[str] = None,
+        duration_minutes: int = 60,
+    ) -> bool:
+        """Remind a candidate of an assessment. Only the link's hash is stored, so it is not repeated."""
+        org = org_name()
+        role = self._safe_display_name(job_title) if job_title else None
+        name = self._safe_display_name(candidate_name)
+        return self._send_email(
+            recipient_email=candidate_email,
+            recipient_name=name,
+            email_type="assessment_reminder",
+            **render(
+                "assessment_reminder", f"Reminder: your assessment starts in {starts_in} - {org}",
+                name=name, starts_in=starts_in,
+                assessment=f"your assessment for the {role} role" if role else "your assessment",
+                **self._timing(parse_client_datetime(scheduled_time), time_zone, duration_minutes),
             ),
         )
 
@@ -946,226 +702,40 @@ This is an automated message. Please do not reply to this email.
         scores: Optional[Dict] = None,
         job_title: Optional[str] = None,
     ) -> bool:
-        """
-        Send final hiring decision email to candidate
-        
-        Args:
-            candidate_email: Candidate's email address
-            candidate_name: Candidate's name
-            decision: "Hire" or "No-Hire"
-            rationale: Explanation for the decision (optional)
-            next_steps: Information about next steps (optional)
-            scores: Assessment scores dictionary (optional)
-            job_title: The role the decision is for (optional)
-        
-        Returns:
-            bool: True if sent successfully
-        """
-        role_text = self._safe_display_name(job_title) if job_title else None
-        offer_text = (
-            f"We are delighted to offer you the {role_text} position!"
-            if role_text
-            else "We are delighted to offer you a position with us!"
-        )
-        application_text = (
-            f"your application for the {role_text} role" if role_text else "your application"
-        )
-        candidate_name = self._safe_display_name(candidate_name)
-        candidate_name_html = escape(candidate_name)
-        rationale_text = str(rationale).strip()[:8_000] if rationale else None
-        rationale_html = escape(rationale_text) if rationale_text else None
-        next_steps_text = str(next_steps).strip()[:8_000] if next_steps else None
-        next_steps_html = escape(next_steps_text) if next_steps_text else None
-        is_hired = str(decision or "").strip().lower() in {"hire", "hired", "selected"}
-        
-        subject = f"{'Congratulations' if is_hired else 'Assessment Results'} - HireSense"
-        if role_text:
-            subject = f"{'Congratulations' if is_hired else 'Assessment Results'}: {role_text} - HireSense"
-        
-        if is_hired:
-            # Positive decision email
-            html_body = f"""
-<!DOCTYPE html>
-<html>
-<head>
-    <style>
-        body {{ font-family: Arial, sans-serif; line-height: 1.6; color: #333; }}
-        .container {{ max-width: 600px; margin: 0 auto; padding: 20px; }}
-        .header {{ background-color: #27ae60; color: white; padding: 20px; text-align: center; }}
-        .content {{ background-color: #f9f9f9; padding: 30px; border: 1px solid #ddd; }}
-        .success-box {{ background-color: #d4edda; border: 1px solid #c3e6cb; padding: 15px; border-radius: 5px; margin: 20px 0; }}
-        .footer {{ text-align: center; padding: 20px; color: #777; font-size: 12px; }}
-        .scores {{ background-color: #fff; padding: 15px; border-radius: 5px; margin: 15px 0; }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>🎉 Congratulations!</h1>
-        </div>
-        <div class="content">
-            <h2>Dear {candidate_name_html},</h2>
-            
-            <div class="success-box">
-                <h3>{escape(offer_text)}</h3>
-            </div>
-            
-            <p>We were impressed by your performance in the assessment and believe you will be a valuable addition to our team.</p>
-            
-            {f'<p><strong>Assessment Feedback:</strong> {rationale_html}</p>' if rationale_html else ''}
-            
-            {self._format_scores_html(scores) if scores else ''}
-            
-            {f'<div class="success-box"><h4>Next Steps:</h4><p>{next_steps_html}</p></div>' if next_steps_html else
-            '<div class="success-box"><h4>Next Steps:</h4><p>Our HR team will contact you within 2-3 business days with your offer letter and onboarding details.</p></div>'}
-            
-            <p>Welcome to the team! We look forward to working with you.</p>
-            
-            <p>Best regards,<br>
-            <strong>HireSense Team</strong></p>
-        </div>
-        <div class="footer">
-            <p>This is an automated message. Please do not reply to this email.</p>
-            <p>&copy; 2026 HireSense. All rights reserved.</p>
-        </div>
-    </div>
-</body>
-</html>
-"""
-        else:
-            # Negative decision email
-            html_body = f"""
-<!DOCTYPE html>
-<html>
-<head>
-    <style>
-        body {{ font-family: Arial, sans-serif; line-height: 1.6; color: #333; }}
-        .container {{ max-width: 600px; margin: 0 auto; padding: 20px; }}
-        .header {{ background-color: #2c3e50; color: white; padding: 20px; text-align: center; }}
-        .content {{ background-color: #f9f9f9; padding: 30px; border: 1px solid #ddd; }}
-        .footer {{ text-align: center; padding: 20px; color: #777; font-size: 12px; }}
-        .scores {{ background-color: #fff; padding: 15px; border-radius: 5px; margin: 15px 0; }}
-        .feedback-box {{ background-color: #fff3cd; padding: 15px; border-radius: 5px; margin: 15px 0; }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Assessment Results</h1>
-        </div>
-        <div class="content">
-            <h2>Dear {candidate_name_html},</h2>
-            
-            <p>Thank you for completing our assessment. We appreciate the time and effort you invested in the process.</p>
-            
-            <p>After careful evaluation of your assessment results, we have decided not to proceed with {escape(application_text)} at this time.</p>
-            
-            {f'<div class="feedback-box"><strong>Feedback:</strong> {rationale_html}</div>' if rationale_html else ''}
-            
-            {self._format_scores_html(scores) if scores else ''}
-            
-            <p>We encourage you to continue developing your skills and apply for future opportunities with us. Your dedication to completing the assessment is commendable.</p>
-            
-            <p>We wish you the best in your job search and future career endeavors.</p>
-            
-            <p>Best regards,<br>
-            <strong>HireSense Team</strong></p>
-        </div>
-        <div class="footer">
-            <p>This is an automated message. Please do not reply to this email.</p>
-            <p>&copy; 2026 HireSense. All rights reserved.</p>
-        </div>
-    </div>
-</body>
-</html>
-"""
-        
-        # Plain text version
-        if is_hired:
-            text_body = f"""
-🎉 Congratulations!
-
-Dear {candidate_name},
-
-{offer_text}
-
-We were impressed by your performance in the assessment and believe you will be a valuable addition to our team.
-
-{'Assessment Feedback: ' + rationale_text if rationale_text else ''}
-
-{self._format_scores_text(scores) if scores else ''}
-
-Next Steps:
-{next_steps_text if next_steps_text else 'Our HR team will contact you within 2-3 business days with your offer letter and onboarding details.'}
-
-Welcome to the team! We look forward to working with you.
-
-Best regards,
-HireSense Team
-"""
-        else:
-            text_body = f"""
-Assessment Results
-
-Dear {candidate_name},
-
-Thank you for completing our assessment. We appreciate the time and effort you invested in the process.
-
-After careful evaluation of your assessment results, we have decided not to proceed with {application_text} at this time.
-
-{'Feedback: ' + rationale_text if rationale_text else ''}
-
-{self._format_scores_text(scores) if scores else ''}
-
-We encourage you to continue developing your skills and apply for future opportunities with us.
-
-We wish you the best in your job search and future career endeavors.
-
-Best regards,
-HireSense Team
-"""
-        
+        """Send the hiring decision ("Hire" or "No-Hire"), with feedback and scores if given."""
+        role = self._safe_display_name(job_title) if job_title else None
+        name = self._safe_display_name(candidate_name)
+        hired = str(decision or "").strip().lower() in {"hire", "hired", "selected"}
+        title = "Congratulations" if hired else "Assessment Results"
+        scores = scores or {}
         return self._send_email(
             recipient_email=candidate_email,
-            recipient_name=candidate_name,
-            subject=subject,
-            html_body=html_body,
-            text_body=text_body,
-            email_type="final_decision"
+            recipient_name=name,
+            email_type="final_decision",
+            **render(
+                "final_decision", f"{title}: {role} - {org_name()}" if role else f"{title} - {org_name()}",
+                name=name, hired=hired,
+                offer=(
+                    f"We are delighted to offer you the {role} position!"
+                    if role else "We are delighted to offer you a position with us!"
+                ),
+                application=f"your application for the {role} role" if role else "your application",
+                rationale=str(rationale).strip()[:8_000] if rationale else None,
+                next_steps=(
+                    str(next_steps).strip()[:8_000] if next_steps
+                    else "Our HR team will contact you within 2-3 business days with your "
+                         "offer letter and onboarding details."
+                ),
+                scores=[
+                    (label, f"{scores[key]}%")
+                    for key, label in (
+                        ("technical", "Technical score"), ("psychometric", "Work style score"),
+                        ("overall", "Overall score"),
+                    )
+                    if key in scores
+                ],
+            ),
         )
-    
-    def _format_scores_html(self, scores: Dict) -> str:
-        """Format scores dictionary as HTML"""
-        if not scores:
-            return ""
-        
-        html = '<div class="scores"><h4>Your Assessment Scores:</h4><ul>'
-        
-        if 'technical' in scores:
-            html += f'<li><strong>Technical Score:</strong> {escape(str(scores["technical"]))}%</li>'
-        if 'psychometric' in scores:
-            html += f'<li><strong>Psychometric Score:</strong> {escape(str(scores["psychometric"]))}%</li>'
-        if 'overall' in scores:
-            html += f'<li><strong>Overall Score:</strong> {escape(str(scores["overall"]))}%</li>'
-        
-        html += '</ul></div>'
-        return html
-    
-    def _format_scores_text(self, scores: Dict) -> str:
-        """Format scores dictionary as plain text"""
-        if not scores:
-            return ""
-        
-        text = "Your Assessment Scores:\n"
-        
-        if 'technical' in scores:
-            text += f"- Technical Score: {scores['technical']}%\n"
-        if 'psychometric' in scores:
-            text += f"- Psychometric Score: {scores['psychometric']}%\n"
-        if 'overall' in scores:
-            text += f"- Overall Score: {scores['overall']}%\n"
-        
-        return text
 
 
 # Convenience functions for easy import
@@ -1177,6 +747,21 @@ def get_email_service() -> EmailService:
     if _email_service is None:
         _email_service = EmailService()
     return _email_service
+
+
+def send_application_received(
+    candidate_email: str, candidate_name: Optional[str], job_title: Optional[str] = None
+) -> bool:
+    """Confirm an application - convenience function"""
+    return get_email_service().send_application_received(candidate_email, candidate_name, job_title)
+
+
+def send_assessment_reminder(candidate_email: str, candidate_name: str, scheduled_time,
+                             starts_in: str, **details) -> bool:
+    """Remind a candidate of an assessment - convenience function"""
+    return get_email_service().send_assessment_reminder(
+        candidate_email, candidate_name, scheduled_time, starts_in, **details
+    )
 
 
 def send_rejection_email(

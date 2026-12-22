@@ -16,6 +16,8 @@ const MAX_FAILED_CHECKS = 5;
 
 const TASK_LABELS = {
   resume_analysis: 'Resume screening',
+  application_email: 'Application confirmation',
+  assessment_reminder: 'Assessment reminder',
   bulk_upload: 'Resume archive',
   resume_import: 'Imported resume',
   question_bank: 'Question bank',

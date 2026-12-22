@@ -102,7 +102,7 @@ application.
 | `proctor_routes.py` | Proctoring API — session lists, claiming, violations, evidence, statistics |
 | `job_routes.py` | Job postings, sectors, AI candidate-job matching, audit logs |
 | `task_routes.py`, `background_tasks.py`, `task_handlers.py` | Slow AI and document work queued in PostgreSQL and run in the worker; status at `/api/tasks/<id>` |
-| `document_text.py`, `resume_screening.py` | Reading untrusted PDF/DOCX files in a limited child process, and screening a resume against a job |
+| `document_text.py`, `resume_screening.py`, `resume_redaction.py` | Reading untrusted PDF/DOCX files in a limited child process, screening a resume against a job, and hiding the person from the AI |
 | `assessment_questions.py`, `mcq_answers.py` | Building each assessment's question set, and canonical MCQ answer keys |
 | `assessment_sweeper.py` | Closing assessments that candidates abandoned |
 | `assessment_review.py`, `session_integrity.py` | What a reviewer reads before deciding: answers, code, test results, integrity events and the proctor's verdict |
@@ -123,7 +123,9 @@ application.
 | `ai_question_generator.py` | AI-generated MCQs, coding problems, and test cases |
 | `questions_bank.py` | Static fallback question repository |
 | `question_banks.py` | Uploaded question banks: checking, attaching to jobs and sectors, sampling and statistics |
-| `email_service.py` | Dual-transport email delivery (Resend API + SMTP) |
+| `email_service.py`, `email_templates.py`, `templates/email/` | Dual-transport email delivery (Resend API + SMTP), and the Jinja2 files every email is made from |
+| `assessment_reminders.py` | Queues the reminders a day and an hour before an assessment |
+| `webhook_routes.py` | Resend's signed delivery reports, which mark bounced emails |
 | `websocket_server.py` | Socket.IO server for WebRTC signaling |
 | `rate_limiter.py` | Per-endpoint request rate limiting |
 | `security_headers.py` | HTTP security header middleware |

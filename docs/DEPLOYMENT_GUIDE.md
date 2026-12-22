@@ -141,7 +141,8 @@ describes them. Production must set at least:
 | `CODE_RUNNER_ENABLED` / `CODE_RUNNER_URL` | `true` and the local runner, once it is installed; with `false`, only non-technical assessments can be scheduled |
 | `RESEND_API_KEY` or `SMTP_*` | An email provider. Invitations, decisions and password reset links need one |
 
-Optional: `OPENAI_API_KEY`, `DEMO_MODE`, `DEFAULT_TIME_ZONE`, the
+Optional: `OPENAI_API_KEY`, `DEMO_MODE`, `DEFAULT_TIME_ZONE`, `ORG_NAME` and
+`EMAIL_LOGO_URL` for the emails, `RESEND_WEBHOOK_SECRET` for bounce reports, the
 `PROCTORING_TURN_*` relay settings (set them with `hiresense-set-turn`), the
 retention periods `RETENTION_EVIDENCE_DAYS` and `RETENTION_RESUME_DAYS`, and
 `SENTRY_DSN` for error tracking without personal data. `REDIS_URL`

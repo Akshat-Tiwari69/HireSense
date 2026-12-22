@@ -25,7 +25,7 @@ TABLE_COLUMNS = {
         "id", "candidate_id", "interviewer_id", "scheduled_time", "status",
         "created_at", "updated_at", "access_token_hash", "started_at",
         "is_technical_role", "questions_data", "job_id", "proctor_id",
-        "assessment_settings",
+        "assessment_settings", "time_zone",
     },
     "assessments": {
         "id", "candidate_id", "job_id", "technical_score",
@@ -54,7 +54,7 @@ TABLE_COLUMNS = {
     },
     "email_logs": {
         "id", "recipient_email", "recipient_name", "email_type", "subject",
-        "status", "error_message", "sent_at",
+        "status", "error_message", "sent_at", "provider_message_id",
     },
     "candidate_job_matches": {
         "id", "candidate_id", "job_id", "match_score", "skill_match_score",
@@ -162,6 +162,7 @@ REQUIRED_UNIQUE_INDEXES = {
     "idx_candidates_email_job_unique",
     "idx_coding_assessment_problem_unique",
     "idx_coding_drafts_assessment_language_unique",
+    "idx_email_logs_provider_message_unique",
     "idx_mcq_assessment_question_unique",
     "idx_proctoring_verdicts_assessment_unique",
     "idx_psychometric_assessment_question_unique",

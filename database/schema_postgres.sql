@@ -241,6 +241,7 @@ CREATE TABLE IF NOT EXISTS scheduled_assessments (
     job_id INTEGER REFERENCES job_descriptions(id) ON DELETE SET NULL,
     proctor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     assessment_settings JSONB,              -- The job's settings when this was scheduled
+    time_zone TEXT,                         -- The zone the invitation showed the time in
     CONSTRAINT scheduled_assessments_settings_check CHECK (
         assessment_settings IS NULL OR jsonb_typeof(assessment_settings) = 'object'
     ),
@@ -482,17 +483,20 @@ CREATE TABLE IF NOT EXISTS email_logs (
     recipient_name TEXT NOT NULL,
     email_type TEXT NOT NULL,               -- 'rejection', 'assessment_invitation', 'final_decision'
     subject TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'sent',    -- 'sent', 'failed', 'bounced'
+    status TEXT NOT NULL DEFAULT 'sent',    -- 'sent', 'delivered', 'failed', 'bounced'
     error_message TEXT,
     sent_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    provider_message_id TEXT,               -- Resend's id; its delivery reports name the email by it
     CONSTRAINT email_logs_status_check CHECK (
-        status IN ('sent', 'failed', 'bounced')
+        status IN ('sent', 'delivered', 'failed', 'bounced')
     )
 );
 
 CREATE INDEX IF NOT EXISTS idx_email_logs_recipient ON email_logs(recipient_email);
 CREATE INDEX IF NOT EXISTS idx_email_logs_type ON email_logs(email_type);
 CREATE INDEX IF NOT EXISTS idx_email_logs_status ON email_logs(status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_logs_provider_message_unique
+    ON email_logs(provider_message_id) WHERE provider_message_id IS NOT NULL;
 
 
 -- ============================================================================

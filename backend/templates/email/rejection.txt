@@ -1,0 +1,14 @@
+{% extends "base.txt" %}
+{% block content %}
+Dear {{ name }},
+
+Thank you for your interest in joining our team and for taking the time to submit your application.
+
+After careful review of your qualifications, we regret to inform you that we will not be moving forward with {{ application }} at this time.
+{% if reason %}
+
+Feedback: {{ reason }}
+{% endif %}
+
+We encourage you to apply for future opportunities that match your skills and experience, and we wish you the best in your job search.
+{% endblock %}

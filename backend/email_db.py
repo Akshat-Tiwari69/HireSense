@@ -4,11 +4,12 @@ from contextlib import suppress
 import logging
 from typing import Optional
 
-from db_config import get_connection, return_connection
+from db_config import db_connection, get_connection, return_connection
 from user_db import DatabaseError
 
 logger = logging.getLogger(__name__)
-VALID_EMAIL_STATUSES = {"sent", "failed", "bounced"}
+# Only Resend reports "delivered" and "bounced" (webhook_routes.py).
+VALID_EMAIL_STATUSES = {"sent", "delivered", "failed", "bounced"}
 
 
 def _release_database_resources(conn, cursor) -> None:
@@ -27,6 +28,7 @@ def log_email(
     subject: str,
     status: str = "sent",
     error_message: Optional[str] = None,
+    provider_message_id: Optional[str] = None,
 ):
     """Persist one final email outcome and return its database id."""
     if status not in VALID_EMAIL_STATUSES:
@@ -39,8 +41,9 @@ def log_email(
         cursor = conn.cursor()
 
         cursor.execute(
-            """INSERT INTO email_logs (recipient_email, recipient_name, email_type, subject, status, error_message)
-               VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+            """INSERT INTO email_logs (recipient_email, recipient_name, email_type, subject, status,
+                                       error_message, provider_message_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
             (
                 str(recipient_email)[:254],
                 str(recipient_name)[:200],
@@ -48,6 +51,7 @@ def log_email(
                 str(subject)[:255],
                 status,
                 str(error_message)[:2_000] if error_message else None,
+                provider_message_id,
             ),
         )
 
@@ -102,3 +106,27 @@ def get_candidate_emails(candidate_email: str) -> list[dict]:
         raise DatabaseError("Error retrieving candidate emails") from exc
     finally:
         _release_database_resources(conn, cursor)
+
+
+def record_delivery(provider_message_id: str, status: str, error_message: Optional[str] = None) -> bool:
+    """Save what the provider reports about a sent email; False when it is not ours.
+
+    Reports can repeat and arrive out of order, so a bounce is never undone by a
+    late "delivered".
+    """
+    if status not in {"delivered", "bounced"}:
+        raise ValueError(f"Unsupported delivery status: {status}")
+    with db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            UPDATE email_logs
+            SET status = CASE WHEN status = 'bounced' THEN status ELSE %s END,
+                error_message = CASE WHEN status = 'bounced' THEN error_message ELSE %s END
+            WHERE provider_message_id = %s
+            """,
+            (status, error_message[:2_000] if error_message else None, provider_message_id),
+        )
+        found = cursor.rowcount > 0
+        conn.commit()
+    return found
