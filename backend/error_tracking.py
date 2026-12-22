@@ -30,7 +30,9 @@ _DROPPED_BREADCRUMBS = frozenset({"request_logger", "subprocess"})
 CLIENT_EVENTS_PER_HOUR = 100
 _REPEAT_SECONDS = 3600
 
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# These run on text a visitor can choose, so none may take quadratic time on one
+# long run: a match starts only where the run does.
+_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/-]{8,}=*")
 _CREDENTIAL = re.compile(
@@ -41,7 +43,8 @@ _LONG_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}"
 )
 _PHONE = re.compile(r"\+\d[\d\s().-]{7,}\d|(?<!\d)\d{10,13}(?!\d)")
-_URL_QUERY = re.compile(r"(https?://[^\s?#'\"]+)[?#][^\s'\"]*")
+_URL = re.compile(r"https?://[^\s'\"]+")
+_URL_QUERY = re.compile(r"[?#].*")
 
 _client_events = RollingCount(window=_REPEAT_SECONDS, bucket=60)
 _recent_fingerprints: dict[str, float] = {}
@@ -53,7 +56,7 @@ def scrub_text(value: str) -> str:
     if not isinstance(value, str) or not value:
         return value
     value = redact_sensitive_path(value)
-    value = _URL_QUERY.sub(r"\1", value)
+    value = _URL.sub(lambda url: _URL_QUERY.sub("", url.group()), value)
     value = _JWT.sub("[jwt]", value)
     value = _EMAIL.sub("[email]", value)
     value = _BEARER.sub(r"\1[redacted]", value)
