@@ -20,7 +20,6 @@ def _bank_mcqs(count, technical=True):
 def _offline_generator(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     generator = AIQuestionGenerator()
-    monkeypatch.setattr(generator, "_get_custom_questions", lambda: [])
     monkeypatch.setattr(
         assessment_questions, "get_ai_question_generator", lambda: generator
     )

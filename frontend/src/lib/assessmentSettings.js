@@ -4,6 +4,7 @@ const DEFAULTS = Object.freeze({
   duration_minutes: 60,
   mcq_count: 10,
   mcq_difficulty: 'mixed',
+  bank_share: 100,
   scenario_count: 3,
   coding: 'optional',
   coding_difficulty: 'medium',
@@ -17,6 +18,7 @@ const DEFAULTS = Object.freeze({
 export const SETTING_LIMITS = Object.freeze({
   duration_minutes: [10, 240],
   mcq_count: [1, 30],
+  bank_share: [0, 100],
   scenario_count: [0, 5],
   technical_weight: [0, 100],
   mcq_weight: [0, 100],

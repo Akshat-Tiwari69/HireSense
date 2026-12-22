@@ -1,7 +1,7 @@
 # Database schema
 
 HireSense uses PostgreSQL (including Supabase-hosted PostgreSQL) through the
-Flask backend. The canonical contract contains exactly 16 application tables.
+Flask backend. The canonical contract contains exactly 17 application tables.
 [`database/schema_contract.py`](../database/schema_contract.py) is the
 machine-readable source of truth; this document explains its data model.
 
@@ -71,6 +71,7 @@ values.
 | `candidate_job_matches` | Per-job matching score, explanation, and review state | `id`, `candidate_id`, `job_id`, `match_score`, `skill_match_score`, `experience_match_score`, `ai_reasoning`, `status`, `matched_at`, `reviewed_by`, `reviewed_at` |
 | `audit_log` | Immutable-style staff action trail | `id`, `user_id`, `user_email`, `action`, `entity_type`, `entity_id`, `details`, `ip_address`, `created_at` |
 | `custom_question_bank` | Uploaded source file, extracted text, and parsed questions | `id`, `original_filename`, `file_path`, `questions_text`, `parsed_questions`, `uploaded_by`, `description`, `tags`, `is_active`, `created_at`, `updated_at` |
+| `question_bank_links` | The jobs and sectors a question bank is attached to; each row names one or the other | `id`, `bank_id`, `job_id`, `sector_id` |
 | `background_tasks` | Slow work queued by a request and run outside it: resume screening, bulk uploads (a parent task per archive, a child per resume), question banks and sets, role matching, AI writing help | `id`, `kind`, `status`, `priority`, `parent_id`, `subject_type`, `subject_id`, `payload`, `result`, `last_error`, `attempts`, `max_attempts`, `run_after`, `locked_by`, `heartbeat_at`, `created_by`, `created_at`, `started_at`, `finished_at`, `updated_at` |
 
 `parsed_skills`, `required_skills`, and `preferred_skills` are text fields whose
@@ -205,7 +206,7 @@ handwritten index inventory here.
 The browser never accesses these tables directly. Flask uses a direct PostgreSQL
 connection, and request authorization is enforced by the backend.
 
-All 16 tables have RLS enabled. The schema revokes public-schema, table,
+All 17 tables have RLS enabled. The schema revokes public-schema, table,
 sequence, and function access from Supabase Data API roles `anon` and
 `authenticated`. When the restricted `hiresense_app` role exists, it receives a
 `hiresense_backend_access` policy on each table and only normal DML/sequence

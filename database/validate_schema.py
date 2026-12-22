@@ -647,13 +647,49 @@ def _validate_assessment_settings(cursor, check_violation) -> None:
     cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate,))
 
 
+def _validate_question_bank_links(cursor, check_violation, unique_violation) -> None:
+    """A link names one job or one sector, once, and goes with either (migration 0007)."""
+
+    cursor.execute("INSERT INTO sectors (name) VALUES ('Linked sector') RETURNING id")
+    sector = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO job_descriptions (title, description, required_skills) "
+        "VALUES ('Linked job', 'x', '[]') RETURNING id"
+    )
+    job = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO custom_question_bank (original_filename, file_path, questions_text) "
+        "VALUES ('linked.pdf', '/dev/null', 'x') RETURNING id"
+    )
+    bank = cursor.fetchone()[0]
+    insert = "INSERT INTO question_bank_links (bank_id, job_id, sector_id) VALUES (%s, %s, %s)"
+    cursor.execute(insert, (bank, job, None))
+    cursor.execute(insert, (bank, None, sector))
+    for problem, target, error in (
+        ("a link to nothing", (None, None), check_violation),
+        ("a link to a job and a sector", (job, sector), check_violation),
+        ("the same job twice", (job, None), unique_violation),
+        ("the same sector twice", (None, sector), unique_violation),
+    ):
+        try:
+            cursor.execute(insert, (bank, *target))
+        except error:
+            continue
+        raise ValidationError(f"question_bank_links accepted {problem}")
+    cursor.execute("DELETE FROM job_descriptions WHERE id = %s", (job,))
+    cursor.execute("DELETE FROM sectors WHERE id = %s", (sector,))
+    if _query_scalar(cursor, "SELECT COUNT(*) FROM question_bank_links") != 0:
+        raise ValidationError("deleting a job or a sector left its question bank links behind")
+    cursor.execute("DELETE FROM custom_question_bank WHERE id = %s", (bank,))
+
+
 def validate_against_postgres(database_url: str, found: tuple) -> None:
     """Run the schema on real PostgreSQL.
 
     schema_postgres.sql twice (idempotence), the contract, the
     one-application-per-job rules, the background task constraints, the
-    shape of stored coding test results, the proctor verdict rules and the
-    per-assessment time limit.
+    shape of stored coding test results, the proctor verdict rules, the
+    per-assessment time limit and the question bank links.
     """
 
     try:
@@ -698,6 +734,9 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
                 cursor, errors.CheckViolation, errors.UniqueViolation
             )
             _validate_assessment_settings(cursor, errors.CheckViolation)
+            _validate_question_bank_links(
+                cursor, errors.CheckViolation, errors.UniqueViolation
+            )
 
     finally:
         cursor.execute("RESET search_path")

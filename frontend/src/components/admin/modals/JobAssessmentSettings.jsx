@@ -44,6 +44,10 @@ const ChoiceField = ({ name, label, options, settings, set }) => (
 
 const DIFFICULTIES = [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']];
 
+const bankCount = ({ mcq_count: count, bank_share: share }) => (
+  Math.floor(((parseInt(count, 10) || 0) * (parseInt(share, 10) || 0) + 50) / 100)
+);
+
 const rest = (share) => Math.min(100, Math.max(0, 100 - (parseInt(share, 10) || 0)));
 
 /** The part of the role form that sets how its assessments are run and scored (#88). */
@@ -83,6 +87,12 @@ const JobAssessmentSettings = ({ settings: value, onChange }) => {
           />
           <ChoiceField {...field} name="coding_difficulty" label="Coding difficulty" options={DIFFICULTIES} />
         </div>
+        <NumberField
+          {...field}
+          name="bank_share"
+          label="Questions from question banks (%)"
+          hint={`${bankCount(settings)} of ${parseInt(settings.mcq_count, 10) || 0} come from the banks attached to this role or its sector, and the rest are written for each candidate. Attach banks in the Questions tab.`}
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <NumberField
             {...field}

@@ -20,6 +20,11 @@ versioned; its history is in the merged pull requests.
   questions, coding exercise, score weights, recommendation thresholds and
   proctoring. An assessment keeps the settings it was scheduled with, so editing
   a role never changes one that exists. Needs database migration 0006.
+- Question banks are attached to roles or sectors, and their assessments take a
+  random sample from them, as many questions as the role asks for. An admin
+  corrects and approves the questions before a bank goes live, and sees how often
+  each one is answered correctly and how long it takes. A bank uploaded earlier
+  is used again once it is attached to a role. Needs database migration 0007.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

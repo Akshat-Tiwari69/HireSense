@@ -296,6 +296,7 @@ def start_assessment_with_token():
                     is_technical_role=is_technical_role,
                     use_ai=False,
                     settings=settings,
+                    job_id=start_result.get('job_id'),
                 )
             # A concurrent start may have stored its set first; serve that one.
             stored_questions = save_assessment_questions(assessment_id, questions)

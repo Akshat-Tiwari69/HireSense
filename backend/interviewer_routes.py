@@ -659,6 +659,7 @@ def schedule_assessment(candidate_id):
                     'job_title': applied_job_title,
                     'is_technical_role': is_technical_role,
                     'settings': settings,
+                    'job_id': selected_job_id,
                 },
                 subject=('scheduled_assessment', schedule_id),
                 created_by=interviewer_id,

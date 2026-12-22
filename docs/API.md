@@ -258,13 +258,27 @@ Use AI to polish job or sector descriptions.
 |--------|------|------|-------------|
 | `POST` | `/api/admin/question-bank/upload` | `admin` | Upload question bank (PDF/DOCX) |
 | `GET` | `/api/admin/question-bank` | `admin` | List all question banks |
-| `GET` | `/api/admin/question-bank/:qb_id` | `admin` | Get question bank with parsed questions |
+| `GET` | `/api/admin/question-bank/:qb_id` | `admin` | Get question bank with parsed questions, what each still needs, and its statistics |
+| `PUT` | `/api/admin/question-bank/:qb_id` | `admin` | Save the reviewed questions, the jobs and sectors, and whether the bank is active |
 | `DELETE` | `/api/admin/question-bank/:qb_id` | `admin` | Delete question bank |
 | `PATCH` | `/api/admin/question-bank/:qb_id/toggle` | `admin` | Toggle active/inactive status |
 
 The upload answers `202` with `data.task` (kind `question_bank`). The task's
 `result` holds the stored bank: `id`, `filename`, `questions_count`, the first
-three `parsed_questions` and `raw_text_length`.
+three `parsed_questions` and `raw_text_length`. A new bank is inactive.
+
+`PUT` accepts any of these; what the request leaves out keeps its value:
+
+| Field | Type |
+|-------|------|
+| `questions` | Up to 200 objects: `question`, `options`, `correct_answer` (an option's text), `category`, `difficulty` |
+| `job_ids`, `sector_ids` | The jobs and sectors whose new assessments use the bank |
+| `is_active` | `true` needs every question to have four different options and an answer (`400` otherwise; toggling answers `409`) |
+
+Each question from `GET` has `correct_index`, `problem` (what it still needs, or
+null) and `statistics` (`served`, `answered`, `correct_percent`,
+`average_seconds`, or null before its first use). Changing a question's text,
+options or answer starts its statistics again.
 
 ---
 
@@ -542,7 +556,8 @@ its job had when it was scheduled.
 |---------|--------|---------|
 | `duration_minutes` | 10 to 240 | 60 |
 | `mcq_count` | 1 to 30 | 10 |
-| `mcq_difficulty` | `mixed`, `easy`, `medium`, `hard` | `mixed` |
+| `mcq_difficulty` | `mixed`, `easy`, `medium`, `hard`; applies to generated questions | `mixed` |
+| `bank_share` | 0 to 100: percent of the MCQs taken from the job's question banks; the rest are generated | 100 |
 | `scenario_count` | 0 to 5; 0 leaves the section out | 3 |
 | `coding` | `optional` (whoever schedules decides), `always`, `never` | `optional` |
 | `coding_difficulty` | `easy`, `medium`, `hard` | `medium` |

@@ -121,6 +121,7 @@ application.
 | `job_matcher.py` | Rule-based + AI candidate-job matching |
 | `ai_question_generator.py` | AI-generated MCQs, coding problems, and test cases |
 | `questions_bank.py` | Static fallback question repository |
+| `question_banks.py` | Uploaded question banks: checking, attaching to jobs and sectors, sampling and statistics |
 | `email_service.py` | Dual-transport email delivery (Resend API + SMTP) |
 | `websocket_server.py` | Socket.IO server for WebRTC signaling |
 | `rate_limiter.py` | Per-endpoint request rate limiting |
@@ -186,8 +187,9 @@ falls back to deterministic logic when no key is set or a call fails. The main u
 
 3. **Question Generator** — Produces personalized MCQs, coding problems
    with test cases, and psychometric scenarios based on the intersection
-   of a candidate's skills and the job description. Blends in active custom
-   question banks and falls back to the static `questions_bank.py`.
+   of a candidate's skills and the job description. The question banks attached
+   to the job (`question_banks.py`) supply their share of the MCQs first, and
+   the static `questions_bank.py` fills in whatever generation fails to write.
 
 Admins also use AI to rewrite job descriptions (AI Enhance) and to extract
 questions from uploaded question-bank documents.

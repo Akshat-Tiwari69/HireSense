@@ -547,6 +547,25 @@ CREATE TABLE IF NOT EXISTS custom_question_bank (
 CREATE INDEX IF NOT EXISTS idx_custom_question_bank_uploaded_by
     ON custom_question_bank(uploaded_by);
 
+-- The jobs and sectors whose assessments take questions from a bank
+-- (backend/question_banks.py). A link names one job or one sector.
+CREATE TABLE IF NOT EXISTS question_bank_links (
+    id SERIAL PRIMARY KEY,
+    bank_id INTEGER NOT NULL REFERENCES custom_question_bank(id) ON DELETE CASCADE,
+    job_id INTEGER REFERENCES job_descriptions(id) ON DELETE CASCADE,
+    sector_id INTEGER REFERENCES sectors(id) ON DELETE CASCADE,
+    CONSTRAINT question_bank_links_target_check CHECK (
+        num_nonnulls(job_id, sector_id) = 1
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_question_bank_links_job_unique
+    ON question_bank_links(bank_id, job_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_question_bank_links_sector_unique
+    ON question_bank_links(bank_id, sector_id);
+CREATE INDEX IF NOT EXISTS idx_question_bank_links_job ON question_bank_links(job_id);
+CREATE INDEX IF NOT EXISTS idx_question_bank_links_sector ON question_bank_links(sector_id);
+
 
 -- ============================================================================
 -- 8. BACKGROUND TASKS
@@ -689,7 +708,7 @@ BEGIN
         'coding_submissions', 'psychometric_responses',
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
         'audit_log', 'custom_question_bank', 'background_tasks',
-        'proctoring_verdicts'
+        'proctoring_verdicts', 'question_bank_links'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN

@@ -9,15 +9,19 @@ migration 0006, and every job that never changed them.
 Weights are whole percentages. ``technical_weight`` is the technical score's
 share of the overall score (work style gets the rest) and ``mcq_weight`` the
 multiple-choice share of the technical score (coding gets the rest).
+``bank_share`` is the share of the multiple-choice questions taken from the
+question banks attached to the job; without one it changes nothing.
 """
 
 import json
 
-# Never change these: NULL rows were run and scored with them.
+# Never change a setting that scoring or timing uses: NULL rows were run and
+# scored with these.
 DEFAULT_SETTINGS = {
     "duration_minutes": 60,
     "mcq_count": 10,
     "mcq_difficulty": "mixed",
+    "bank_share": 100,
     "scenario_count": 3,
     "coding": "optional",
     "coding_difficulty": "medium",
@@ -31,6 +35,7 @@ DEFAULT_SETTINGS = {
 _RANGES = {
     "duration_minutes": (10, 240),
     "mcq_count": (1, 30),
+    "bank_share": (0, 100),
     "scenario_count": (0, 5),
     "technical_weight": (0, 100),
     "mcq_weight": (0, 100),
@@ -89,6 +94,11 @@ def validate_settings(value, current=None):
     if settings["review_threshold"] >= settings["hire_threshold"]:
         raise ValueError("review_threshold must be lower than hire_threshold")
     return settings
+
+
+def bank_question_count(settings):
+    """How many multiple-choice questions to take from the job's question banks."""
+    return (settings["mcq_count"] * settings["bank_share"] + 50) // 100
 
 
 def includes_coding(settings, requested):

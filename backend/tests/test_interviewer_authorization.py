@@ -829,6 +829,7 @@ def test_successful_invitation_preserves_schedule_response(monkeypatch, intervie
                 "job_title": "Data Analyst",
                 "is_technical_role": False,
                 "settings": DEFAULT_SETTINGS,
+                "job_id": 4,
             },
             "subject": ("scheduled_assessment", 17),
             "created_by": 7,
