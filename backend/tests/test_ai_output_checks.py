@@ -199,3 +199,24 @@ def test_enhanced_skills_keep_their_official_spelling(monkeypatch):
     result = admin_content.enhance_text("job", "engineer", "things")
     assert result["required_skills"] == "AWS, PostgreSQL, CI/CD, Internet of Things"
     assert result["preferred_skills"] == "Contract Law, iOS"
+
+
+def test_each_request_draws_its_own_subjects():
+    generator = _generator()
+    with patch.object(generator, "_generate_problem_from_api", return_value={}) as call:
+        for _ in range(20):
+            generator.generate_coding_problem(["Python"])
+    assert len({item.args[1] for item in call.call_args_list}) > 1
+
+    with patch.object(generator, "_call_openai_api", return_value="[]") as call:
+        for _ in range(20):
+            generator.generate_psychometric_scenarios("Engineer", 3)
+    assert len({item.kwargs["user_message"] for item in call.call_args_list}) > 1
+
+    with (
+        patch.object(generator, "_generate_questions_from_api", return_value=[]) as call,
+        patch.object(generator, "_get_custom_questions", return_value=[]),
+    ):
+        for _ in range(20):
+            generator.generate_mcq_questions(["Python"], count=2)
+    assert len({item.args[1] for item in call.call_args_list}) > 1
