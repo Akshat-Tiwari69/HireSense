@@ -60,6 +60,8 @@ versioned; its history is in the merged pull requests.
   `EMAIL_LOGO_URL`). Needs database migration 0012.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
+- An open page asks the server for its headers every 15 seconds while it is in
+  front, so the access log shows how long a visit lasted. No other data is sent.
 
 ### Changed
 
