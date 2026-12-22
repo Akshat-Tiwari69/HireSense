@@ -2,6 +2,7 @@
 
 import inspect
 import logging
+import re
 
 import pytest
 from flask import Flask
@@ -154,6 +155,17 @@ def test_no_unused_platform_files_or_delete_everything_scripts_return():
                      "frontend/nixpacks.toml", "frontend/server.mjs",
                      "database/delete_users.py", "database/delete_users.sql"):
         assert not (repository / leftover).exists(), leftover
+
+
+def test_no_destructive_sql_script_is_in_the_repository():
+    # The seeder's reset and the end-to-end database have their own guards
+    # (test_seed_demo.py, e2e/prepare_database.py); plain SQL files cannot have one.
+    destructive = re.compile(r"^\s*(?:TRUNCATE|DROP\s+(?:TABLE|SCHEMA|DATABASE)|DELETE\s+FROM\s+\w+\s*;)", re.I | re.M)
+    scripts = [path for path in REPOSITORY_ROOT.rglob("*.sql") if "node_modules" not in path.parts]
+
+    assert scripts
+    for path in scripts:
+        assert not destructive.search(path.read_text(encoding="utf-8")), path
 
 
 def test_development_server_disables_raw_eventlet_access_log():
