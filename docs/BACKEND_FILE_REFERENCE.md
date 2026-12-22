@@ -345,7 +345,7 @@ python scripts/run_migration.py --status
 ```
 
 Migrations live in `database/migrations` (`0001_baseline.sql` to
-`0008_revoked_sessions.sql`). Each runs once, in order, and is recorded with
+`0009_coding_drafts.sql`). Each runs once, in order, and is recorded with
 its checksum in `schema_migrations`. A database installed before migrations
 were tracked is refused.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a
@@ -410,6 +410,8 @@ Assessment lifecycle, answers, scoring, scheduling, and token access.
 | `get_saved_mcq_answers(assessment_id)` | `dict` | `{question_id: selected_answer}` |
 | `save_coding_submission(assessment_id, problem_id, language, code, test_cases_passed, total_test_cases, test_results, scoring_seconds)` | | Save a scored solution with each case's result |
 | `get_saved_coding_submission(assessment_id)` | `dict \| None` | Latest coding submission |
+| `save_code_draft(assessment_id, problem_id, language, code)` | `None` | Keep unsaved code (#106); never scored |
+| `get_code_drafts(assessment_id)` | `list[dict]` | Drafts newer than the saved solution |
 | `trusted_test_results(document, code, tests_passed, total_tests)` | `list \| None` | Per-case results, only when they match the stored code and counts |
 | `save_psychometric_response(assessment_id, question_id, trait, score, scenario_response)` | | Upsert psychometric response |
 | `get_saved_psychometric_answers(assessment_id)` | `dict` | `{question_id: selected_option_index}` |

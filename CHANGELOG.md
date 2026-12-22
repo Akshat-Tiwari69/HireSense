@@ -37,6 +37,9 @@ versioned; its history is in the merged pull requests.
   sessions) loads a page at a time and is searched, filtered and sorted by the
   server. The address keeps the tab, search and page, so reloading and the back
   button return to them. Email activity reaches past the latest 100.
+- Code a candidate has typed but not saved is also kept on the server, so they can
+  go on from another device. Drafts are never scored and are removed when the
+  assessment is finished. Needs database migration 0009.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

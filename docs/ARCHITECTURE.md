@@ -338,6 +338,7 @@ detector's WebAssembly can compile.
 | Question bank upload | 10 requests/hour |
 | Code run | 30 requests/minute |
 | Coding answer submission | 6/minute and 30/hour per assessment |
+| Coding draft | 10/minute and 240/hour per assessment |
 | Violation report | 120/minute; screenshot evidence 6/minute and 20/hour per assessment |
 | Task status | 120 requests/minute |
 | Browser error report | 10/minute, 60/hour |

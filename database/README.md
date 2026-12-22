@@ -19,6 +19,7 @@ proctoring_verdicts        email_logs
 candidate_job_matches      audit_log
 custom_question_bank       question_bank_links
 background_tasks           revoked_sessions
+coding_drafts
 ```
 
 `job_descriptions` is the historical database name for job postings. The

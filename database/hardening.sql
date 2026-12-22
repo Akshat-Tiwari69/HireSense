@@ -60,7 +60,8 @@ BEGIN
         'coding_submissions', 'psychometric_responses',
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
         'audit_log', 'custom_question_bank', 'background_tasks',
-        'proctoring_verdicts', 'question_bank_links', 'revoked_sessions'
+        'proctoring_verdicts', 'question_bank_links', 'revoked_sessions',
+        'coding_drafts'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN

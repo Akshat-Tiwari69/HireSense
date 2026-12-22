@@ -575,6 +575,62 @@ def get_saved_coding_submission(assessment_id):
         raise DatabaseError(f"Error getting saved coding submission: {str(e)}") from e
 
 
+def save_code_draft(assessment_id, problem_id, language, code):
+    """Keep the code a candidate has typed so far (#106). It is never scored."""
+    try:
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            # The lock keeps a late draft from landing after the assessment is finished.
+            _lock_active_assessment(cursor, assessment_id)
+            cursor.execute(
+                """
+                INSERT INTO coding_drafts (assessment_id, problem_id, language, code)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (assessment_id, language) DO UPDATE
+                SET problem_id = EXCLUDED.problem_id,
+                    code = EXCLUDED.code,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (assessment_id, problem_id, language, code),
+            )
+            conn.commit()
+    except AssessmentStateError:
+        raise
+    except Exception as e:
+        raise DatabaseError(f"Error saving coding draft: {str(e)}") from e
+
+
+def get_code_drafts(assessment_id):
+    """Each language's draft, newest first, without those a later saved solution replaced.
+
+    ``age_seconds`` lets a browser compare a draft with its own copy even when
+    its clock is wrong.
+    """
+    try:
+        rows = _fetch_all(
+            """
+            SELECT draft.problem_id, draft.language, draft.code,
+                   GREATEST(0, EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - draft.updated_at)))
+            FROM coding_drafts draft
+            WHERE draft.assessment_id = %s
+              AND NOT EXISTS (
+                  SELECT 1 FROM coding_submissions saved
+                  WHERE saved.assessment_id = draft.assessment_id
+                    AND saved.problem_id = draft.problem_id
+                    AND saved.submitted_at >= draft.updated_at
+              )
+            ORDER BY draft.updated_at DESC, draft.id DESC
+            """,
+            (assessment_id,),
+        )
+        return [
+            {'problem_id': row[0], 'language': row[1], 'code': row[2], 'age_seconds': float(row[3])}
+            for row in rows
+        ]
+    except Exception as e:
+        raise DatabaseError(f"Error getting coding drafts: {str(e)}") from e
+
+
 # ============================================================================
 #                          SCORE CALCULATION
 # ============================================================================
@@ -981,6 +1037,9 @@ def finalize_assessment(assessment_id):
                     ),
                 )
 
+            cursor.execute(
+                "DELETE FROM coding_drafts WHERE assessment_id = %s", (assessment_id,)
+            )
             if scheduled_assessment_id is not None:
                 cursor.execute(
                     """

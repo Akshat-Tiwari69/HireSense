@@ -452,6 +452,25 @@ The server runs the stored test cases itself; client-reported results are ignore
 
 The trait and score are looked up server-side from the stored scenario.
 
+### Coding draft
+
+```
+PUT /api/interviewee/assessment/:assessment_id/code-draft
+```
+
+Keeps code the candidate has typed but not saved, one draft per language. It is
+never scored, and finishing the assessment removes it. The page sends it every 45
+seconds while it changes and when the page is left.
+
+| Field | Type |
+|-------|------|
+| `problem_id` | number |
+| `language` | `"python"` or `"javascript"` |
+| `code` | string (max 100,000 characters, may be empty) |
+
+Resuming returns `code_drafts`, newest first: `problem_id`, `language`, `code` and
+`age_seconds`. Drafts older than the saved solution are left out.
+
 ### Run code
 
 ```

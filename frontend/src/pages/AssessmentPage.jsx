@@ -28,6 +28,7 @@ import {
 } from '../components/ui/dialog';
 import { useToast } from '../hooks/use-toast';
 import { useFaceDetection } from '../hooks/useFaceDetection';
+import useCodeDraftSync from '../hooks/useCodeDraftSync';
 import { useProctorStream } from '../hooks/useProctorStream';
 import {
   describeRunResult,
@@ -42,7 +43,7 @@ import {
   resolveAssessmentToken,
 } from '../lib/assessment';
 import { api } from '../services/api';
-import { clearCodeDraft, loadCodeDraft, saveCodeDraft } from '../lib/codeDrafts';
+import { clearCodeDraft, loadCodeDraft, mergeCodeDrafts, saveCodeDraft } from '../lib/codeDrafts';
 import {
   copiedTextOf,
   createClipboardTracker,
@@ -64,6 +65,8 @@ const ACTIVITY_REPORT_INTERVAL_MS = 10000;
 const FOCUS_LOSS_CHECK_DELAY_MS = 250;
 // Both code editors (CodeMirror and its plain fallback) carry this marker.
 const CODE_EDITOR_SELECTOR = '[data-code-editor="true"]';
+
+const NO_CODES = {};
 
 const getErrorMessage = (error, fallback) => error?.response?.data?.message || fallback;
 
@@ -101,6 +104,7 @@ const AssessmentPage = () => {
   const [language, setLanguage] = useState('python');
   const [codes, setCodes] = useState({});
   const [savedSolution, setSavedSolution] = useState(null);
+  const [serverCodes, setServerCodes] = useState(NO_CODES);
   const [output, setOutput] = useState('');
   const [isRunning, setIsRunning] = useState(false);
   const [proctoringActive, setProctoringActive] = useState(false);
@@ -165,9 +169,12 @@ const AssessmentPage = () => {
       : (problemLanguages[0] || '');
     const initialCode = savedCoding?.code || getStarterCode(availableProblem, initialLanguage);
     const initialSolution = savedCoding ? { language: initialLanguage, code: initialCode } : null;
-    // Unsaved code from this device continues the saved solution, so it wins;
-    // a draft written before a newer save elsewhere is dropped.
-    const draft = availableProblem ? loadCodeDraft(data.assessment_id, initialSolution) : null;
+    // Unsaved code continues the saved solution, so it wins; a draft written
+    // before a newer save elsewhere is dropped (the server leaves its own out).
+    const serverDrafts = data.code_drafts || [];
+    const draft = availableProblem
+      ? mergeCodeDrafts(loadCodeDraft(data.assessment_id, initialSolution), serverDrafts)
+      : null;
     const draftCodes = Object.fromEntries(
       Object.entries(draft?.codes || {}).filter(([value]) => problemLanguages.includes(value)),
     );
@@ -185,6 +192,7 @@ const AssessmentPage = () => {
     setLanguage(draftLanguage);
     setCodes(restoredCodes);
     setSavedSolution(initialSolution);
+    setServerCodes(Object.fromEntries(serverDrafts.map(({ language: value, code }) => [value, code])));
     setDraftRestored(Object.entries(draftCodes).some(([value, code]) => (
       code !== (value === initialLanguage ? initialCode : getStarterCode(availableProblem, value))
     )));
@@ -510,20 +518,31 @@ const AssessmentPage = () => {
       if (assessmentId && submitted) clearCodeDraft(assessmentId);
       return undefined;
     }
-    codeDraftRef.current = { language, codes, savedSolution };
-    const timer = window.setTimeout(() => saveCodeDraft(assessmentId, codeDraftRef.current), 300);
+    // The time of the change, not of the write: leaving an idle page must not
+    // make its old code look newer than what was typed on another device.
+    const draft = { language, codes, savedSolution };
+    const changedAt = Date.now();
+    codeDraftRef.current = () => saveCodeDraft(assessmentId, draft, changedAt);
+    const timer = window.setTimeout(codeDraftRef.current, 300);
     return () => window.clearTimeout(timer);
   }, [assessmentId, codes, isTechnical, language, savedSolution, submitted]);
 
   useEffect(() => {
     if (!assessmentId) return undefined;
     // A reload or closed tab can come before the short delay above.
-    const flushDraft = () => {
-      if (codeDraftRef.current) saveCodeDraft(assessmentId, codeDraftRef.current);
-    };
+    const flushDraft = () => codeDraftRef.current?.();
     window.addEventListener('pagehide', flushDraft);
     return () => window.removeEventListener('pagehide', flushDraft);
   }, [assessmentId]);
+
+  const draftSent = useCodeDraftSync({
+    active: Boolean(assessmentId && isTechnical && !submitted),
+    assessmentId,
+    problem,
+    codes,
+    savedSolution,
+    serverCodes,
+  });
 
   const handleLanguageChange = (nextLanguage) => {
     setCodes((values) => ({
@@ -584,6 +603,7 @@ const AssessmentPage = () => {
     if (!assessmentId || !problem || !currentCode.trim()) return false;
     setIsRunning(true);
     try {
+      await draftSent();
       await api.post(`/api/interviewee/assessment/${assessmentId}/submit-answer`, {
         type: 'coding',
         questionId: problem.id,
@@ -591,6 +611,7 @@ const AssessmentPage = () => {
         code: currentCode,
       });
       setSavedSolution({ language, code: currentCode });
+      setServerCodes(NO_CODES);
       if (!quiet) toast({ title: 'Solution saved', description: 'Your latest code is included in the assessment.' });
       return true;
     } catch (saveError) {
@@ -599,7 +620,7 @@ const AssessmentPage = () => {
     } finally {
       setIsRunning(false);
     }
-  }, [assessmentId, currentCode, language, problem, toast]);
+  }, [assessmentId, currentCode, draftSent, language, problem, toast]);
 
   const handleSubmit = useCallback(async (automatic = false) => {
     if (!assessmentId || submittingRef.current || submitted) return;

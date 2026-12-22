@@ -696,6 +696,37 @@ def _validate_revoked_sessions(cursor, unique_violation) -> None:
     raise ValidationError("revoked_sessions accepted the same session twice")
 
 
+def _validate_coding_drafts(cursor, unique_violation, check_violation) -> None:
+    """One draft per assessment and language, gone with its assessment (migration 0009)."""
+
+    cursor.execute(
+        "INSERT INTO candidates (name, email, phone, resume_path) "
+        "VALUES ('Coder', 'coder@example.invalid', '0', '/dev/null') RETURNING id"
+    )
+    candidate = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO assessments (candidate_id) VALUES (%s) RETURNING id", (candidate,)
+    )
+    assessment = cursor.fetchone()[0]
+    insert = (
+        "INSERT INTO coding_drafts (assessment_id, problem_id, language, code) "
+        "VALUES (%s, 1, %s, repeat('x', %s))"
+    )
+    cursor.execute(insert, (assessment, "python", 100_000))
+    for language, length, error, problem in (
+        ("python", 1, unique_violation, "a second draft in one language"),
+        ("javascript", 100_001, check_violation, "code past the length limit"),
+    ):
+        try:
+            cursor.execute(insert, (assessment, language, length))
+        except error:
+            continue
+        raise ValidationError(f"coding_drafts accepted {problem}")
+    cursor.execute("DELETE FROM candidates WHERE id = %s", (candidate,))
+    if _query_scalar(cursor, "SELECT COUNT(*) FROM coding_drafts") != 0:
+        raise ValidationError("deleting a candidate left its coding drafts behind")
+
+
 def validate_against_postgres(database_url: str, found: tuple) -> None:
     """Run the schema on real PostgreSQL.
 
@@ -751,6 +782,7 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
                 cursor, errors.CheckViolation, errors.UniqueViolation
             )
             _validate_revoked_sessions(cursor, errors.UniqueViolation)
+            _validate_coding_drafts(cursor, errors.UniqueViolation, errors.CheckViolation)
 
     finally:
         cursor.execute("RESET search_path")

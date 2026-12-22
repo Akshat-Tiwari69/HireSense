@@ -383,6 +383,21 @@ CREATE TABLE IF NOT EXISTS coding_submissions (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_coding_assessment_problem_unique
     ON coding_submissions(assessment_id, problem_id);
 
+-- Code typed but not saved yet, one row per assessment and language. Never
+-- scored, and removed when the assessment is finished.
+CREATE TABLE IF NOT EXISTS coding_drafts (
+    id SERIAL PRIMARY KEY,
+    assessment_id INTEGER NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+    problem_id INTEGER NOT NULL,
+    language TEXT NOT NULL,
+    code TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT coding_drafts_code_check CHECK (char_length(code) <= 100000)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_coding_drafts_assessment_language_unique
+    ON coding_drafts(assessment_id, language);
+
 COMMENT ON COLUMN coding_submissions.test_results IS
     'Each scored test case''s result, in order, with the SHA-256 of the code it describes.';
 
@@ -719,7 +734,8 @@ BEGIN
         'coding_submissions', 'psychometric_responses',
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
         'audit_log', 'custom_question_bank', 'background_tasks',
-        'proctoring_verdicts', 'question_bank_links', 'revoked_sessions'
+        'proctoring_verdicts', 'question_bank_links', 'revoked_sessions',
+        'coding_drafts'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN

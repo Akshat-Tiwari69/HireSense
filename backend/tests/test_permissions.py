@@ -107,6 +107,7 @@ PUBLIC = {
     "GET /api/health",
     "GET /api/health/metrics",
     "GET /api/health/ready",
+    "PUT /api/interviewee/assessment/<int:assessment_id>/code-draft",
     "POST /api/interviewee/assessment/<int:assessment_id>/complete",
     "GET /api/interviewee/assessment/<int:assessment_id>/remaining-time",
     "POST /api/interviewee/assessment/<int:assessment_id>/submit-answer",

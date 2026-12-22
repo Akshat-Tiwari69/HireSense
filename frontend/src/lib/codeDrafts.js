@@ -1,6 +1,7 @@
 // Unsaved code is kept on the candidate's device while they work, so a reload,
-// a closed tab or a browser crash does not lose it. Drafts are never scored:
-// only "Save solution" (or submitting) sends code to the server.
+// a closed tab or a browser crash does not lose it. The server keeps a copy for
+// other devices (hooks/useCodeDraftSync.js). Drafts are never scored: only
+// "Save solution" (or submitting) sends code for that.
 
 export const MAX_CODE_LENGTH = 100_000;
 
@@ -89,5 +90,22 @@ export const loadCodeDraft = (assessmentId, savedSolution, now = Date.now()) => 
     clearCodeDraft(assessmentId);
     return null;
   }
-  return { language: draft.language, codes: { ...draft.codes } };
+  return { language: draft.language, codes: { ...draft.codes }, savedAt: draft.savedAt };
+};
+
+// A draft reaches the server a moment after it was typed, so a copy on this
+// device that seems this much older can still be the newer one.
+const SENDING_MS = 5_000;
+
+// The code to go on with: the newer of this device's draft and the server's
+// (newest first), completed with languages only the other one has. The server
+// says how old its drafts are, so a wrong clock on the device does not matter.
+export const mergeCodeDrafts = (device, server, now = Date.now()) => {
+  const serverCodes = Object.fromEntries((server || []).map(({ language, code }) => [language, code]));
+  const newest = server?.[0];
+  if (!newest) return device;
+  if (!device) return { language: newest.language, codes: serverCodes };
+  return now - device.savedAt <= newest.age_seconds * 1000 + SENDING_MS
+    ? { language: device.language, codes: { ...serverCodes, ...device.codes } }
+    : { language: newest.language, codes: { ...device.codes, ...serverCodes } };
 };

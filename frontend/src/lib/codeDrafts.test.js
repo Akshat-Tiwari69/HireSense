@@ -4,6 +4,7 @@ import {
   MAX_CODE_LENGTH,
   clearCodeDraft,
   loadCodeDraft,
+  mergeCodeDrafts,
   saveCodeDraft,
   solutionFingerprint,
 } from './codeDrafts';
@@ -22,12 +23,32 @@ describe('code drafts', () => {
     expect(loadCodeDraft(7, saved, NOW + 60_000)).toEqual({
       language: 'javascript',
       codes: { python: 'a = 1', javascript: 'let a = 1;' },
+      savedAt: NOW,
     });
   });
 
   it('works before anything was saved', () => {
     saveCodeDraft(7, { language: 'python', codes: { python: 'x = 2' }, savedSolution: null }, NOW);
-    expect(loadCodeDraft(7, null, NOW)).toEqual({ language: 'python', codes: { python: 'x = 2' } });
+    expect(loadCodeDraft(7, null, NOW)).toEqual({ language: 'python', codes: { python: 'x = 2' }, savedAt: NOW });
+  });
+
+  it('goes on with the newer of this device and the server', () => {
+    const device = { language: 'python', codes: { python: 'device' }, savedAt: NOW - 60_000 };
+    const server = (seconds) => [
+      { language: 'python', code: 'server', age_seconds: seconds },
+      { language: 'javascript', code: 'other', age_seconds: seconds + 300 },
+    ];
+
+    expect(mergeCodeDrafts(device, server(30), NOW)).toEqual({
+      language: 'python', codes: { python: 'server', javascript: 'other' },
+    });
+    // Older, or only as much newer as sending the same code takes.
+    for (const seconds of [90, 58]) {
+      expect(mergeCodeDrafts(device, server(seconds), NOW).codes).toEqual({ python: 'device', javascript: 'other' });
+    }
+    expect(mergeCodeDrafts(null, server(30), NOW).codes.python).toBe('server');
+    expect(mergeCodeDrafts(device, [], NOW)).toBe(device);
+    expect(mergeCodeDrafts(null, undefined, NOW)).toBeNull();
   });
 
   it('drops a draft once a different solution was saved, for example on another device', () => {

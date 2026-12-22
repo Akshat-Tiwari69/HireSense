@@ -2,6 +2,10 @@ import { expect, test } from '@playwright/test';
 import { expectAccessible } from '../support/accessibility.js';
 import { signIn } from '../support/staff.js';
 
+// These sign-ins are above the 10 a minute that one address may make in a run,
+// so they come from another one.
+test.use({ extraHTTPHeaders: { 'X-Forwarded-For': '192.0.2.10' } });
+
 const MINUTE = 60_000;
 const storedToken = (page) => page.evaluate(
   () => JSON.parse(sessionStorage.getItem('hiresense.staff-session.v1') || 'null')?.token,

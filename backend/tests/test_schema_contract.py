@@ -30,6 +30,7 @@ def test_contract_lists_only_runtime_tables():
         "custom_question_bank",
         "question_bank_links",
         "revoked_sessions",
+        "coding_drafts",
         "email_logs",
         "job_descriptions",
         "mcq_responses",
