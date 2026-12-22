@@ -12,6 +12,7 @@ from typing import Any, Optional
 import ai_provider
 from ai_provider import NUMBER, STRING, list_of, nullable, object_of, one_of
 from resume_name import find_name
+from resume_redaction import blind_screening, redact
 
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,11 @@ VALID_RECOMMENDATIONS = (
 
 FACTS_SCHEMA = object_of(
     name=nullable(STRING), email=nullable(STRING), phone=nullable(STRING),
+    skills=list_of(STRING), experience_years=nullable(NUMBER),
+    education=nullable(STRING), summary=nullable(STRING),
+)
+# Blind screening: the AI is not asked who the person is.
+BLIND_FACTS_SCHEMA = object_of(
     skills=list_of(STRING), experience_years=nullable(NUMBER),
     education=nullable(STRING), summary=nullable(STRING),
 )
@@ -167,7 +173,21 @@ def _skills_in_text(text: str, known_skills: Any = ()) -> list[str]:
 
 
 class ResumeAnalyzer:
-    """Extract and evaluate resume data with deterministic local fallbacks."""
+    """Extract and evaluate resume data with deterministic local fallbacks.
+
+    ``names`` are names the applicant is known by, which blind screening hides
+    from the AI together with every other direct identifier.
+    """
+
+    def __init__(self, names: Any = ()):
+        self.names = tuple(names)
+
+    def _for_ai(self, text: str, maximum: int, parsed: Mapping[str, Any]) -> str:
+        """The start of a text as the AI may read it."""
+        text = _clean_text(text, maximum=MAX_RESUME_CHARS)
+        if blind_screening():
+            text = redact(text, (*self.names, parsed.get("name")))
+        return text[:maximum]
 
     def generate_pros_cons(
         self,
@@ -209,10 +229,8 @@ class ResumeAnalyzer:
     ) -> str:
         parsed = _mapping(parsed_data)
         requirements = _mapping(job_requirements)
-        resume_excerpt = _clean_text(
-            resume_text,
-            maximum=min(MAX_RESUME_CHARS, MAX_PROMPT_RESUME_CHARS),
-            default="No extractable resume text",
+        resume_excerpt = (
+            self._for_ai(resume_text, MAX_PROMPT_RESUME_CHARS, parsed) or "No extractable resume text"
         )
         candidate_skills = _string_list(parsed.get("skills"), limit=20, item_length=80)
         required_skills = _string_list(
@@ -222,7 +240,7 @@ class ResumeAnalyzer:
         )
         experience = _experience(parsed)
         minimum_experience = _number(requirements.get("min_experience"), maximum=80)
-        education = _single_line(parsed.get("education"), maximum=300, default="Not Specified")
+        education = self._for_ai(parsed.get("education"), 300, parsed) or "Not Specified"
         match_score = _score(parsed.get("match_score"))
         title = _single_line(requirements.get("title"), maximum=150, default="Applied position")
         department = _single_line(requirements.get("department"), maximum=100)
@@ -403,6 +421,8 @@ and areas_for_improvement (up to 3 strings). Do not penalize unrelated skills.
         if not text or not ai_provider.available():
             return fallback
 
+        blind = blind_screening()
+        contact = "" if blind else "name, email, phone, "
         try:
             payload = ai_provider.ask_json(
                 "resume_facts",
@@ -412,12 +432,12 @@ and areas_for_improvement (up to 3 strings). Do not penalize unrelated skills.
                 ),
                 f"""
 <RESUME_DATA>
-{text[:MAX_PROMPT_RESUME_CHARS]}
+{self._for_ai(text, MAX_PROMPT_RESUME_CHARS, fallback)}
 </RESUME_DATA>
-Return a JSON object with name, email, phone, skills (max 20), experience_years
+Return a JSON object with {contact}skills (max 20), experience_years
 (0-80), education, and summary. Use null or empty values when evidence is absent.
 """.strip(),
-                FACTS_SCHEMA,
+                BLIND_FACTS_SCHEMA if blind else FACTS_SCHEMA,
                 max_tokens=800,
                 temperature=0.1,
                 seed=42,
@@ -456,12 +476,13 @@ Return a JSON object with name, email, phone, skills (max 20), experience_years
         resume_text: str,
         parsed_data: Mapping[str, Any],
         job_requirements: Mapping[str, Any],
-    ) -> int:
+    ) -> tuple[int, Optional[str]]:
+        """(score, the AI's one-sentence reason), or the rules' score and None."""
         parsed = _mapping(parsed_data)
         requirements = _mapping(job_requirements)
         original_score = _score(parsed.get("match_score"))
         if not ai_provider.available():
-            return original_score
+            return original_score, None
 
         title = _single_line(requirements.get("title"), maximum=150, default="Applied position")
         required = _string_list(
@@ -470,7 +491,7 @@ Return a JSON object with name, email, phone, skills (max 20), experience_years
         candidate = _string_list(parsed.get("skills"), limit=30)
         experience = _experience(parsed)
         minimum_experience = _number(requirements.get("min_experience"), maximum=80)
-        resume_excerpt = _clean_text(resume_text, maximum=2_000, default="No resume text")
+        resume_excerpt = self._for_ai(resume_text, 2_000, parsed) or "No resume text"
         try:
             result = ai_provider.ask_json(
                 "resume_score",
@@ -493,10 +514,13 @@ Return a JSON object with reasoning (one evidence-based sentence) and match_scor
                 temperature=0.1,
                 seed=42,
             )
-            return _score(result.get("match_score"), original_score)
+            return (
+                _score(result.get("match_score"), original_score),
+                _single_line(result.get("reasoning"), maximum=400) or None,
+            )
         except Exception as exc:
             logger.warning("Resume AI scoring failed; retaining original score (%s)", type(exc).__name__)
-            return original_score
+            return original_score, None
 
 
 def analyze_resume(
@@ -504,13 +528,14 @@ def analyze_resume(
     parsed_data: Mapping[str, Any],
     job_requirements: Mapping[str, Any],
     enhance_score: bool = True,
+    names: Any = (),
 ) -> dict[str, Any]:
     """Return a stable analysis shape, using local rules when AI is unavailable."""
 
-    analyzer = ResumeAnalyzer()
+    analyzer = ResumeAnalyzer(names)
     analysis = analyzer.generate_pros_cons(resume_text, parsed_data, job_requirements)
     if enhance_score:
-        analysis["enhanced_match_score"] = analyzer.enhance_match_score(
+        analysis["enhanced_match_score"], analysis["score_reason"] = analyzer.enhance_match_score(
             resume_text, parsed_data, job_requirements
         )
     return analysis

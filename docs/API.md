@@ -594,6 +594,16 @@ puts the job back on the defaults. Staff get the complete object with every
 posting; public responses never include it. An assessment keeps the settings
 its job had when it was scheduled.
 
+They also accept `blind_review` (`true` or `false`, default `false`; staff only).
+While it is on, reviewers get `Candidate #<id>` instead of the name, no email or
+phone, and `403` for the resume, until an assessment is scheduled or the
+application is decided. Such rows have `person_hidden: true`. Admins who manage
+applications still see the person.
+
+Reviewers' candidate responses carry `screening_breakdown`: what the match score is
+made of (`rule_score`, `ai_reason`, `matched_skills`, `missing_skills`, `experience`,
+`min_experience`, `experience_gap`, `blind`), or `null` for older applications.
+
 | Setting | Values | Default |
 |---------|--------|---------|
 | `duration_minutes` | 10 to 240 | 60 |

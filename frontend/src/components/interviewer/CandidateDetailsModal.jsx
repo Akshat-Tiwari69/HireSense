@@ -23,6 +23,7 @@ import ScreeningScore from '../workspace/ScreeningScore';
 import AssessmentReview from './AssessmentReview';
 import IntegritySummary from './IntegritySummary';
 import RoleSuggestions from './RoleSuggestions';
+import ScoreBreakdown from './ScoreBreakdown';
 import StatusBadge from '../workspace/StatusBadge';
 import { describeRulesAcceptance, describeSectionScores } from '../../lib/assessment';
 import { assessmentSettings, describeScoring } from '../../lib/assessmentSettings';
@@ -167,7 +168,9 @@ const CandidateDetailsModal = ({
                   {selectedCandidate?.status && <StatusBadge status={selectedCandidate.status} />}
                 </div>
                 <DialogDescription className="mt-1 truncate">
-                  {selectedCandidate?.email || 'No email available'}
+                  {selectedCandidate?.personHidden
+                    ? 'Blind review: shown once an assessment is scheduled'
+                    : selectedCandidate?.email || 'No email available'}
                 </DialogDescription>
                 {selectedCandidate?.jobTitle ? (
                   <p className="mt-1 truncate text-sm text-slate-600">
@@ -181,7 +184,7 @@ const CandidateDetailsModal = ({
               size="sm"
               variant="outline"
               onClick={() => onDownloadResume(selectedCandidate?.id)}
-              disabled={!selectedCandidate?.id}
+              disabled={!selectedCandidate?.id || selectedCandidate.personHidden}
               className="self-start sm:self-auto"
             >
               <Download className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -224,7 +227,7 @@ const CandidateDetailsModal = ({
                     </>
                   )}
                   <div className="mt-4 border-t border-slate-200 pt-4">
-                    <p className="text-xs text-slate-600">AI recommendation</p>
+                    <p className="text-xs text-slate-600">Screening result</p>
                     <p className="mt-1 text-sm font-semibold text-slate-950">
                       {selectedCandidate.aiRecommendation || 'Not available'}
                     </p>
@@ -249,6 +252,9 @@ const CandidateDetailsModal = ({
                   </div>
                 </div>
               </div>
+              {selectedCandidate.analysisStatus !== 'pending' && selectedCandidate.scoreBreakdown ? (
+                <ScoreBreakdown breakdown={selectedCandidate.scoreBreakdown} score={matchScore} />
+              ) : null}
             </section>
 
             {otherApplications.length > 0 ? (

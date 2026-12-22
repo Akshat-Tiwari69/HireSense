@@ -21,6 +21,7 @@ const EMPTY_JOB_FORM = Object.freeze({
   salary_range: '',
   closes_at: '',
   role_complexity_level: 'intermediate',
+  blind_review: false,
   assessment_settings: assessmentSettingsForm(),
 });
 
@@ -41,6 +42,7 @@ const formFromJob = (job) => ({
   // The form shows local time; the API stores the instant.
   closes_at: isoToLocalInputValue(job.closes_at),
   role_complexity_level: job.role_complexity_level || 'intermediate',
+  blind_review: Boolean(job.blind_review),
   assessment_settings: assessmentSettingsForm(job.assessment_settings),
 });
 

@@ -2,7 +2,7 @@
 // server records it with the applicant's consent. backend/privacy_settings.py
 // holds the same value, and a backend test checks that they match: change both
 // whenever the notice's text in pages/LegalPage.jsx changes.
-export const PRIVACY_NOTICE_VERSION = '2026-12-16';
+export const PRIVACY_NOTICE_VERSION = '2026-12-22';
 
 // How long screenshots and resumes are kept, as GET /api/privacy reports them,
 // in words for the notice. 0 days means the organization keeps them until it

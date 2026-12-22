@@ -146,8 +146,8 @@ def test_a_non_numeric_score_is_not_accepted(fake_ai):
     analyzer = ResumeAnalyzer()
     parsed = {"match_score": 64}
 
-    assert analyzer.enhance_match_score("Resume", parsed, {}) == 64
-    assert analyzer.enhance_match_score("Resume", parsed, {}) == 100
+    assert analyzer.enhance_match_score("Resume", parsed, {}) == (64, None)
+    assert analyzer.enhance_match_score("Resume", parsed, {}) == (100, None)
 
 
 def test_prompt_truncates_untrusted_resume_and_labels_it_as_data(fake_ai):

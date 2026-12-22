@@ -12,6 +12,7 @@ import logging
 
 from db_config import db_connection
 from resume_analyzer import ResumeAnalyzer, analyze_resume
+from resume_redaction import blind_screening
 from resume_parser import calculate_match_score, job_skill_list, read_resume_text
 
 logger = logging.getLogger(__name__)
@@ -71,17 +72,40 @@ def job_requirements(job_id, *, open_only=False):
     }
 
 
-def screen_resume(filepath, requirements):
+def score_breakdown(parsed, requirements, rule_score, ai_reason):
+    """What the match score is made of, for staff to check it (#96).
+
+    ``rule_score`` comes from the required skills and experience alone.
+    ``ai_reason`` is the AI's reason for the final score, or None when the
+    rules' score stands.
+    """
+    held = {skill.casefold() for skill in parsed["skills"]}
+    required = requirements.get("skills", [])
+    experience = parsed["experience"] or 0
+    minimum = requirements.get("min_experience", 0) or 0
+    return {
+        "rule_score": rule_score,
+        "ai_reason": ai_reason,
+        "matched_skills": [skill for skill in required if skill.casefold() in held],
+        "missing_skills": [skill for skill in required if skill.casefold() not in held],
+        "experience": experience,
+        "min_experience": minimum,
+        "experience_gap": max(0, round(minimum - experience, 1)),
+        "blind": blind_screening(),
+    }
+
+
+def screen_resume(filepath, requirements, names=()):
     """Read the resume and assess it for the job.
 
     Returns ``{"text_found": bool, "parsed": {...}, "analysis": {...}}``. parsed
     holds name, email, phone, skills, experience, education and match_score.
     """
-    return assess_resume_text(read_resume_text(filepath), requirements)
+    return assess_resume_text(read_resume_text(filepath), requirements, names)
 
 
-def assess_resume_text(resume_text, requirements):
-    """screen_resume for text that has already been read."""
+def assess_resume_text(resume_text, requirements, names=()):
+    """screen_resume for text that has already been read. ``names`` came with the application."""
     requirements = requirements or NO_REQUIREMENTS
     parsed = {"skills": [], "experience": 0, "education": "", "name": "", "email": "", "phone": ""}
     if len(resume_text.strip()) < MIN_RESUME_TEXT_CHARS:
@@ -89,7 +113,7 @@ def assess_resume_text(resume_text, requirements):
         return {"text_found": False, "parsed": parsed, "analysis": None}
 
     try:
-        extracted = ResumeAnalyzer().extract_resume_data(
+        extracted = ResumeAnalyzer(names).extract_resume_data(
             resume_text,
             requirements.get("skills", []) + requirements.get("preferred_skills", []),
         )
@@ -108,6 +132,7 @@ def assess_resume_text(resume_text, requirements):
         requirements.get("skills", []),
         requirements.get("min_experience", 0),
     )
+    rule_score = parsed["match_score"]
 
     try:
         analysis = analyze_resume(
@@ -115,10 +140,14 @@ def assess_resume_text(resume_text, requirements):
             parsed_data=parsed,
             job_requirements=requirements,
             enhance_score=True,
+            names=(*names, parsed.get("name")),
         )
         if "enhanced_match_score" in analysis:
             parsed["match_score"] = analysis["enhanced_match_score"]
     except Exception as error:
         logger.warning("Resume analysis failed (%s)", type(error).__name__)
         analysis = dict(UNAVAILABLE_ANALYSIS)
+    parsed["screening_breakdown"] = score_breakdown(
+        parsed, requirements, rule_score, analysis.get("score_reason")
+    )
     return {"text_found": True, "parsed": parsed, "analysis": analysis}

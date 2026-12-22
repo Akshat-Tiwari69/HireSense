@@ -346,7 +346,7 @@ python scripts/run_migration.py --status
 ```
 
 Migrations live in `database/migrations` (`0001_baseline.sql` to
-`0010_ai_usage.sql`). Each runs once, in order, and is recorded with
+`0011_fair_screening.sql`). Each runs once, in order, and is recorded with
 its checksum in `schema_migrations`. A database installed before migrations
 were tracked is refused.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a

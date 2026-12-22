@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     years_experience INTEGER,
     education TEXT,
     match_score INTEGER,                    -- 0-100
-    shortlist_status TEXT,                  -- 'High Match', 'Potential', 'Reject'
+    shortlist_status TEXT,                  -- 'High Match', 'Potential', 'Needs Review'
     pros TEXT,                              -- Newline-separated strengths
     cons TEXT,                              -- Newline-separated weaknesses
     status TEXT NOT NULL DEFAULT 'pending', -- Application lifecycle state
@@ -72,14 +72,19 @@ CREATE TABLE IF NOT EXISTS candidates (
     best_match_job_id INTEGER,              -- FK added after job_descriptions table
     sector_id INTEGER REFERENCES sectors(id) ON DELETE SET NULL,
     applied_job_id INTEGER,                 -- FK added after job_descriptions table
+    screening_breakdown JSONB,              -- What match_score is made of (resume_screening.py)
     CONSTRAINT candidates_years_experience_check CHECK (
         years_experience IS NULL OR years_experience >= 0
     ),
     CONSTRAINT candidates_match_score_check CHECK (
         match_score IS NULL OR match_score BETWEEN 0 AND 100
     ),
+    CONSTRAINT candidates_screening_breakdown_check CHECK (
+        screening_breakdown IS NULL OR jsonb_typeof(screening_breakdown) = 'object'
+    ),
     CONSTRAINT candidates_shortlist_status_check CHECK (
-        shortlist_status IS NULL OR shortlist_status IN ('High Match', 'Potential', 'Reject')
+        shortlist_status IS NULL
+        OR shortlist_status IN ('High Match', 'Potential', 'Needs Review', 'Reject')
     ),
     CONSTRAINT candidates_status_check CHECK (
         status IN (
@@ -128,6 +133,7 @@ CREATE TABLE IF NOT EXISTS job_descriptions (
     max_experience INTEGER,
     role_complexity_level TEXT NOT NULL DEFAULT 'intermediate',
     assessment_settings JSONB,              -- See backend/assessment_settings.py; NULL means the defaults
+    blind_review BOOLEAN NOT NULL DEFAULT FALSE, -- Hide who applied until an assessment is scheduled
     CONSTRAINT job_descriptions_assessment_settings_check CHECK (
         assessment_settings IS NULL OR jsonb_typeof(assessment_settings) = 'object'
     ),

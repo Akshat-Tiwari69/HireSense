@@ -102,6 +102,12 @@ tabs.
 - Download the original resume (PDF/DOCX)
 - Dashboard metrics: total candidates, high match, scheduled, completed, hired
 
+### Fair screening
+- **How the score was made** on a candidate lists the required skills found and
+  missing, the experience gap and the AI's reason. A score never rejects anyone
+- A role with **Blind review** shows `Candidate #<id>` without contact details or
+  the resume until an assessment is scheduled
+
 ### Assessment Scheduling
 - Schedule an assessment at a date and time in your own time zone
 - Choose **Technical** (MCQ + Coding + Work style) or **Non-Technical**

@@ -50,6 +50,15 @@ const renderModal = (form = {}, props = {}) => render(
 );
 
 describe('JobModal posting controls', () => {
+  it('switches blind review on for the role', () => {
+    const setJobForm = vi.fn();
+    renderModal({ title: 'Analyst' }, { setJobForm });
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /blind review/i }));
+
+    expect(setJobForm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Analyst', blind_review: true }));
+  });
+
   it('exposes the canonical work mode and supported publishing fields on create', () => {
     renderModal();
 

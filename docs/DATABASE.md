@@ -58,8 +58,8 @@ values.
 | --- | --- | --- |
 | `sectors` | Organizational access scopes | `id`, `name`, `description`, `email_alias`, `created_at`, `updated_at` |
 | `users` | Staff authentication and RBAC | `id`, `email`, `password_hash`, `role`, `name`, `sector_id`, `created_at`, `updated_at` |
-| `candidates` | One application: a person (by email) applying for one job, with resume analysis and match summary | `id`, `name`, `email`, `phone`, `resume_path`, `parsed_skills`, `years_experience`, `education`, `match_score`, `shortlist_status`, `pros`, `cons`, `status`, `created_at`, `updated_at`, `best_match_job_id`, `sector_id`, `applied_job_id` |
-| `job_descriptions` | Job postings and matching requirements | `id`, `title`, `description`, `required_skills`, `min_experience`, `department`, `work_mode`, `created_at`, `updated_at`, `sector_id`, `status`, `preferred_skills`, `salary_range`, `employment_type`, `experience_level`, `closes_at`, `created_by`, `max_experience`, `role_complexity_level`, `assessment_settings` |
+| `candidates` | One application: a person (by email) applying for one job, with resume analysis and match summary | `id`, `name`, `email`, `phone`, `resume_path`, `parsed_skills`, `years_experience`, `education`, `match_score`, `shortlist_status`, `pros`, `cons`, `status`, `created_at`, `updated_at`, `best_match_job_id`, `sector_id`, `applied_job_id`, `screening_breakdown` |
+| `job_descriptions` | Job postings and matching requirements | `id`, `title`, `description`, `required_skills`, `min_experience`, `department`, `work_mode`, `created_at`, `updated_at`, `sector_id`, `status`, `preferred_skills`, `salary_range`, `employment_type`, `experience_level`, `closes_at`, `created_by`, `max_experience`, `role_complexity_level`, `assessment_settings`, `blind_review` |
 | `scheduled_assessments` | Invitation, assignment, question cache, and scheduling lifecycle | `id`, `candidate_id`, `interviewer_id`, `scheduled_time`, `status`, `created_at`, `updated_at`, `access_token_hash`, `started_at`, `is_technical_role`, `questions_data`, `job_id`, `proctor_id`, `assessment_settings` |
 | `assessments` | Candidate session, timer, scoring, and decision record | `id`, `candidate_id`, `job_id`, `technical_score`, `psychometric_score`, `overall_score`, `automated_recommendation`, `automated_rationale`, `recommended_next_step`, `final_decision`, `final_rationale`, `proctoring_violations`, `status`, `scheduled_assessment_id`, `started_at`, `completed_at`, `created_at`, `questions_data`, `time_elapsed_seconds`, `assessment_settings` |
 | `mcq_responses` | Latest answer per assessment question | `id`, `assessment_id`, `question_id`, `selected_answer`, `is_correct`, `time_spent`, `created_at` |
@@ -106,7 +106,7 @@ proctor and its hiring reviewer.
 | --- | --- |
 | `users.role` | `interviewer`, `admin`, `proctor`, `super_admin`, `sector_admin`, `recruiter` |
 | `candidates.status` | `applied`, `absence_of_details`, `pending`, `under_review`, `rejected`, `completed`, `hired` |
-| `candidates.shortlist_status` | null, `High Match`, `Potential`, `Reject` |
+| `candidates.shortlist_status` | null, `High Match`, `Potential`, `Needs Review`; `Reject` is only for the release before migration 0011 |
 | `job_descriptions.status` | `active`, `paused`, `closed`, `draft` |
 | `job_descriptions.employment_type` | `full-time`, `part-time`, `contract`, `internship` |
 | `job_descriptions.experience_level` | `junior`, `mid`, `senior`, `lead`, `principal` |

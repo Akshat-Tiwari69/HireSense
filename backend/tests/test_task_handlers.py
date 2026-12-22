@@ -70,11 +70,11 @@ def _application(monkeypatch, uploads, **overrides):
 
 
 def test_resume_analysis_saves_the_scores_on_the_application(monkeypatch, uploads):
-    resume = _application(monkeypatch, uploads)
+    resume = _application(monkeypatch, uploads, name="Asha Rao")
     screened, recorded = [], []
     monkeypatch.setattr(
         task_handlers, "screen_resume",
-        lambda path, requirements: screened.append((path, requirements["title"])) or SCREENED,
+        lambda path, requirements, names: screened.append((path, requirements["title"], names)) or SCREENED,
     )
     monkeypatch.setattr(
         task_handlers, "record_application_analysis",
@@ -85,7 +85,7 @@ def test_resume_analysis_saves_the_scores_on_the_application(monkeypatch, upload
         _task("resume_analysis", {"fill_name": True}, subject_type="candidate", subject_id=5)
     )
 
-    assert screened == [(str(resume), "Engineer")]
+    assert screened == [(str(resume), "Engineer", ("Asha Rao",))]
     ((args, kwargs),) = recorded
     assert args == (
         5, SCREENED["parsed"], "Strong backend fit.", "Python depth", "No cloud work",
@@ -96,7 +96,7 @@ def test_resume_analysis_saves_the_scores_on_the_application(monkeypatch, upload
 
 def test_resume_analysis_of_a_scan_asks_for_manual_review(monkeypatch, uploads):
     _application(monkeypatch, uploads)
-    monkeypatch.setattr(task_handlers, "screen_resume", lambda *_args: NO_TEXT)
+    monkeypatch.setattr(task_handlers, "screen_resume", lambda *_args, **_kwargs: NO_TEXT)
     recorded = []
     monkeypatch.setattr(
         task_handlers, "record_application_analysis",
@@ -146,7 +146,7 @@ def test_resume_reading_problems_retry_only_when_a_later_try_can_help(
 ):
     _application(monkeypatch, uploads)
 
-    def give_up(*_args):
+    def give_up(*_args, **_kwargs):
         raise DocumentTextError(reason)
 
     monkeypatch.setattr(task_handlers, "screen_resume", give_up)

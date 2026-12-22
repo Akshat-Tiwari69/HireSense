@@ -75,6 +75,8 @@ const asCandidate = (c) => ({
   aiMatchScore: Math.round(Number(c.match_score) || 0),
   analysisStatus: c.analysis_status || 'done',
   analysisError: c.analysis_error || null,
+  scoreBreakdown: c.screening_breakdown || null,
+  personHidden: Boolean(c.person_hidden),
   assessmentDecision: c.assessment_decision,
   assessmentScheduled: c.assessment_date || null,
   assessmentId: c.assessment_id || null,

@@ -95,7 +95,7 @@ def analyse_application(task):
 
     requirements = job_requirements(candidate.get("applied_job_id")) or NO_REQUIREMENTS
     try:
-        screening = screen_resume(resume_path, requirements)
+        screening = screen_resume(resume_path, requirements, names=(candidate.get("name"),))
     except DocumentTextError as error:
         raise _read_problem(error) from error
 

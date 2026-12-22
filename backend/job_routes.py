@@ -16,7 +16,7 @@ import audit_trail
 
 from assessment_settings import stored_settings, validate_settings
 from background_tasks import enqueue as enqueue_task
-from candidate_db import shortlist_for_score
+from candidate_db import PERSON_HIDDEN, shortlist_for_score
 from db_config import db_connection
 from document_text import SUPPORTED_SUFFIXES, DocumentTextError, read_document
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
@@ -203,6 +203,10 @@ def _validate_job_data(data, current=None, partial=False):
             None if data['sector_id'] is None
             else _positive_int(data['sector_id'], 'sector_id')
         )
+    if 'blind_review' in data:
+        if not isinstance(data['blind_review'], bool):
+            raise ValueError('blind_review must be true or false')
+        result['blind_review'] = data['blind_review']
     if 'assessment_settings' in data:
         # null puts the job back on the defaults.
         value = data['assessment_settings']
@@ -473,6 +477,25 @@ JOB_POSTINGS = ListSpec(
 )
 
 
+def _posting(job, for_staff):
+    """A job_descriptions row as the API returns it."""
+    for ts_field in ('created_at', 'updated_at', 'closes_at'):
+        if job.get(ts_field):
+            job[ts_field] = job[ts_field].isoformat()
+    # Skills as arrays for the frontend
+    job['required_skills_list'] = _parse_skills(job.get('required_skills', ''))
+    job['preferred_skills_list'] = _parse_skills(job.get('preferred_skills', ''))
+    job['required_skills'] = ', '.join(job['required_skills_list'])
+    job['preferred_skills'] = ', '.join(job['preferred_skills_list'])
+    # Applicants must not learn how they will be tested, scored and reviewed.
+    settings = job.pop('assessment_settings', None)
+    if for_staff:
+        job['assessment_settings'] = stored_settings(settings)
+    else:
+        job.pop('blind_review', None)
+    return job
+
+
 @jobs_bp.route('/postings', methods=['GET'])
 @jwt_required(optional=True)
 def get_job_postings():
@@ -509,21 +532,7 @@ def get_job_postings():
             )
             jobs = cursor.fetchall()
 
-        for job in jobs:
-            for ts_field in ('created_at', 'updated_at', 'closes_at'):
-                if job.get(ts_field):
-                    job[ts_field] = job[ts_field].isoformat()
-            # Parse skills into arrays for frontend
-            job['required_skills_list'] = _parse_skills(job.get('required_skills', ''))
-            job['preferred_skills_list'] = _parse_skills(job.get('preferred_skills', ''))
-            job['required_skills'] = ', '.join(job['required_skills_list'])
-            job['preferred_skills'] = ', '.join(job['preferred_skills_list'])
-            # Applicants must not learn how they will be tested and scored.
-            settings = job.pop('assessment_settings', None)
-            if is_job_staff:
-                job['assessment_settings'] = stored_settings(settings)
-
-        return jsonify(list_response(jobs, total, query))
+        return jsonify(list_response([_posting(job, is_job_staff) for job in jobs], total, query))
     except ValueError as exc:
         return jsonify({'status': 'error', 'message': str(exc)}), 400
     except PermissionError as exc:
@@ -575,8 +584,9 @@ def create_job_posting():
                 INSERT INTO job_descriptions
                 (title, description, required_skills, preferred_skills, min_experience, max_experience,
                  department, work_mode, sector_id, status, employment_type, experience_level,
-                 salary_range, closes_at, created_by, role_complexity_level, assessment_settings)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 salary_range, closes_at, created_by, role_complexity_level, assessment_settings,
+                 blind_review)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
             """, (
                 data['title'], data.get('description', ''), data['required_skills'],
@@ -586,7 +596,7 @@ def create_job_posting():
                 data.get('employment_type', 'full-time'), data.get('experience_level', 'mid'),
                 data.get('salary_range', ''), data.get('closes_at'), creator_id,
                 data.get('role_complexity_level', 'intermediate'),
-                data.get('assessment_settings'),
+                data.get('assessment_settings'), data.get('blind_review', False),
             ))
             job_id = cursor.fetchone()[0]
             audit_trail.record(
@@ -776,14 +786,7 @@ def get_job_posting_detail(job_id):
         elif not _is_job_open(job):
             return jsonify({'status': 'error', 'message': 'Job not found'}), 404
 
-        for ts_field in ('created_at', 'updated_at', 'closes_at'):
-            if job.get(ts_field):
-                job[ts_field] = job[ts_field].isoformat()
-        job['required_skills_list'] = _parse_skills(job.get('required_skills', ''))
-        job['preferred_skills_list'] = _parse_skills(job.get('preferred_skills', ''))
-        job['required_skills'] = ', '.join(job['required_skills_list'])
-        job['preferred_skills'] = ', '.join(job['preferred_skills_list'])
-        return jsonify({'status': 'success', 'data': job})
+        return jsonify({'status': 'success', 'data': _posting(job, can(claims, 'jobs:write'))})
     except PermissionError as exc:
         return jsonify({'status': 'error', 'message': str(exc)}), 403
     except Exception:
@@ -813,7 +816,7 @@ def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
         cursor = conn.cursor(cursor_factory=RealDictCursor)
         cursor.execute(
             """
-            SELECT id, parsed_skills, years_experience,
+            SELECT id, name, parsed_skills, years_experience,
                    education, resume_path, sector_id, updated_at
             FROM candidates WHERE id = %s
             """,
@@ -846,7 +849,9 @@ def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
     resume_text = _extract_resume_text(candidate.get('resume_path'), candidate_id)
 
     from job_matcher import match_candidate_to_jobs
-    matches = match_candidate_to_jobs(skills, experience, education, resume_text, jobs)
+    matches = match_candidate_to_jobs(
+        skills, experience, education, resume_text, jobs, names=(candidate.get('name'),)
+    )
 
     allowed_job_ids = {int(job['id']) for job in jobs}
     job_versions = {int(job['id']): job.get('updated_at') for job in jobs}
@@ -1270,11 +1275,12 @@ def get_job_candidates(job_id):
             _assert_sector_access(job.get('sector_id'), claims, 'jobs')
             # job_application_id is the person's application for this job, if any:
             # their own, or the one a confirmed suggestion created.
-            cursor.execute("""
+            cursor.execute(f"""
                 SELECT m.*, c.name, c.email, c.phone, c.status as candidate_status,
                        c.parsed_skills, c.years_experience, c.education,
                        c.applied_job_id, applied_job.title AS applied_job_title,
-                       job_application.id AS job_application_id
+                       job_application.id AS job_application_id,
+                       {PERSON_HIDDEN} AS person_hidden
                 FROM candidate_job_matches m
                 JOIN candidates c ON m.candidate_id = c.id
                 LEFT JOIN job_descriptions applied_job
@@ -1287,7 +1293,10 @@ def get_job_candidates(job_id):
                 ORDER BY m.match_score DESC
             """, (job_id, scoped_sector, scoped_sector))
             candidates = cursor.fetchall()
+        sees_everyone = can(claims, 'candidates:manage')
         for c in candidates:
+            if c.pop('person_hidden') and not sees_everyone:
+                c.update(name=f"Candidate #{c['candidate_id']}", email=None, phone=None)
             if c.get('matched_at'):
                 c['matched_at'] = c['matched_at'].isoformat()
             if c.get('reviewed_at'):

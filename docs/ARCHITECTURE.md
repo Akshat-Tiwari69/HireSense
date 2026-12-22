@@ -193,7 +193,13 @@ test suite runs the same set against the local rules. The main uses are:
 1. **Resume Analyzer** — Evaluates candidate resumes against job
    requirements. Generates structured analysis with pros, cons,
    recommendation tier, and confidence score. Falls back to rule-based
-   analysis when the API is unavailable.
+   analysis when the API is unavailable. The AI never sees who the applicant
+   is: `resume_redaction.py` first removes the name, contact details, address,
+   date of birth, gender and similar (`AI_BLIND_SCREENING=false` turns that
+   off). It finds direct identifiers, not every hint, such as a college name.
+   `test_blind_screening.py` checks that swapping the person changes neither
+   the requests nor the score. A low score is `Needs Review`, never a rejection,
+   and `screening_breakdown` keeps what the score is made of.
 
 2. **Job Matcher** — Computes rule-based skill and experience match scores,
    then uses AI to re-rank the top 5 matches with reasoning.

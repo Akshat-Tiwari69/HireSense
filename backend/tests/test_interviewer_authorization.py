@@ -356,6 +356,7 @@ def test_candidate_details_list_the_person_s_other_applications_in_scope(
             "applied_job_title": "Backend Engineer",
             "pros": None,
             "cons": None,
+            "person_hidden": False,
         },
     )
     monkeypatch.setattr(

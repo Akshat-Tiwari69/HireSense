@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from itertools import groupby
 from typing import Optional
 
 # The name is at the very top; anything further down is other content.
@@ -136,3 +137,37 @@ def find_name(resume_text: str) -> Optional[str]:
             # a later line would be a job title or an address, not the name.
             return None
     return None
+
+
+def is_common_word(word: str) -> bool:
+    """Whether a word belongs to headings, job titles or skills rather than names."""
+    return _plain(word) in _NOT_NAME_WORDS
+
+
+def header_names(resume_text: str) -> list[str]:
+    """Everything in the first lines that could be a name, for when find_name is not sure.
+
+    Too much rather than too little: it is used to hide names, never to show one.
+    """
+    found = []
+    lines = [line.strip()[:MAX_LINE_CHARS] for line in resume_text.splitlines() if line.strip()][:MAX_LINES]
+    for line in lines:
+        label = _NAME_LABEL.match(line)
+        if label:
+            line = line[label.end():]
+        elif _is_section_heading(line):
+            break
+        elif ":" in line and all(map(is_common_word, line.partition(":")[0].split())):
+            break  # "Skills: Flask, Redis" holds no names
+        for part in _SEPARATORS.split(_CONTACT.sub(" ", line)):
+            words = part.split()
+            # Every run of name-like words, as in "Rahul Kumar Backend Developer".
+            for name_like, run in groupby(words, key=_is_name_word):
+                run = list(run)
+                if not name_like or not any(len(_plain(word)) > 1 for word in run):
+                    continue
+                capitals = not any(word.islower() and _plain(word) not in _PARTICLES for word in run)
+                # One word alone may be a name, but "B.Tech" is not.
+                if (len(run) == len(words) == 1 and "." not in run[0][:-1]) or (2 <= len(run) <= 5 and capitals):
+                    found.append(" ".join(run))
+    return found

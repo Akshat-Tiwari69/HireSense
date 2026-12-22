@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 
 import ai_provider
 from ai_provider import INTEGER, NUMBER, STRING, list_of, object_of
+from resume_redaction import blind_screening, redact
 
 logger = logging.getLogger(__name__)
 
@@ -39,10 +40,12 @@ class JobMatcher:
         candidate_education: str,
         resume_text: str,
         active_jobs: List[Dict],
+        names=(),
     ) -> List[Dict]:
         """
         Match a candidate against a list of active job postings.
 
+        ``names`` are hidden from the AI when screening is blind.
         Returns a list of dicts sorted by match_score DESC:
         [
             {
@@ -84,6 +87,7 @@ class JobMatcher:
                     candidate_education,
                     resume_text,
                     [m["job"] for m in top_matches],
+                    names,
                 )
                 # Merge AI scores
                 valid_job_ids = {m["job"]["id"] for m in top_matches}
@@ -230,8 +234,12 @@ class JobMatcher:
         candidate_education: str,
         resume_text: str,
         jobs: List[Dict],
+        names=(),
     ) -> List[Dict]:
-        """Use GPT to rerank the top job matches with reasoning."""
+        """Use the AI to rerank the top job matches with reasoning."""
+        if blind_screening():
+            resume_text = redact(resume_text, names)
+            candidate_education = redact(candidate_education, names)
         jobs_desc = "\n".join(
             f"JOB #{j['id']}: {j.get('title','')} | "
             f"Required: {j.get('required_skills','')} | "
@@ -370,9 +378,9 @@ Consider:
         return validated
 
 def match_candidate_to_jobs(candidate_skills, candidate_experience,
-                            candidate_education, resume_text, active_jobs):
+                            candidate_education, resume_text, active_jobs, names=()):
     """Convenience wrapper."""
     return JobMatcher().match_candidate_to_jobs(
         candidate_skills, candidate_experience, candidate_education,
-        resume_text, active_jobs
+        resume_text, active_jobs, names
     )

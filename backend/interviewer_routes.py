@@ -20,6 +20,7 @@ from candidate_db import (
     attach_other_applications,
     get_application_job_title,
     get_candidate_by_id,
+    hide_person,
     list_interviewer_candidates,
 )
 from assessment_questions import section_outline
@@ -304,6 +305,8 @@ def get_candidate_details(candidate_id):
                 'message': 'Candidate not found'
             }), 404
         
+        if candidate['person_hidden']:
+            hide_person(candidate)
         candidate.pop('resume_path', None)
 
         # Ensure pros/cons are always lists
@@ -358,6 +361,12 @@ def download_resume(candidate_id):
                 'message': 'Candidate not found'
             }), 404
         
+        if candidate.get('person_hidden'):
+            return jsonify({
+                'status': 'error',
+                'message': 'This role hides who applied. The resume opens once an assessment is scheduled.'
+            }), 403
+
         resume_path = candidate.get('resume_path')
         if not resume_path:
             # data_retention.py empties resume_path when it deletes the file (#81).

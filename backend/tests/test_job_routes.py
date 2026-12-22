@@ -480,7 +480,7 @@ def test_matching_task_is_sector_scoped_and_refreshes_stale_automatic_rows(monke
     monkeypatch.setattr(
         job_matcher,
         "match_candidate_to_jobs",
-        lambda *args: [
+        lambda *args, **_kwargs: [
             {
                 "job_id": 10,
                 "match_score": 88,
