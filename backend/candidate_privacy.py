@@ -34,6 +34,7 @@ import audit_trail
 from db_config import db_connection
 from session_integrity import violation_screenshot_file
 from storage_config import remove_stored_upload, stored_upload_file
+from public_errors import InputError
 
 EXPORT_FORMAT = "hiresense-candidate-export/1"
 # What a bulk upload's results show for a file whose candidate was erased.
@@ -60,7 +61,7 @@ candidates. Staff are not named.
 """
 
 
-class ConfirmationMismatch(ValueError):
+class ConfirmationMismatch(InputError):
     """The email typed to confirm an erase is not the candidate's."""
 
 

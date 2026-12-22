@@ -25,6 +25,7 @@ from candidate_db import (
 )
 from db_config import db_connection
 from user_db import DatabaseError
+from public_errors import InputError, public_message
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ DUPLICATE_APPLICATION_MESSAGE = (
 )
 
 
-class UploadValidationError(ValueError):
+class UploadValidationError(InputError):
     """Raised when uploaded resume bytes do not match a safe PDF/DOCX file."""
 
 
@@ -234,7 +235,7 @@ def upload_resume():
             request.form.get('phone'), "Phone", MAX_PHONE_LENGTH
         )
     except UploadValidationError as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 400
+        return jsonify({"status": "error", "message": public_message(exc)}), 400
 
     # The application is stored before the resume is read, so the applicant
     # gives the email address the team will use.
@@ -284,7 +285,7 @@ def upload_resume():
         _validate_resume_file(filepath, extension)
     except UploadValidationError as exc:
         _delete_file(filepath)
-        return jsonify({"status": "error", "message": str(exc)}), 400
+        return jsonify({"status": "error", "message": public_message(exc)}), 400
 
     job_id = selected_job_info['id']
     try:

@@ -26,6 +26,7 @@ from password_reset import (
     reset_with_token,
     send_reset_link,
 )
+from public_errors import public_message
 
 logger = logging.getLogger(__name__)
 
@@ -85,9 +86,9 @@ def reset_password():
             data.get('token'), data['password'], secret=current_app.config['JWT_SECRET_KEY']
         )
     except DemoAccountRefused as error:
-        return _error(str(error), 403)
+        return _error(public_message(error), 403)
     except PasswordChangeRefused as error:
-        return _error(str(error), 400)
+        return _error(public_message(error), 400)
     except Exception:
         logger.exception('[AUTH] Password reset failed')
         return _error('Could not change the password. Please try again.', 500)
@@ -112,10 +113,10 @@ def change_password():
     try:
         user = change_own_password(user_id, current, data['new_password'])
     except DemoAccountRefused as error:
-        return _error(str(error), 403)
+        return _error(public_message(error), 403)
     except PasswordChangeRefused as error:
         # Not 401: a wrong current password must not end the session it came from.
-        return _error(str(error), 400)
+        return _error(public_message(error), 400)
     except Exception:
         logger.exception('[AUTH] Password change failed for user %s', user_id)
         return _error('Could not change the password. Please try again.', 500)

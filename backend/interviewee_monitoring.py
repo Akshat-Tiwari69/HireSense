@@ -20,6 +20,7 @@ from assessment_db import (
 )
 from proctoring_db import record_proctoring_violation_with_count
 from storage_config import get_upload_subdirectory
+from public_errors import InputError, public_message
 
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,7 @@ def _parse_json_object():
 
 def _decode_screenshot(screenshot_data):
     if not isinstance(screenshot_data, str) or not screenshot_data:
-        raise ValueError("screenshot must be a base64 image string")
+        raise InputError("screenshot must be a base64 image string")
 
     match = SCREENSHOT_DATA_PATTERN.fullmatch(screenshot_data)
     if match:
@@ -69,15 +70,15 @@ def _decode_screenshot(screenshot_data):
 
     # Reject oversized input before allocating the decoded byte buffer.
     if len(encoded) > ((MAX_SCREENSHOT_BYTES + 2) // 3) * 4 + 4:
-        raise ValueError("screenshot must not exceed 300 KB")
+        raise InputError("screenshot must not exceed 300 KB")
     try:
         image_bytes = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise ValueError("screenshot is not valid base64") from exc
+        raise InputError("screenshot is not valid base64") from exc
     if not image_bytes:
-        raise ValueError("screenshot image is empty")
+        raise InputError("screenshot image is empty")
     if len(image_bytes) > MAX_SCREENSHOT_BYTES:
-        raise ValueError("screenshot must not exceed 300 KB")
+        raise InputError("screenshot must not exceed 300 KB")
 
     if image_bytes.startswith(b"\xff\xd8\xff"):
         detected_extension = "jpg"
@@ -90,9 +91,9 @@ def _decode_screenshot(screenshot_data):
     ):
         detected_extension = "webp"
     else:
-        raise ValueError("screenshot must be a supported image")
+        raise InputError("screenshot must be a supported image")
     if extension != detected_extension:
-        raise ValueError("screenshot image format does not match its data")
+        raise InputError("screenshot image format does not match its data")
     return image_bytes, detected_extension
 
 
@@ -174,7 +175,7 @@ def report_violation(assessment_id):
             try:
                 image_bytes, extension = _decode_screenshot(screenshot_data)
             except ValueError as exc:
-                return jsonify({"status": "error", "message": str(exc)}), 400
+                return jsonify({"status": "error", "message": public_message(exc)}), 400
             try:
                 screenshot_storage_path, screenshot_path = _save_screenshot(
                     assessment_id, image_bytes, extension

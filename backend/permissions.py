@@ -14,6 +14,7 @@ from functools import wraps
 
 from flask import jsonify
 from flask_jwt_extended import get_jwt, jwt_required
+from public_errors import AccessRefused, public_message
 
 
 # Permission -> what it allows, in the order docs/ROLES.md lists them.
@@ -81,7 +82,7 @@ PRIVILEGED_ROLES = frozenset({'admin', 'super_admin'})
 SECTOR_SCOPED_ROLES = frozenset({'sector_admin', 'recruiter'})
 
 
-class SectorScopeError(PermissionError):
+class SectorScopeError(AccessRefused):
     """A sector-scoped account has no usable sector."""
 
 
@@ -128,7 +129,7 @@ def require_permission(permission):
             try:
                 sector_scope(claims)
             except SectorScopeError as exc:
-                return jsonify({'status': 'error', 'message': str(exc)}), 403
+                return jsonify({'status': 'error', 'message': public_message(exc)}), 403
             return function(*args, **kwargs)
 
         check_permission.required_permission = permission

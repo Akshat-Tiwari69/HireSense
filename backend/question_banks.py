@@ -18,6 +18,7 @@ import json
 from db_config import db_connection
 from mcq_answers import resolve_correct_index
 from questions_bank import shuffled
+from public_errors import InputError
 
 MAX_QUESTIONS = 200
 MAX_LINKS = 500
@@ -75,10 +76,10 @@ def _text(item, name, number):
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise ValueError(f"Question {number}: {name} must be text")
+        raise InputError(f"Question {number}: {name} must be text")
     value = value.replace("\x00", "").strip()
     if len(value) > _TEXT_LIMITS[name]:
-        raise ValueError(
+        raise InputError(
             f"Question {number}: {name} must be at most {_TEXT_LIMITS[name]:,} characters"
         )
     return value
@@ -90,26 +91,26 @@ def validate_questions(value):
     Unfinished questions are kept: only an active bank needs all of them complete.
     """
     if not isinstance(value, list):
-        raise ValueError("questions must be a list")
+        raise InputError("questions must be a list")
     if len(value) > MAX_QUESTIONS:
-        raise ValueError(f"A question bank holds at most {MAX_QUESTIONS} questions")
+        raise InputError(f"A question bank holds at most {MAX_QUESTIONS} questions")
     questions = []
     for number, item in enumerate(value, start=1):
         if not isinstance(item, dict):
-            raise ValueError(f"Question {number} must be an object")
+            raise InputError(f"Question {number} must be an object")
         options = item.get("options")
         if options is not None:
             if not isinstance(options, list) or len(options) > 20 or not all(
                 isinstance(option, str) and len(option) <= _OPTION_LIMIT for option in options
             ):
-                raise ValueError(
+                raise InputError(
                     f"Question {number}: options must be a list of texts "
                     f"of at most {_OPTION_LIMIT} characters"
                 )
             options = [option.replace("\x00", "").strip() for option in options]
         difficulty = item.get("difficulty") or "medium"
         if difficulty not in _DIFFICULTIES:
-            raise ValueError(
+            raise InputError(
                 f"Question {number}: difficulty must be one of: {', '.join(_DIFFICULTIES)}"
             )
         questions.append({
@@ -127,7 +128,7 @@ def validate_ids(value, name):
         isinstance(item, int) and not isinstance(item, bool) and 0 < item < 2**31
         for item in value
     ):
-        raise ValueError(f"{name} must be a list of ids")
+        raise InputError(f"{name} must be a list of ids")
     return sorted(set(value))
 
 
@@ -171,7 +172,7 @@ def replace_links(cursor, bank_id, job_ids, sector_ids):
         # The locks keep a role or sector from being deleted before the links are saved.
         cursor.execute(f"SELECT id FROM {table} WHERE id = ANY(%s) FOR KEY SHARE", (ids,))
         if len(cursor.fetchall()) != len(ids):
-            raise ValueError(f"A chosen {name} no longer exists. Reload and try again.")
+            raise InputError(f"A chosen {name} no longer exists. Reload and try again.")
     cursor.execute("DELETE FROM question_bank_links WHERE bank_id = %s", (bank_id,))
     cursor.execute(
         """

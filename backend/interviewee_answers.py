@@ -31,6 +31,7 @@ from code_runner_turns import RunnerTurnBusy, runner_turn
 from demo_mode import demo_mode_enabled
 from mcq_answers import resolve_correct_letter
 from questions_bank import get_starter_function_name, normalize_starter_code
+from public_errors import InputError, public_message
 
 
 def _check_assessment_token(
@@ -62,25 +63,25 @@ class CodeEvaluationUnavailable(RuntimeError):
 
 def _positive_integer(value, field_name):
     if isinstance(value, bool):
-        raise ValueError(f"{field_name} must be an integer")
+        raise InputError(f"{field_name} must be an integer")
     try:
         parsed = int(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field_name} must be an integer") from exc
+        raise InputError(f"{field_name} must be an integer") from exc
     if parsed <= 0:
-        raise ValueError(f"{field_name} must be greater than zero")
+        raise InputError(f"{field_name} must be greater than zero")
     return parsed
 
 
 def _non_negative_integer(value, field_name):
     if isinstance(value, bool):
-        raise ValueError(f"{field_name} must be an integer")
+        raise InputError(f"{field_name} must be an integer")
     try:
         parsed = int(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field_name} must be an integer") from exc
+        raise InputError(f"{field_name} must be an integer") from exc
     if parsed < 0:
-        raise ValueError(f"{field_name} cannot be negative")
+        raise InputError(f"{field_name} cannot be negative")
     return parsed
 
 
@@ -100,7 +101,7 @@ def _psychometric_option_score(selected_option, optimal_choice):
     try:
         optimal_index = int(optimal_choice)
     except (TypeError, ValueError) as exc:
-        raise ValueError("Psychometric scoring data is invalid") from exc
+        raise InputError("Psychometric scoring data is invalid") from exc
     # psychometric_responses.score is constrained to the 1-10 scale; 0 is rejected.
     return 10 if selected_option == optimal_index else 1
 
@@ -274,9 +275,9 @@ def submit_answer(assessment_id):
         return jsonify({'status': 'error', 'message': 'Invalid answer type'}), 400
 
     except AssessmentStateError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 409
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 409
     except (TypeError, ValueError) as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception:
         logger.exception("Failed to save answer for assessment %s", assessment_id)
         return jsonify({'status': 'error', 'message': 'Failed to save answer'}), 500
@@ -318,9 +319,9 @@ def keep_code_draft(assessment_id):
         save_code_draft(assessment_id, problem_id, language, code)
         return jsonify({'status': 'success'}), 200
     except AssessmentStateError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 409
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 409
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception:
         logger.exception("Failed to keep a coding draft for assessment %s", assessment_id)
         return jsonify({'status': 'error', 'message': 'Failed to keep the draft'}), 500
@@ -354,7 +355,7 @@ def complete_assessment(assessment_id):
         }), 200
 
     except AssessmentStateError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 409
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 409
     except Exception as e:
         logger.error(f"Assessment {assessment_id}: FAILED to complete — {str(e)}", exc_info=True)
         return jsonify({'status': 'error', 'message': 'Failed to complete assessment'}), 500
@@ -408,7 +409,7 @@ def run_code():
             data.get('test_case_index'), 'test_case_index'
         )
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
 
     assessment_id = assessment_record.get('assessment_id')
     stored_questions = get_assessment_questions(assessment_id) if assessment_id else None

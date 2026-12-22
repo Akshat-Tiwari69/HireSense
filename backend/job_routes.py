@@ -26,6 +26,7 @@ from listing import (
 from permissions import can, require_permission, sector_scope
 from storage_config import get_upload_root
 from psycopg2.extras import RealDictCursor
+from public_errors import AccessRefused, InputError, PublicError, public_message
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ WORK_MODE_ALIASES = {
 }
 
 
-class ConcurrentJobChangeError(RuntimeError):
+class ConcurrentJobChangeError(PublicError, RuntimeError):
     """Raised when matching inputs change while scores are being calculated."""
 
 
@@ -65,13 +66,13 @@ def _positive_int(value, field_name):
     if isinstance(value, bool) or (
         isinstance(value, float) and not value.is_integer()
     ):
-        raise ValueError(f'{field_name} must be an integer')
+        raise InputError(f'{field_name} must be an integer')
     try:
         parsed = int(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f'{field_name} must be an integer') from exc
+        raise InputError(f'{field_name} must be an integer') from exc
     if parsed <= 0:
-        raise ValueError(f'{field_name} must be greater than zero')
+        raise InputError(f'{field_name} must be greater than zero')
     return parsed
 
 
@@ -79,28 +80,28 @@ def _non_negative_int(value, field_name, maximum=80):
     if isinstance(value, bool) or (
         isinstance(value, float) and not value.is_integer()
     ):
-        raise ValueError(f'{field_name} must be an integer')
+        raise InputError(f'{field_name} must be an integer')
     try:
         parsed = int(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f'{field_name} must be an integer') from exc
+        raise InputError(f'{field_name} must be an integer') from exc
     if not 0 <= parsed <= maximum:
-        raise ValueError(f'{field_name} must be between 0 and {maximum}')
+        raise InputError(f'{field_name} must be between 0 and {maximum}')
     return parsed
 
 
 def _clean_text(value, field_name, maximum, required=False):
     if value is None:
         if required:
-            raise ValueError(f'{field_name} is required')
+            raise InputError(f'{field_name} is required')
         return ''
     if not isinstance(value, str):
-        raise ValueError(f'{field_name} must be a string')
+        raise InputError(f'{field_name} must be a string')
     cleaned = value.strip()
     if required and not cleaned:
-        raise ValueError(f'{field_name} is required')
+        raise InputError(f'{field_name} is required')
     if len(cleaned) > maximum:
-        raise ValueError(f'{field_name} cannot exceed {maximum} characters')
+        raise InputError(f'{field_name} cannot exceed {maximum} characters')
     return cleaned
 
 
@@ -110,31 +111,31 @@ def _normalise_skills(value, field_name, required=False):
         str(skill).strip() for skill in skills if str(skill).strip()
     ))
     if required and not cleaned:
-        raise ValueError(f'{field_name} must contain at least one skill')
+        raise InputError(f'{field_name} must contain at least one skill')
     if len(cleaned) > 100:
-        raise ValueError(f'{field_name} cannot contain more than 100 skills')
+        raise InputError(f'{field_name} cannot contain more than 100 skills')
     if any(len(skill) > 100 for skill in cleaned):
-        raise ValueError(f'Each {field_name} entry must be 100 characters or fewer')
+        raise InputError(f'Each {field_name} entry must be 100 characters or fewer')
     return json.dumps(cleaned)
 
 
 def _normalise_work_mode(value):
     if not isinstance(value, str):
-        raise ValueError('work_mode must be a string')
+        raise InputError('work_mode must be a string')
     key = ' '.join(value.strip().lower().replace('_', ' ').replace('-', ' ').split())
     try:
         return WORK_MODE_ALIASES[key]
     except KeyError as exc:
-        raise ValueError(
+        raise InputError(
             f'work_mode must be one of: {", ".join(WORK_MODES)}'
         ) from exc
 
 
 def _validate_job_data(data, current=None, partial=False):
     if not isinstance(data, dict):
-        raise ValueError('A JSON request body is required')
+        raise InputError('A JSON request body is required')
     if 'location' in data:
-        raise ValueError('location is no longer supported; use work_mode')
+        raise InputError('location is no longer supported; use work_mode')
     current = dict(current or {})
     result = {}
 
@@ -182,7 +183,7 @@ def _validate_job_data(data, current=None, partial=False):
     merged_min = result.get('min_experience', current.get('min_experience') or 0)
     merged_max = result.get('max_experience', current.get('max_experience'))
     if merged_max is not None and int(merged_max) < int(merged_min):
-        raise ValueError('max_experience cannot be less than min_experience')
+        raise InputError('max_experience cannot be less than min_experience')
 
     enum_fields = {
         'status': (JOB_STATUSES, 'active'),
@@ -193,7 +194,7 @@ def _validate_job_data(data, current=None, partial=False):
         if field in data or not partial:
             value = str(data.get(field, default)).strip().lower()
             if value not in allowed:
-                raise ValueError(
+                raise InputError(
                     f'{field} must be one of: {", ".join(sorted(allowed))}'
                 )
             result[field] = value
@@ -205,7 +206,7 @@ def _validate_job_data(data, current=None, partial=False):
         )
     if 'blind_review' in data:
         if not isinstance(data['blind_review'], bool):
-            raise ValueError('blind_review must be true or false')
+            raise InputError('blind_review must be true or false')
         result['blind_review'] = data['blind_review']
     if 'assessment_settings' in data:
         # null puts the job back on the defaults.
@@ -219,7 +220,7 @@ def _validate_job_data(data, current=None, partial=False):
         if value in (None, ''):
             result['closes_at'] = None
         elif not isinstance(value, str):
-            raise ValueError('closes_at must be an ISO datetime string')
+            raise InputError('closes_at must be an ISO datetime string')
         else:
             result['closes_at'] = _parse_datetime(value, 'closes_at')
 
@@ -229,7 +230,7 @@ def _validate_job_data(data, current=None, partial=False):
         closes_at = _parse_datetime(merged_closes_at, 'closes_at')
         now = datetime.now(timezone.utc)
         if closes_at <= now:
-            raise ValueError('An active job must have a future closes_at value')
+            raise InputError('An active job must have a future closes_at value')
 
     return result
 
@@ -238,11 +239,11 @@ def _parse_datetime(value, field_name):
     try:
         return parse_client_datetime(value)
     except NaiveDatetimeError as exc:
-        raise ValueError(
+        raise InputError(
             f'{field_name} must include a UTC offset, such as 2026-12-31T18:30:00Z'
         ) from exc
     except (TypeError, ValueError) as exc:
-        raise ValueError(f'{field_name} must be an ISO datetime string') from exc
+        raise InputError(f'{field_name} must be an ISO datetime string') from exc
 
 
 def _is_job_open(job):
@@ -263,7 +264,7 @@ def _is_job_open(job):
 def _assert_sector_access(entity_sector_id, claims, entity_name):
     sector_id = sector_scope(claims)
     if sector_id is not None and entity_sector_id != sector_id:
-        raise PermissionError(f'You can only access {entity_name} in your own sector')
+        raise AccessRefused(f'You can only access {entity_name} in your own sector')
 
 
 def _extract_resume_text(resume_path, candidate_id):
@@ -338,7 +339,7 @@ def create_sector():
     try:
         data = _json_body()
         if data is None:
-            raise ValueError('A JSON request body is required')
+            raise InputError('A JSON request body is required')
         name = _clean_text(data.get('name'), 'name', 200, required=True)
         description = _clean_text(data.get('description'), 'description', 5000)
         email_alias = _clean_text(data.get('email_alias'), 'email_alias', 320) or None
@@ -358,7 +359,7 @@ def create_sector():
 
         return jsonify({'status': 'success', 'data': {'id': sector_id}, 'message': 'Sector created'}), 201
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except psycopg2.IntegrityError:
         return jsonify({'status': 'error', 'message': 'Sector name or email alias already exists'}), 409
     except Exception:
@@ -373,7 +374,7 @@ def update_sector(sector_id):
     try:
         data = _json_body()
         if data is None:
-            raise ValueError('A JSON request body is required')
+            raise InputError('A JSON request body is required')
         from psycopg2 import sql as psql
         update_parts, values = [], []
         for field in ('name', 'description', 'email_alias'):
@@ -416,7 +417,7 @@ def update_sector(sector_id):
             conn.commit()
         return jsonify({'status': 'success', 'message': 'Sector updated'})
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except psycopg2.IntegrityError:
         return jsonify({'status': 'error', 'message': 'Sector name or email alias already exists'}), 409
     except Exception:
@@ -517,7 +518,7 @@ def get_job_postings():
             scope = ('(j.closes_at IS NULL OR j.closes_at > CURRENT_TIMESTAMP)',)
         if scoped_sector is not None:
             if args.get('sector_id') not in (None, '', 'all', str(scoped_sector)):
-                raise PermissionError('You can only view jobs in your own sector')
+                raise AccessRefused('You can only view jobs in your own sector')
             scope, scope_params = ('j.sector_id = %s',), (scoped_sector,)
         query = parse_list_query(args, JOB_POSTINGS)
 
@@ -534,9 +535,9 @@ def get_job_postings():
 
         return jsonify(list_response([_posting(job, is_job_staff) for job in jobs], total, query))
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except Exception:
         logger.exception("[JOBS] Failed to fetch postings")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -570,7 +571,7 @@ def create_job_posting():
         if scoped_sector is not None:
             requested_sector = data.get('sector_id')
             if requested_sector is not None and requested_sector != scoped_sector:
-                raise PermissionError('You can only create jobs in your own sector')
+                raise AccessRefused('You can only create jobs in your own sector')
             data['sector_id'] = scoped_sector
 
         with db_connection() as conn:
@@ -578,7 +579,7 @@ def create_job_posting():
             if data.get('sector_id') is not None:
                 cursor.execute("SELECT 1 FROM sectors WHERE id = %s", (data['sector_id'],))
                 if not cursor.fetchone():
-                    raise ValueError('sector_id does not reference an existing sector')
+                    raise InputError('sector_id does not reference an existing sector')
 
             cursor.execute("""
                 INSERT INTO job_descriptions
@@ -618,9 +619,9 @@ def create_job_posting():
         )
         return jsonify({'status': 'success', 'data': {'id': job_id}, 'message': 'Job posting created'}), 201
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except psycopg2.IntegrityError:
         return jsonify({'status': 'error', 'message': 'Job posting conflicts with existing data'}), 409
     except Exception:
@@ -635,7 +636,7 @@ def update_job_posting(job_id):
     try:
         raw_data = _json_body()
         if raw_data is None:
-            raise ValueError('A JSON request body is required')
+            raise InputError('A JSON request body is required')
         claims = get_jwt()
         from psycopg2 import sql as psql
         with db_connection() as conn:
@@ -652,13 +653,13 @@ def update_job_posting(job_id):
             data = _validate_job_data(raw_data, current=current, partial=True)
             scoped_sector = sector_scope(claims)
             if scoped_sector is not None and data.get('sector_id', scoped_sector) != scoped_sector:
-                raise PermissionError('You cannot move a job outside your sector')
+                raise AccessRefused('You cannot move a job outside your sector')
             if not data:
                 return jsonify({'status': 'error', 'message': 'Nothing to update'}), 400
             if data.get('sector_id') is not None:
                 cursor.execute("SELECT 1 FROM sectors WHERE id = %s", (data['sector_id'],))
                 if not cursor.fetchone():
-                    raise ValueError('sector_id does not reference an existing sector')
+                    raise InputError('sector_id does not reference an existing sector')
 
             update_parts = [
                 psql.SQL("{} = %s").format(psql.Identifier(field)) for field in data
@@ -681,9 +682,9 @@ def update_job_posting(job_id):
 
         return jsonify({'status': 'success', 'message': 'Job posting updated'})
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except psycopg2.IntegrityError:
         return jsonify({'status': 'error', 'message': 'Job update conflicts with existing data'}), 409
     except Exception:
@@ -757,7 +758,7 @@ def delete_job_posting(job_id):
             'message': f'Job posting {action}',
         })
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except Exception:
         logger.exception("[JOBS] Delete failed for job %s", job_id)
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -788,7 +789,7 @@ def get_job_posting_detail(job_id):
 
         return jsonify({'status': 'success', 'data': _posting(job, can(claims, 'jobs:write'))})
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except Exception:
         logger.exception("[JOBS] Failed to fetch posting %s", job_id)
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -826,7 +827,7 @@ def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
         if not candidate:
             raise MatchSubjectGone('The application was deleted.')
         if scoped_sector is not None and candidate.get('sector_id') != scoped_sector:
-            raise PermissionError('You can only access candidates in your own sector')
+            raise AccessRefused('You can only access candidates in your own sector')
 
         jobs_query = (
             "SELECT * FROM job_descriptions WHERE status = 'active' "
@@ -841,7 +842,7 @@ def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
         jobs = cursor.fetchall()
 
     if not jobs:
-        raise ValueError('No active job postings to match against')
+        raise InputError('No active job postings to match against')
 
     skills = _parse_skills(candidate.get('parsed_skills') or '[]')
     experience = candidate.get('years_experience') or 0
@@ -857,7 +858,7 @@ def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
     job_versions = {int(job['id']): job.get('updated_at') for job in jobs}
     job_titles = {int(job['id']): job.get('title') for job in jobs}
     if any(match.get('job_id') not in allowed_job_ids for match in matches):
-        raise ValueError('Matcher returned a job outside the authorized active-job set')
+        raise InputError('Matcher returned a job outside the authorized active-job set')
 
     with db_connection() as conn:
         cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -872,7 +873,7 @@ def run_candidate_match(candidate_id, scoped_sector, actor_id, ip_address=None):
             scoped_sector is not None
             and current_candidate.get('sector_id') != scoped_sector
         ):
-            raise PermissionError('You can only access candidates in your own sector')
+            raise AccessRefused('You can only access candidates in your own sector')
         if current_candidate.get('updated_at') != candidate.get('updated_at'):
             raise ConcurrentJobChangeError(
                 'Candidate data changed during matching; please retry'
@@ -973,7 +974,7 @@ def match_candidate_to_jobs_endpoint():
     try:
         data = _json_body()
         if data is None:
-            raise ValueError('A JSON request body is required')
+            raise InputError('A JSON request body is required')
         candidate_id = _positive_int(data.get('candidate_id'), 'candidate_id')
         claims = get_jwt()
         scoped_sector = sector_scope(claims)
@@ -1019,9 +1020,9 @@ def match_candidate_to_jobs_endpoint():
             'data': {'task': {'id': task_id, 'kind': 'candidate_match', 'state': 'queued'}},
         }), 202
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except Exception:
         logger.exception("[MATCH] Could not queue matching for a candidate")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -1062,7 +1063,7 @@ def get_candidate_matches(candidate_id):
             m['preferred_skills_list'] = _parse_skills(m.get('preferred_skills'))
         return jsonify({'status': 'success', 'data': matches})
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except Exception:
         logger.exception("[MATCH] Failed to fetch candidate matches")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -1123,10 +1124,10 @@ def review_candidate_match(candidate_id, job_id):
     try:
         data = _json_body()
         if data is None:
-            raise ValueError('A JSON request body is required')
+            raise InputError('A JSON request body is required')
         status = str(data.get('status') or '').strip().lower()
         if status not in {'confirmed', 'rejected'}:
-            raise ValueError('status must be confirmed or rejected')
+            raise InputError('status must be confirmed or rejected')
 
         claims = get_jwt()
         scoped_sector = sector_scope(claims)
@@ -1244,11 +1245,11 @@ def review_candidate_match(candidate_id, job_id):
             },
         })
     except ValueError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except ConcurrentJobChangeError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 409
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 409
     except Exception:
         logger.exception("[MATCH] Failed to review candidate match")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -1304,7 +1305,7 @@ def get_job_candidates(job_id):
             c['parsed_skills_list'] = _parse_skills(c.get('parsed_skills'))
         return jsonify({'status': 'success', 'data': candidates})
     except PermissionError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 403
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 403
     except Exception:
         logger.exception("[MATCH] Failed to fetch candidates for job %s", job_id)
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -1326,7 +1327,7 @@ def get_audit_log():
             entries, _next = fetch_entries(conn.cursor(cursor_factory=RealDictCursor), query)
         return jsonify({'status': 'success', 'data': entries})
     except AuditQueryError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception:
         logger.exception("[AUDIT] Failed to fetch audit log")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500

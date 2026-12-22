@@ -15,6 +15,7 @@ from listing import like_pattern
 from permissions import require_permission
 from datetime_utils import parse_client_datetime
 from db_config import db_connection
+from public_errors import InputError, public_message
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ MAX_LIMIT = 200
 _MAX_FILTER_CHARS = 200
 
 
-class AuditQueryError(ValueError):
+class AuditQueryError(InputError):
     """A filter the audit trail cannot apply."""
 
 
@@ -134,7 +135,7 @@ def list_audit_log():
     try:
         query = parse_query(request.args)
     except AuditQueryError as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 400
+        return jsonify({'status': 'error', 'message': public_message(error)}), 400
     try:
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)

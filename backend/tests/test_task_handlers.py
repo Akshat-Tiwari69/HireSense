@@ -11,6 +11,7 @@ from ai_provider import AIUnavailable
 from background_tasks import PermanentTaskError, RetryableTaskError, Task, TaskCancelled
 from candidate_db import DuplicateApplicationError
 from document_text import DocumentTextError
+from public_errors import GENERIC_MESSAGE, InputError
 
 
 def _task(kind, payload=None, **fields):
@@ -552,12 +553,27 @@ def test_a_question_bank_without_questions_fails_and_its_file_is_deleted(
     assert not path.exists()
 
 
+def test_a_library_error_is_not_shown_as_the_reason(monkeypatch, uploads):
+    path = _bank_file(uploads)
+    monkeypatch.setattr(task_handlers, "_stored_question_bank", lambda _path: None)
+
+    def broken(_path):
+        raise ValueError("invalid literal for int() in /opt/hiresense/reader.py")
+
+    monkeypatch.setattr(task_handlers, "read_question_bank_text", broken)
+
+    with pytest.raises(PermanentTaskError) as failure:
+        task_handlers.parse_question_bank(_task("question_bank", {"file_path": str(path)}))
+
+    assert str(failure.value) == GENERIC_MESSAGE
+
+
 def test_an_oversized_question_bank_fails_with_the_limits(monkeypatch, uploads):
     path = _bank_file(uploads)
     monkeypatch.setattr(task_handlers, "_stored_question_bank", lambda _path: None)
 
     def too_large(_path):
-        raise ValueError("The question bank is too large. Keep it under 100,000 characters.")
+        raise InputError("The question bank is too large. Keep it under 100,000 characters.")
 
     monkeypatch.setattr(task_handlers, "read_question_bank_text", too_large)
 

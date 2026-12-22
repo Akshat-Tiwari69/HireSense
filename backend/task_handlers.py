@@ -52,6 +52,7 @@ from db_config import db_connection
 from document_text import DocumentTextError
 from email_service import send_application_received, send_assessment_reminder
 from psycopg2.extras import Json
+from public_errors import public_message
 from resume_screening import NO_REQUIREMENTS, job_requirements, screen_resume
 from storage_config import get_upload_root, get_upload_subdirectory, is_within_upload_root
 
@@ -210,7 +211,7 @@ def unpack_bulk_upload(task):
     try:
         extracted = extract_resume_zip(archive, str(staging))
     except ValueError as error:
-        raise PermanentTaskError(str(error)) from error
+        raise PermanentTaskError(public_message(error)) from error
     except (zipfile.BadZipFile, zlib.error, EOFError) as error:
         raise PermanentTaskError("The archive is damaged and could not be unpacked.") from error
     if not extracted:
@@ -435,7 +436,7 @@ def parse_question_bank(task):
     except DocumentTextError as error:
         raise _read_problem(error) from error
     except ValueError as error:
-        raise PermanentTaskError(str(error)) from error
+        raise PermanentTaskError(public_message(error)) from error
     if len(text.strip()) < 30:
         raise PermanentTaskError("Could not extract any text from the file.")
     questions = parse_questions_from_text(text)
@@ -518,7 +519,7 @@ def match_application(task):
     except MatchSubjectGone as error:
         raise TaskCancelled(str(error)) from error
     except (PermissionError, ValueError) as error:
-        raise PermanentTaskError(str(error)) from error
+        raise PermanentTaskError(public_message(error)) from error
     except ConcurrentJobChangeError as error:
         raise RetryableTaskError(str(error)) from error
     return {"matches": matches}

@@ -127,6 +127,8 @@ versioned; its history is in the merged pull requests.
 
 ### Security
 
+- A refused request shows only messages written for people. Text from Python or a
+  library, which could name a file or a query, is logged instead.
 - Error output from a coding answer is tidied in one pass. A crafted answer could
   print a line that kept the whole server busy. Removing personal data from error
   reports also takes one pass now, however long the text is.

@@ -32,6 +32,7 @@ from document_text import parse_limits, read_document
 from resume_parser import job_skill_list
 from mcq_answers import resolve_correct_index
 from storage_config import get_upload_subdirectory
+from public_errors import InputError, public_message
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +67,9 @@ def _safe_zip_member_name(member):
         or ':' in path.parts[0]
         or stat.S_ISLNK(mode)
     ):
-        raise ValueError('Archive contains an unsafe file path')
+        raise InputError('Archive contains an unsafe file path')
     if member.flag_bits & 0x1:
-        raise ValueError('Encrypted archives are not supported')
+        raise InputError('Encrypted archives are not supported')
     return path
 
 
@@ -80,11 +81,11 @@ def _resume_members(archive):
     """
     members = archive.infolist()
     if len(members) > MAX_ARCHIVE_MEMBERS:
-        raise ValueError(f'Archive contains more than {MAX_ARCHIVE_MEMBERS} files')
+        raise InputError(f'Archive contains more than {MAX_ARCHIVE_MEMBERS} files')
 
     total_size = sum(member.file_size for member in members if not member.is_dir())
     if total_size > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-        raise ValueError('Archive expands beyond the allowed size')
+        raise InputError('Archive expands beyond the allowed size')
 
     resumes = []
     for member in members:
@@ -95,13 +96,13 @@ def _resume_members(archive):
         if extension not in ALLOWED_RESUME_EXTENSIONS:
             continue
         if member.file_size > MAX_RESUME_BYTES:
-            raise ValueError(f'Resume {path.name} exceeds the 10 MB limit')
+            raise InputError(f'Resume {path.name} exceeds the 10 MB limit')
         if member.compress_size == 0 and member.file_size:
-            raise ValueError('Archive contains an invalid compressed entry')
+            raise InputError('Archive contains an invalid compressed entry')
         if member.compress_size and member.file_size / member.compress_size > 200:
-            raise ValueError('Archive contains a suspiciously compressed entry')
+            raise InputError('Archive contains a suspiciously compressed entry')
         if not secure_filename(path.name):
-            raise ValueError('Archive contains a resume with an invalid filename')
+            raise InputError('Archive contains a resume with an invalid filename')
         resumes.append((member, path))
     return resumes
 
@@ -131,7 +132,7 @@ def extract_resume_zip(archive_path, destination):
                 while chunk := source.read(1024 * 1024):
                     bytes_written += len(chunk)
                     if bytes_written > MAX_RESUME_BYTES:
-                        raise ValueError(f'Resume {path.name} exceeds the 10 MB limit')
+                        raise InputError(f'Resume {path.name} exceeds the 10 MB limit')
                     target.write(chunk)
                     time.sleep(0)
             extracted.append((extracted_path, str(path)))
@@ -140,7 +141,7 @@ def extract_resume_zip(archive_path, destination):
 
 def _normalize_parsed_questions(value):
     if not isinstance(value, list):
-        raise ValueError('Question parser did not return a list')
+        raise InputError('Question parser did not return a list')
     normalized = []
     for item in value[:200]:
         if not isinstance(item, dict):
@@ -203,7 +204,7 @@ def read_question_bank_text(filepath):
         skip_blank=True,
     )
     if not document.complete:
-        raise ValueError(
+        raise InputError(
             f'The question bank is too large. Keep it under {MAX_QUESTION_TEXT_CHARS:,} '
             f'characters and {parse_limits().max_pages} pages.'
         )
@@ -439,7 +440,7 @@ def bulk_upload_resumes():
     except zipfile.BadZipFile:
         return jsonify({'status': 'error', 'message': 'Invalid or corrupted archive file'}), 400
     except ValueError as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 400
+        return jsonify({'status': 'error', 'message': public_message(error)}), 400
     except Exception as e:
         logger.exception(f"[BULK] Unexpected error: {e}")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -663,7 +664,7 @@ def list_question_banks():
         return jsonify(list_response(items, total, query))
 
     except ListQueryError as exc:
-        return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 400
     except Exception as e:
         logger.error(f"[CUSTOM QB] List failed: {e}")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
@@ -733,7 +734,7 @@ def update_question_bank(qb_id):
         }
         is_active = data.get('is_active')
         if is_active is not None and not isinstance(is_active, bool):
-            raise ValueError('is_active must be true or false')
+            raise InputError('is_active must be true or false')
 
         with db_connection() as conn:
             cur = conn.cursor()
@@ -755,7 +756,7 @@ def update_question_bank(qb_id):
             # A bank from before the review step may be active with unfinished
             # questions; they are never used, and saving asks to finish them.
             if is_active and (problem := question_banks.activation_problem(questions)):
-                raise ValueError(problem)
+                raise InputError(problem)
 
             links = question_banks.bank_links(cur, [qb_id])[qb_id]
             before = {
@@ -787,7 +788,7 @@ def update_question_bank(qb_id):
             conn.commit()
         return jsonify({'status': 'success', 'message': 'Question bank saved'})
     except ValueError as error:
-        return jsonify({'status': 'error', 'message': str(error)}), 400
+        return jsonify({'status': 'error', 'message': public_message(error)}), 400
     except Exception:
         logger.exception("[CUSTOM QB] Update failed")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500

@@ -35,6 +35,7 @@ from session_integrity import (
     record_verdict,
     violation_screenshot_file,
 )
+from public_errors import public_message
 
 
 # Sessions whose job turned proctoring off need no proctor and are not offered.
@@ -104,7 +105,7 @@ def database_endpoint(function):
         except RequestError as exc:
             return jsonify({"status": "error", "message": exc.message}), exc.status_code
         except ListQueryError as exc:
-            return jsonify({"status": "error", "message": str(exc)}), 400
+            return jsonify({"status": "error", "message": public_message(exc)}), 400
         except (psycopg2.Error, RuntimeError):
             logger.exception("Database unavailable in proctor endpoint %s", function.__name__)
             return jsonify({"status": "error", "message": "Proctoring data is temporarily unavailable"}), 503

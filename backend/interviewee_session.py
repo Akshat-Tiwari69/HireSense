@@ -34,6 +34,7 @@ from assessment_db import (
 from assessment_settings import stored_settings
 from assessment_questions import generate_assessment_questions, section_outline
 from questions_bank import normalize_starter_code
+from public_errors import public_message
 
 
 def _check_assessment_token(assessment_id: int, *, allow_expired: bool = False):
@@ -358,7 +359,7 @@ def start_assessment_with_token():
                     "Failed to finalize expired assessment %s",
                     assessment['assessment_id'],
                 )
-        return jsonify({'status': 'error', 'message': str(exc)}), 409
+        return jsonify({'status': 'error', 'message': public_message(exc)}), 409
     except Exception:
         logger.exception("Failed to start assessment for the supplied token")
         return jsonify({'status': 'error', 'message': 'Failed to start assessment'}), 500
