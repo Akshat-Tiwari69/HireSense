@@ -2,9 +2,8 @@
 
 Resumes (public and bulk uploads) and question banks come from outside, and a
 pathological or hostile file can make pypdf or python-docx run for minutes or
-use gigabytes. Parsing in the API process would block the single eventlet
-worker, which serves every request and live proctoring session, and could get
-it killed. So each file is read by a short-lived child Python process:
+use gigabytes. Parsing in the API process would slow down the worker that
+serves every request and live proctoring session, and could get it killed. So each file is read by a short-lived child Python process:
 
 - It has a CPU-time limit, an address-space (memory) limit and a wall-clock
   timeout, after which it is killed. It cannot write files or dump core, and
@@ -13,7 +12,7 @@ it killed. So each file is read by a short-lived child Python process:
   an exploit in native code.
 - It returns at most ``max_chars`` characters and reads at most
   ``DOCUMENT_PARSE_MAX_PAGES`` PDF pages.
-- The API process waits on a pipe, which eventlet multiplexes, so other
+- The API process only waits on a pipe, so other
   requests keep being served. At most ``DOCUMENT_PARSE_MAX_CONCURRENT`` files
   are read at once; further reads wait for a slot.
 
@@ -161,9 +160,8 @@ def _run_child(request, limits):
                 _kill(process)
                 return
 
-    # Not communicate(timeout=...): under eventlet its TimeoutExpired is a
-    # different class from subprocess.TimeoutExpired and escapes the handler.
-    # A (green) thread drains the output while wait() keeps the time limit.
+    # A thread drains the output, and stops a reader that writes too much, while
+    # wait() keeps the time limit.
     reader = threading.Thread(target=drain, name='document-reader-output', daemon=True)
     reader.start()
     try:

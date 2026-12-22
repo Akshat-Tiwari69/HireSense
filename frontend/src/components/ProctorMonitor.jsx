@@ -40,7 +40,7 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
     let connectTimer = null;
 
     const socket = io(API_BASE_URL, {
-      transports: ['websocket', 'polling'],
+      transports: ['websocket'],
       auth: (send) => send({
         role: 'staff',
         assessment_id: assessmentId,

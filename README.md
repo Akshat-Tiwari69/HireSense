@@ -13,7 +13,7 @@ HireSense is a full-stack AI-enabled hiring platform that handles the complete r
 | Layer | Technologies |
 |-------|-------------|
 | Frontend | React 18, Vite, Tailwind CSS, shadcn/ui, CodeMirror 6 |
-| Backend | Flask 3.1, Flask-JWT-Extended, Flask-Limiter, Flask-CORS, Gunicorn with eventlet |
+| Backend | Flask 3.1, Flask-JWT-Extended, Flask-Limiter, Flask-CORS, Gunicorn |
 | Database | PostgreSQL 15+ (Supabase in production), numbered migrations |
 | AI | OpenAI GPT-4o-mini (resume analysis, question generation, job matching), with built-in fallbacks |
 | Realtime | Socket.IO + WebRTC (live proctoring), with an optional TURN relay |
@@ -136,7 +136,7 @@ All documentation lives in `docs/`. Start with the index:
 ## Production
 
 Production runs on a single VPS: Caddy serves the built React app and proxies
-`/api` and `/socket.io` to one Gunicorn/eventlet worker, and a sandboxed,
+`/api` and `/socket.io` to one Gunicorn worker, and a sandboxed,
 socket-activated runner executes candidate code. Pushes to `main` run the
 quality checks in GitHub Actions and, when they pass, deploy an immutable
 release over SSH, install the Caddy site file, smoke-test the public site and
@@ -146,7 +146,9 @@ with a tested restore. See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
 
 Known limits of the current deployment:
 
-- One worker: scaling out needs a shared Socket.IO message queue first.
+- One host: several workers need only Redis
+  ([deploy/README.md](deploy/README.md#workers)), several hosts also a shared
+  upload volume.
 - Without a TURN relay, proctor video can fail across restrictive or symmetric
   NAT networks. The relay is optional and set with `hiresense-set-turn` (see
   [deploy/README.md](deploy/README.md#live-proctoring-video)).

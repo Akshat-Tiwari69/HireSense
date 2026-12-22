@@ -8,13 +8,13 @@ itsdangerous==2.2.0
 werkzeug==3.1.9
 pypdf==7.4.2
 python-docx==1.2.0
-gunicorn==25.3.0
+gunicorn==27.0.1
 psycopg2-binary==2.9.13
 python-dotenv==1.2.4
 tzdata==2026.6
 openai==2.54.0
 httpx==0.29.0
-eventlet==0.41.4
+simple-websocket==1.2.2
 python-socketio==5.20.0
 python-engineio==4.15.3
 sentry-sdk==3.1.0

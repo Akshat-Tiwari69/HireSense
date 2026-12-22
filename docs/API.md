@@ -737,7 +737,7 @@ failure. A bulk upload adds `progress` and `items[]` (see
 
 ## WebSocket events
 
-**Transport:** Socket.IO over eventlet (`/socket.io/`)
+**Transport:** Socket.IO over WebSocket (`/socket.io/`)
 
 The WebSocket server handles real-time WebRTC signaling for live proctoring.
 

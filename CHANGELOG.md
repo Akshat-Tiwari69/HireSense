@@ -79,8 +79,11 @@ versioned; its history is in the merged pull requests.
 - Candidate routes are rate-limited per assessment link instead of per IP, with
   a 300-per-minute ceiling per IP, so candidates sharing a college or office
   network no longer share one allowance (Run code failed for groups of 30).
-- Password hashing runs in eventlet's thread pool, so login attempts no longer
-  stall every other request.
+- The backend runs on ordinary threads instead of eventlet, whose maintainers
+  advise against using it, so a slow login or page no longer holds up the others.
+  Several workers can now serve the same live proctoring session when `REDIS_URL`
+  is set. Restarting the server while sessions are live takes under a second instead
+  of 30.
 
 ### Removed
 

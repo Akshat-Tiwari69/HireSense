@@ -79,7 +79,7 @@ the arbiter instead of the worker.
 | `mcq_answers.py` | ~100 | `resolve_correct_index()`: the one way to read an MCQ answer key, so an option whose text is "C" or "3" is never mistaken for a letter or position (#56) |
 | `code_harness.py` | ~160 | Wraps candidate code, reads its JSON result line, and compares parsed values, so `[0, 1]` equals `[0,1]` and `None` equals `null` (#57) |
 | `code_runner_config.py` | ~110 | `code_runner_enabled()`, `code_runner_endpoint()` (a Piston v2-compatible runner, see `deploy/runner`), and `code_runner_status()` for readiness |
-| `code_runner_turns.py` | ~70 | One code-runner call at a time per candidate, so nobody can hold both runner slots |
+| `code_runner_turns.py` | ~110 | One code-runner call at a time per candidate, so nobody can hold both runner slots |
 | `assessment_review.py` | ~260 | Every answer of a finished assessment for its assigned reviewer (#65) |
 | `session_integrity.py` | ~300 | The integrity summary reviewers see and the proctor's verdict (#66) |
 
@@ -87,6 +87,7 @@ the arbiter instead of the worker.
 
 | File | Lines | Purpose |
 |------|-------|---------|
+| `proctoring_rooms.py` | ~190 | Who is connected to which live session, in memory or in Redis for several workers (#90) |
 | `proctoring_ice.py` | ~370 | STUN and TURN servers for live video: `PROCTORING_TURN_PROVIDER` `none`, `shared-secret` (coturn) or `cloudflare`, with short-lived credentials; `relay_status()` for readiness (#74) |
 | `audit_trail.py` | ~160 | `record()`: one `audit_log` row per privileged action, written with the change it describes; secrets never reach it (#71) |
 | `candidate_privacy.py` | ~500 | Summary, export (ZIP) and erase of everything stored about one person (#81) |
@@ -111,6 +112,7 @@ the arbiter instead of the worker.
 | `datetime_utils.py` | ~80 | `parse_client_datetime()` (rejects times without an offset) and `resolve_time_zone()` |
 | `listing.py` | ~160 | Paging, search, filters and sorting of every list route: `ListSpec`, `parse_list_query()`, `page_ids()`, `list_response()` |
 | `json_provider.py` | ~20 | JSON responses that write dates as ISO 8601 |
+| `shared_state.py` | ~35 | The Redis client that several workers share (`REDIS_URL`) |
 | `rate_limiter.py` | ~140 | Per-endpoint limits (Flask-Limiter). In memory, or in Redis when `REDIS_URL` is set |
 | `security_headers.py` | ~160 | HTTP security headers, proxy headers, CORS origin validation |
 | `request_logger.py` | ~120 | Request logging with timing; gives each request its `X-Request-ID` |

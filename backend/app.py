@@ -187,11 +187,11 @@ CORS(app, resources={
 })
 
 # Initialize Socket.IO for live proctoring
-from websocket_server import get_socketio_app, init_websocket_server
+from websocket_server import SocketRequestLimit, get_socketio_app, init_websocket_server
 sio = get_socketio_app()
 init_websocket_server(app)  # give websocket server access to app context for JWT decode
 # Wrap Flask app with Socket.IO
-app_with_socketio = socketio.WSGIApp(sio, app)
+app_with_socketio = SocketRequestLimit(socketio.WSGIApp(sio, app))
 logger.info("[PROCTORING] Socket.IO initialized for live video streaming")
 report_settings_problems()  # a wrong TURN setting turns the relay off; say so now
 

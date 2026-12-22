@@ -39,7 +39,7 @@ LINK_REQUESTED = (
 
 
 def _spawn(function, *args, **kwargs):
-    """Run after the answer. Under gunicorn's eventlet worker this is a green thread."""
+    """Run after the answer."""
     threading.Thread(target=function, args=args, kwargs=kwargs, daemon=True).start()
 
 

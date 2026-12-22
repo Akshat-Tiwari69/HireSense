@@ -72,7 +72,7 @@ const LegalPage = ({ document }) => {
             <p className="eyebrow">HireSense candidate information</p>
             <h1 className="display-face mt-3 text-4xl text-foreground sm:text-5xl">{title}</h1>
             <p className="mt-4 max-w-2xl text-muted-foreground">
-              {isPrivacy ? `Effective 16 December 2026 (version ${PRIVACY_NOTICE_VERSION}).` : 'Effective 15 July 2026.'} This
+              {isPrivacy ? `Effective 22 December 2026 (version ${PRIVACY_NOTICE_VERSION}).` : 'Effective 15 July 2026.'} This
               notice describes the platform’s default behavior; the organization running this deployment remains
               responsible for its hiring policy.
             </p>

@@ -52,7 +52,7 @@ export const useProctorStream = (assessmentId, accessToken, enabled) => {
     // viewer id -> { peer, state, route, attempt, retryTimer, connectTimer }
     const connections = new Map();
     const socket = io(API_BASE_URL || window.location.origin, {
-      transports: ['websocket', 'polling'],
+      transports: ['websocket'],
       auth: {
         role: 'candidate',
         assessment_id: assessmentId,

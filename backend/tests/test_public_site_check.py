@@ -294,8 +294,7 @@ def _openssl(*args, cwd):
     subprocess.run(["openssl", *args], cwd=cwd, check=True, capture_output=True)
 
 
-# A separate process: the backend's eventlet hub, once imported by other tests,
-# stops a server thread's shutdown in this process from ever returning.
+# A separate process, so stopping it never waits for an open connection.
 _TLS_SERVER = """
 import http.server, ssl, sys
 

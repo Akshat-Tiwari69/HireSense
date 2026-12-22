@@ -5,6 +5,8 @@ import { expect } from '@playwright/test';
 // The accounts prepare_database.py creates.
 export const STAFF = JSON.parse(readFileSync(new URL('../staff.json', import.meta.url), 'utf8'));
 export const STAFF_PASSWORD = process.env.E2E_STAFF_PASSWORD || 'hiresense-e2e-only';
+// The same app served by a second backend (playwright.config.js).
+export const SECOND_FRONTEND = 'http://127.0.0.1:4174';
 // Where the frontend keeps a staff session (frontend/src/services/session.js).
 const STAFF_SESSION_KEY = 'hiresense.staff-session.v1';
 
@@ -25,17 +27,17 @@ export async function signIn(page, role) {
 export const SESSIONS_FILE = fileURLToPath(new URL('../.auth/sessions.json', import.meta.url));
 let sessions;
 
-const staffSession = (role) => {
+export const staffSession = (role) => {
   sessions ??= JSON.parse(readFileSync(SESSIONS_FILE, 'utf8'));
   return sessions[role];
 };
 
 /** Open the role's workspace already signed in. The hiring flow tests the login form itself. */
-export async function openWorkspace(page, role) {
+export async function openWorkspace(page, role, origin = '') {
   const session = staffSession(role);
   await page.addInitScript(([key, value]) => window.sessionStorage.setItem(key, value),
     [STAFF_SESSION_KEY, JSON.stringify(session)]);
-  await page.goto(STAFF[role].home);
+  await page.goto(`${origin}${STAFF[role].home}`);
 }
 
 /** Post an open role as the admin; returns its id and title. */

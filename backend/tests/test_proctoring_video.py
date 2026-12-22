@@ -33,7 +33,7 @@ class FakeConnection:
 
 @pytest.fixture
 def emitted(monkeypatch):
-    for state in (ws.active_rooms, ws.connections, ws.authenticated_sockets):
+    for state in (ws.rooms, ws.connections, ws.authenticated_sockets):
         state.clear()
     sent = []
     monkeypatch.setattr(
@@ -41,7 +41,7 @@ def emitted(monkeypatch):
     )
     monkeypatch.setattr(ws.sio, "enter_room", lambda sid, room: None)
     yield sent
-    for state in (ws.active_rooms, ws.connections, ws.authenticated_sockets):
+    for state in (ws.rooms, ws.connections, ws.authenticated_sockets):
         state.clear()
 
 
@@ -182,6 +182,28 @@ def test_candidate_hears_which_viewer_left(emitted):
         {"assessment_id": 21, "viewer": viewers["staff-b"]},
         "candidate",
     )]
+
+
+def test_staff_hear_that_the_candidate_left(emitted):
+    _room_with_two_viewers(emitted)
+
+    ws.disconnect("candidate")
+
+    assert sorted(emitted, key=str) == [
+        ("candidate_disconnected", {"assessment_id": 21}, "staff-a"),
+        ("candidate_disconnected", {"assessment_id": 21}, "staff-b"),
+    ]
+    assert ws.rooms.peek(21)["candidate"] is None
+
+
+def test_a_socket_joins_only_once(emitted):
+    viewers = _room_with_two_viewers(emitted)
+
+    ws.join_as_interviewer("staff-a", {"assessment_id": 21})
+    ws.join_as_candidate("candidate", {"assessment_id": 21})
+
+    assert [(event, room) for event, _data, room in emitted] == [("error", "staff-a"), ("error", "candidate")]
+    assert set(ws.rooms.peek(21)["viewers"]) == set(viewers.values())
 
 
 def test_ice_servers_go_to_a_candidate_whose_assessment_is_running(emitted, monkeypatch):

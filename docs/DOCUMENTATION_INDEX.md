@@ -69,7 +69,7 @@ HireSense is a full-stack AI-enabled hiring platform that covers the complete re
 | Email | Resend API or SMTP |
 | Code execution | A sandboxed Piston-compatible runner on the same host (`deploy/runner`), on in production |
 | Testing | pytest (with PostgreSQL), Vitest, Playwright |
-| Hosting | Single VPS: Caddy + Gunicorn/eventlet, Supabase PostgreSQL |
+| Hosting | Single VPS: Caddy + Gunicorn, Supabase PostgreSQL |
 
 ---
 

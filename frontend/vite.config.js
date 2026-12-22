@@ -31,6 +31,9 @@ const mediapipeWasm = () => ({
   },
 })
 
+// Where the development server and `vite preview` send API calls and sockets.
+const BACKEND_URL = process.env.HIRESENSE_BACKEND_URL || 'http://127.0.0.1:5000'
+
 // Link previews and robots.txt need the site's full address.
 const SITE_URL = (process.env.VITE_SITE_URL || 'https://hiresense.tiwaribabu.in').replace(/\/+$/, '')
 
@@ -65,9 +68,9 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:5000',
+      '/api': BACKEND_URL,
       '/socket.io': {
-        target: 'http://127.0.0.1:5000',
+        target: BACKEND_URL,
         ws: true,
       },
     },

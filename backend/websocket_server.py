@@ -1,45 +1,83 @@
-"""Authenticated WebRTC signalling for live assessment proctoring."""
+"""Authenticated WebRTC signalling for live assessment proctoring.
+
+Each open socket holds one server thread (gunicorn.conf.py). A socket is served by
+one worker, which keeps what only that socket needs (``authenticated_sockets``,
+``connections``); who is in which room is in ``rooms``, which all workers share when
+``REDIS_URL`` is set (proctoring_rooms.py).
+"""
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import secrets
+import threading
 import time
 
 import socketio
-from eventlet.semaphore import Semaphore
+from engineio.async_drivers._websocket_wsgi import SimpleWebSocketWSGI
 
 from assessment_db import hash_assessment_token
 from auth import session_id
 from db_config import get_connection, return_connection
 from permissions import SECTOR_SCOPED_ROLES, role_can
 from proctoring_ice import ice_configuration
+from proctoring_rooms import MemoryRooms, RedisRooms
 from security_headers import configured_cors_origins
+from shared_state import redis_client, redis_url
 from user_db import get_session_user, user_auth_version
 
 
 logger = logging.getLogger(__name__)
 
+MAX_MESSAGE_BYTES = 256 * 1024
+# Requests to /socket.io served at once, each on its own thread. The rest of the
+# worker's threads (gunicorn.conf.py) stay free for the API however many sockets,
+# signed in or not, are open.
+MAX_SOCKET_REQUESTS = 192
+
 _allowed_origins = configured_cors_origins()
 sio = socketio.Server(
     cors_allowed_origins=_allowed_origins,
-    async_mode="eventlet",
-    max_http_buffer_size=256 * 1024,
+    async_mode="threading",
+    max_http_buffer_size=MAX_MESSAGE_BYTES,
     logger=False,
     engineio_logger=False,
+    # Each socket's events run in turn on its own thread, so an offer never overtakes
+    # or trails the ICE candidates sent with it.
+    async_handlers=False,
+    # Carries events to sockets that another worker serves.
+    client_manager=(
+        socketio.RedisManager(redis_url(), channel="hiresense:socketio") if redis_url() else None
+    ),
 )
+# Engine.IO checks the size of a message once it has all of it; the WebSocket itself
+# must refuse a larger one while it arrives.
+sio.eio._async = {
+    **sio.eio._async,
+    "websocket": functools.partial(SimpleWebSocketWSGI, max_message_size=MAX_MESSAGE_BYTES),
+}
 
-# {assessment_id: {'candidate': sid | None, 'interviewers': [sid, ...]}}
-active_rooms = {}
+
+def close_all_sockets():
+    """Close this worker's sockets; the pages connect again by themselves."""
+    for socket in list(sio.eio.sockets.values()):
+        with contextlib.suppress(Exception):
+            socket.close(wait=False)
+
+
+rooms = RedisRooms(redis_client(), on_lease_lost=close_all_sockets) if redis_url() else MemoryRooms()
+
+# Sockets of this worker that joined their room:
 # {sid: {'type': 'candidate'|'interviewer', 'assessment_id': int, ...}}
 # Each interviewer also has a random 'viewer' id. The candidate's browser keeps
 # one video connection per viewer and names it by that id, never by socket id.
 connections = {}
-# Every accepted socket is authenticated during the Engine.IO handshake. Keeping
+# Every accepted socket is authenticated during the Socket.IO handshake. Keeping
 # this separate from room membership bounds idle authenticated sockets too.
 authenticated_sockets = {}
-_state_lock = Semaphore(1)
+_state_lock = threading.Lock()
 
 # Injected by app.py so handlers can decode staff JWTs in Flask context.
 _flask_app = None
@@ -55,6 +93,28 @@ MAX_VIEWER_ID_LENGTH = 32
 def init_websocket_server(app):
     global _flask_app
     _flask_app = app
+
+
+class SocketRequestLimit:
+    """WSGI middleware that keeps sockets from taking every server thread."""
+
+    def __init__(self, app, limit=MAX_SOCKET_REQUESTS, path="/socket.io/"):
+        self._app = app
+        self._path = path
+        self._free = threading.BoundedSemaphore(limit)
+
+    def __call__(self, environ, start_response):
+        if not environ.get("PATH_INFO", "").startswith(self._path):
+            return self._app(environ, start_response)
+        if not self._free.acquire(blocking=False):
+            logger.warning("[PROCTORING] Refused a socket: every place is taken")
+            start_response("503 Service Unavailable", [("Content-Type", "text/plain"), ("Retry-After", "5")])
+            return [b"Too many open connections"]
+        try:
+            # Both transports answer before they return, so nothing runs after this.
+            return self._app(environ, start_response)
+        finally:
+            self._free.release()
 
 
 def _positive_int(value):
@@ -206,13 +266,10 @@ def _emit_error(sid, message):
 
 
 def _socket_identity_key(identity):
+    """Who a socket belongs to, within its assessment's room."""
     if identity.get("type") == "candidate":
-        return "candidate", identity.get("assessment_id")
-    return (
-        "staff",
-        identity.get("user_id"),
-        identity.get("assessment_id"),
-    )
+        return "candidate"
+    return f"staff:{identity.get('user_id')}"
 
 
 @sio.event
@@ -246,12 +303,15 @@ def connect(sid, environ, auth=None):
         return False
 
     identity_key = _socket_identity_key(identity)
+    try:
+        with rooms.edit(assessment_id) as room:
+            if identity_key in room["identities"]:
+                return False
+            room["identities"][identity_key] = sid
+    except Exception:
+        logger.exception("Could not open the proctoring room of assessment %s", assessment_id)
+        return False
     with _state_lock:
-        if any(
-            _socket_identity_key(existing) == identity_key
-            for existing in authenticated_sockets.values()
-        ):
-            return False
         authenticated_sockets[sid] = identity
     logger.info("Proctoring socket connected: %s", sid)
     return True
@@ -260,36 +320,29 @@ def connect(sid, environ, auth=None):
 @sio.event
 def disconnect(sid):
     logger.info("Proctoring socket disconnected: %s", sid)
-    candidate_notification = None
-    interviewer_notifications = []
     with _state_lock:
-        authenticated_sockets.pop(sid, None)
+        identity = authenticated_sockets.pop(sid, None)
         connection = connections.pop(sid, None)
-        if connection is None:
-            return
-        assessment_id = connection.get("assessment_id")
-        room = active_rooms.get(assessment_id)
-        if room is None:
-            return
+    if identity is None:
+        return
+    assessment_id = identity["assessment_id"]
+    try:
+        room = rooms.forget_socket(assessment_id, sid)
+    except Exception:
+        # Tried again when this worker next renews its lease.
+        logger.exception("Could not take a socket out of assessment %s", assessment_id)
+        return
+    if connection is None:
+        return
 
-        if connection.get("type") == "candidate" and room.get("candidate") == sid:
-            room["candidate"] = None
-            interviewer_notifications = list(room.get("interviewers", []))
-        elif connection.get("type") == "interviewer":
-            with contextlib.suppress(ValueError):
-                room.get("interviewers", []).remove(sid)
-            candidate_notification = room.get("candidate")
-
-        if room.get("candidate") is None and not room.get("interviewers"):
-            active_rooms.pop(assessment_id, None)
-
-    for interviewer_sid in interviewer_notifications:
-        sio.emit("candidate_disconnected", {"assessment_id": assessment_id}, room=interviewer_sid)
-    if candidate_notification:
+    if connection["type"] == "candidate" and room["candidate"] == sid:
+        for interviewer_sid in room["viewers"].values():
+            sio.emit("candidate_disconnected", {"assessment_id": assessment_id}, room=interviewer_sid)
+    elif connection["type"] == "interviewer" and room["candidate"]:
         sio.emit("interviewer_disconnected", {
             "assessment_id": assessment_id,
             "viewer": connection.get("viewer"),
-        }, room=candidate_notification)
+        }, room=room["candidate"])
 
 
 @sio.event
@@ -308,31 +361,17 @@ def join_as_candidate(sid, data):
         _emit_error(sid, "Socket authentication required for this assessment")
         return
 
-    join_error = None
-    interviewer_sids = []
-    viewers = []
     with _state_lock:
-        if sid in connections:
-            join_error = "Socket has already joined a proctoring room"
-        else:
-            room = active_rooms.setdefault(
-                assessment_id, {"candidate": None, "interviewers": []}
-            )
-            existing_candidate = room.get("candidate")
-            if existing_candidate and existing_candidate in connections:
-                join_error = "Candidate is already connected to this assessment"
-            else:
-                room["candidate"] = sid
-                connections[sid] = {"type": "candidate", "assessment_id": assessment_id}
-                interviewer_sids = list(room.get("interviewers", []))
-                viewers = [
-                    connections[interviewer_sid]["viewer"]
-                    for interviewer_sid in interviewer_sids
-                    if interviewer_sid in connections
-                ]
-    if join_error:
-        _emit_error(sid, join_error)
+        already_joined = sid in connections
+        if not already_joined:
+            connections[sid] = {"type": "candidate", "assessment_id": assessment_id}
+    if already_joined:
+        _emit_error(sid, "Socket has already joined a proctoring room")
         return
+    with rooms.edit(assessment_id) as room:
+        room["candidate"] = sid
+        viewers = dict(room["viewers"])
+    interviewer_sids = list(viewers.values())
 
     sio.enter_room(sid, f"assessment_{assessment_id}")
     for interviewer_sid in interviewer_sids:
@@ -366,17 +405,10 @@ def join_as_interviewer(sid, data):
     user_id = authenticated["user_id"]
     role = authenticated["role"]
 
-    join_error = None
-    candidate_sid = None
     viewer = secrets.token_urlsafe(12)
     with _state_lock:
-        if sid in connections:
-            join_error = "Socket has already joined a proctoring room"
-        else:
-            room = active_rooms.setdefault(
-                assessment_id, {"candidate": None, "interviewers": []}
-            )
-            room["interviewers"].append(sid)
+        already_joined = sid in connections
+        if not already_joined:
             connections[sid] = {
                 "type": "interviewer",
                 "assessment_id": assessment_id,
@@ -384,10 +416,12 @@ def join_as_interviewer(sid, data):
                 "role": role,
                 "viewer": viewer,
             }
-            candidate_sid = room.get("candidate")
-    if join_error:
-        _emit_error(sid, join_error)
+    if already_joined:
+        _emit_error(sid, "Socket has already joined a proctoring room")
         return
+    with rooms.edit(assessment_id) as room:
+        room["viewers"][viewer] = sid
+        candidate_sid = room["candidate"]
 
     sio.enter_room(sid, f"assessment_{assessment_id}")
     sio.emit("joined", {
@@ -406,14 +440,22 @@ def _viewer_sids(room, viewer):
     every interviewer as it used to.
     """
 
-    interviewer_sids = list(room.get("interviewers", []))
     if viewer is None:
-        return interviewer_sids
-    return [
-        interviewer_sid
-        for interviewer_sid in interviewer_sids
-        if connections.get(interviewer_sid, {}).get("viewer") == viewer
-    ]
+        return list(room["viewers"].values())
+    return [room["viewers"][viewer]] if viewer in room["viewers"] else []
+
+
+def _joined_room(sid, assessment_id):
+    """This socket's connection and its room, or ``({}, None)`` if it is not in that room."""
+
+    with _state_lock:
+        connection = dict(connections.get(sid, {}))
+    if assessment_id is None or connection.get("assessment_id") != assessment_id:
+        return {}, None
+    room = rooms.peek(assessment_id)
+    if sid != room["candidate"] and sid not in room["viewers"].values():
+        return {}, None
+    return connection, room
 
 
 def _viewer_id(data):
@@ -438,23 +480,11 @@ def webrtc_offer(sid, data):
         _emit_error(sid, "Invalid WebRTC offer")
         return
     assessment_id = _positive_int(data.get("assessment_id"))
-    authorized = False
-    interviewer_sids = []
-    with _state_lock:
-        connection = connections.get(sid, {})
-        room = active_rooms.get(assessment_id)
-        authorized = (
-            room is not None
-            and connection.get("type") == "candidate"
-            and connection.get("assessment_id") == assessment_id
-            and room.get("candidate") == sid
-        )
-        if authorized:
-            interviewer_sids = _viewer_sids(room, viewer)
-    if not authorized:
+    connection, room = _joined_room(sid, assessment_id)
+    if connection.get("type") != "candidate":
         _emit_error(sid, "Not authorized for this assessment")
         return
-    for interviewer_sid in interviewer_sids:
+    for interviewer_sid in _viewer_sids(room, viewer):
         sio.emit("webrtc_offer", {
             "assessment_id": assessment_id,
             "offer": data["offer"],
@@ -467,30 +497,16 @@ def webrtc_answer(sid, data):
         _emit_error(sid, "Invalid WebRTC answer")
         return
     assessment_id = _positive_int(data.get("assessment_id"))
-    authorized = False
-    candidate_sid = None
-    viewer = None
-    with _state_lock:
-        connection = connections.get(sid, {})
-        room = active_rooms.get(assessment_id)
-        authorized = (
-            room is not None
-            and connection.get("type") == "interviewer"
-            and connection.get("assessment_id") == assessment_id
-            and sid in room.get("interviewers", [])
-        )
-        if authorized:
-            candidate_sid = room.get("candidate")
-            viewer = connection.get("viewer")
-    if not authorized:
+    connection, room = _joined_room(sid, assessment_id)
+    if connection.get("type") != "interviewer":
         _emit_error(sid, "Not authorized for this assessment")
         return
-    if candidate_sid:
+    if room["candidate"]:
         sio.emit("webrtc_answer", {
             "assessment_id": assessment_id,
-            "viewer": viewer,
+            "viewer": connection.get("viewer"),
             "answer": data["answer"],
-        }, room=candidate_sid)
+        }, room=room["candidate"])
 
 
 @sio.event
@@ -505,33 +521,18 @@ def ice_candidate(sid, data):
         return
     assessment_id = _positive_int(data.get("assessment_id"))
     target = data.get("target", "interviewer")
-    routing_error = None
-    recipients = []
     payload = {"assessment_id": assessment_id, "candidate": data["candidate"]}
-    with _state_lock:
-        connection = connections.get(sid, {})
-        room = active_rooms.get(assessment_id)
-        if room is None or connection.get("assessment_id") != assessment_id:
-            routing_error = "Not authorized for this assessment"
-        else:
-            sender_type = connection.get("type")
-            if (
-                target == "interviewer"
-                and sender_type == "candidate"
-                and room.get("candidate") == sid
-            ):
-                recipients = _viewer_sids(room, viewer)
-            elif (
-                target == "candidate"
-                and sender_type == "interviewer"
-                and sid in room.get("interviewers", [])
-            ):
-                recipients = [room.get("candidate")] if room.get("candidate") else []
-                payload["viewer"] = connection.get("viewer")
-            else:
-                routing_error = "Invalid ICE routing target"
-    if routing_error:
-        _emit_error(sid, routing_error)
+    connection, room = _joined_room(sid, assessment_id)
+    if room is None:
+        _emit_error(sid, "Not authorized for this assessment")
+        return
+    if target == "interviewer" and connection["type"] == "candidate":
+        recipients = _viewer_sids(room, viewer)
+    elif target == "candidate" and connection["type"] == "interviewer":
+        recipients = [room["candidate"]] if room["candidate"] else []
+        payload["viewer"] = connection.get("viewer")
+    else:
+        _emit_error(sid, "Invalid ICE routing target")
         return
     for recipient in recipients:
         sio.emit("ice_candidate", payload, room=recipient)
@@ -626,23 +627,17 @@ def video_state(sid, data):
 
 @sio.event
 def get_active_assessments(sid, data):
-    authorized = False
-    assessments = []
     with _state_lock:
-        connection = connections.get(sid, {})
-        assessment_id = connection.get("assessment_id")
-        room = active_rooms.get(assessment_id)
-        authorized = connection.get("type") == "interviewer" and room is not None
-        if authorized:
-            assessments = [{
-                "assessment_id": assessment_id,
-                "has_candidate": room.get("candidate") is not None,
-                "interviewer_count": len(room.get("interviewers", [])),
-            }]
-    if not authorized:
+        assessment_id = connections.get(sid, {}).get("assessment_id")
+    connection, room = _joined_room(sid, assessment_id)
+    if connection.get("type") != "interviewer":
         _emit_error(sid, "Not authorized")
         return
-    sio.emit("active_assessments", {"assessments": assessments}, room=sid)
+    sio.emit("active_assessments", {"assessments": [{
+        "assessment_id": assessment_id,
+        "has_candidate": room["candidate"] is not None,
+        "interviewer_count": len(room["viewers"]),
+    }]}, room=sid)
 
 
 def get_socketio_app():
