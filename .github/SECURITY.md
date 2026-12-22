@@ -32,6 +32,15 @@ Do not run load or denial-of-service tests, high-rate automated scanners, or
 social engineering against the demo or its maintainers. Run those against your
 own copy instead ([docs/SETUP.md](../docs/SETUP.md) sets one up).
 
+## Repository settings
+
+These are switched on by an administrator under **Settings**, not by a file here:
+
+- **Advanced Security**: secret scanning, push protection, Dependabot alerts and
+  Dependabot security updates.
+- **Branches**, the rule for `main`: require the `backend (3.12)`,
+  `backend (3.13)`, `frontend`, `e2e` and `Analyze` checks to pass.
+
 ## Scope
 
 In scope: the code and configuration in this repository (backend, frontend,

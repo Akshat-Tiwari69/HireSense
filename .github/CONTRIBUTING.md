@@ -36,14 +36,19 @@ production.
 
 ## Pull requests
 
-CI runs the backend tests with coverage floors, the frontend checks, the
-browser tests against PostgreSQL and a dependency audit. All of them must
+CI runs the backend tests with coverage floors on Python 3.12 and 3.13, the
+frontend checks, the browser tests against PostgreSQL, a dependency audit and
+CodeQL. All of them must
 pass, and `main` needs one approving review. The pull request template asks
 what changed, how you tested it, and anything an administrator must do on the
 server; fill it in, because the merge deploys at once.
 
 Add a line for anything people will notice under **Unreleased** in
 [CHANGELOG.md](../CHANGELOG.md).
+
+Workflow actions are pinned to a commit, with the version in a comment.
+Dependabot opens grouped update pull requests every Monday; review them like any
+other change, because their merge deploys too.
 
 ## Releasing
 
