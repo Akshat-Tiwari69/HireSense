@@ -18,6 +18,8 @@ versioned; its history is in the merged pull requests.
   accessibility problems and complete an assessment with the keyboard alone.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
+- An open page asks the server for its headers every 15 seconds while it is in
+  front, so the access log shows how long a visit lasted. No other data is sent.
 
 ### Changed
 
