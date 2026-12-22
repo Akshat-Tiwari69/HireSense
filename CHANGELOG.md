@@ -7,7 +7,23 @@ versioned; its history is in the merged pull requests.
 
 ## [Unreleased]
 
+### Added
+
+- Every page has its own title, description and link preview. Search engines get
+  a `robots.txt`, a sitemap of the open roles and job posting data on each role's
+  page. A public demo's made-up roles are kept out of search.
+- The application page shows the role's description and required skills.
+- Screen readers hear when 5 minutes and 1 minute of an assessment are left, and
+  the focus moves to each new question. The browser tests scan every page for
+  accessibility problems and complete an assessment with the keyboard alone.
+- CodeQL scans every pull request, Dependabot proposes weekly updates, CI tests
+  Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
+
 ### Changed
+
+- `database/seed_demo.py --reset` runs only where the environment sets
+  `DEMO_MODE=true`, or on a development or test database that is named with
+  `--yes-delete-everything`.
 
 - Every AI feature now uses `gpt-6-luna`, OpenAI's replacement for
   `gpt-4o-mini`, which OpenAI shuts down on 2027-01-14. The model is set in one
@@ -32,6 +48,13 @@ versioned; its history is in the merged pull requests.
 
 ### Fixed
 
+- Setting `REDIS_URL` no longer crashes the backend at startup, its secrets stay
+  out of the log, and requests keep working while Redis is down
+  (thanks to [@Danish2711](https://github.com/Danish2711)).
+- Without the AI provider, a resume's heading, job title or skill list is no
+  longer taken as the candidate's name. When no name is found, staff are asked.
+- Low-contrast text, unnamed filters and file inputs, and dialogs that lost the
+  keyboard focus when they closed.
 - AI-written coding problems reach candidates again: test inputs that the model
   wrote as objects were all dropped, so every problem came from the bank.
 - An AI-written coding problem is now run before it is used. Its reference

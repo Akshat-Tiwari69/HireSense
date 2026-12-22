@@ -31,11 +31,35 @@ const mediapipeWasm = () => ({
   },
 })
 
+// Link previews and robots.txt need the site's full address.
+const SITE_URL = (process.env.VITE_SITE_URL || 'https://hiresense.tiwaribabu.in').replace(/\/+$/, '')
+
+const siteAddress = () => ({
+  name: 'hiresense-site-address',
+  transformIndexHtml: (html) => html.replaceAll('%SITE_URL%', SITE_URL),
+  generateBundle() {
+    this.emitFile({
+      type: 'asset',
+      fileName: 'robots.txt',
+      source: [
+        '# Staff and candidate-only pages have nothing for a search engine.',
+        'User-agent: *',
+        ...['/assessment', '/dashboard', '/interviewer-dashboard', '/admin', '/proctor',
+          '/forgot-password', '/reset-password'].map((path) => `Disallow: ${path}`),
+        '',
+        `Sitemap: ${SITE_URL}/api/sitemap.xml`,
+        '',
+      ].join('\n'),
+    })
+  },
+})
+
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [
     react(),
     mediapipeWasm(),
+    siteAddress(),
   ],
   server: {
     host: '0.0.0.0',

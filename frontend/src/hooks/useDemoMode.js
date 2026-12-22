@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 
 import { api } from '../services/api';
 
-// The backend advertises DEMO_MODE on its liveness endpoint; anything else means "no demo".
+// The backend advertises DEMO_MODE on its liveness endpoint. null until it has answered.
 export const useDemoMode = () => {
-  const [demoMode, setDemoMode] = useState(false);
+  const [demoMode, setDemoMode] = useState(null);
 
   useEffect(() => {
     let active = true;

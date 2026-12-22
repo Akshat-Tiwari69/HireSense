@@ -241,6 +241,10 @@ app.register_blueprint(ops_bp, url_prefix='/api')
 from privacy_routes import privacy_bp
 app.register_blueprint(privacy_bp, url_prefix='/api')
 
+# The sitemap of the public pages and open roles
+from sitemap_routes import sitemap_bp
+app.register_blueprint(sitemap_bp, url_prefix='/api')
+
 # Initialize rate limiting after blueprint registration
 from rate_limiter import init_rate_limiting
 init_rate_limiting(app)
