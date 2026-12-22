@@ -6,9 +6,17 @@ import random
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import ai_question_generator as generator_module
 import questions_bank
 from ai_question_generator import AIQuestionGenerator
+
+
+@pytest.fixture(autouse=True)
+def _runner_switched_off(monkeypatch):
+    """These tests cover shapes; test_ai_output_checks.py runs the generated code."""
+    monkeypatch.setattr("coding_problem_check.code_runner_enabled", lambda: False)
 
 
 def _generator_without_provider() -> AIQuestionGenerator:

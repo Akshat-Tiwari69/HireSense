@@ -38,6 +38,8 @@ MAX_ARCHIVE_MEMBERS = 100
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_RESUME_BYTES = 10 * 1024 * 1024
 MAX_QUESTION_TEXT_CHARS = 100_000
+# About 20 questions: their JSON must fit in one 4,000-token reply.
+QUESTION_CHUNK_CHARS = 6_000
 MAX_AI_INPUT_CHARS = 20_000
 QUESTION_BANK_EXTENSIONS = ('pdf', 'docx')
 
@@ -245,17 +247,7 @@ def _parse_mcq_blocks(text):
             current['question'] += ' ' + line  # question text wrapped onto the next line
     return [q for q in questions if len(q['options']) == 4 and q['correct_answer']]
 
-def parse_questions_from_text(text):
-    questions = []
-
-    try:
-        client = _create_openai_client()
-
-        truncated = text[:12000] if len(text) > 12000 else text
-
-        response = client.chat.completions.create(
-            messages=[
-                {"role": "system", "content": """You are an expert at parsing assessment questions from documents.
+_QUESTION_PARSER_PROMPT = """You are an expert at parsing assessment questions from documents.
 Extract ALL questions from the given text. For each question, identify:
 - The question text
 - The options (if multiple-choice)
@@ -273,18 +265,81 @@ Return a JSON array. Each element:
 }
 
 If the document contains free-form questions (not MCQ), still include them with options=null.
-Return ONLY valid JSON, no markdown."""},
-                {"role": "user", "content": f"Parse all questions from this document:\n\n{truncated}"}
-            ],
-            **chat_params(chat_model(), max_tokens=4000, temperature=0.2),
-        )
-        questions = _normalize_parsed_questions(
-            _parse_ai_json(response.choices[0].message.content)
-        )
-        logger.info(f"[CUSTOM QB] AI parsed {len(questions)} questions from uploaded document")
-        return questions
+Return ONLY valid JSON, no markdown."""
+
+
+def _question_text_chunks(text, limit=QUESTION_CHUNK_CHARS):
+    """Split a document into parts the model can answer in full, between questions.
+
+    A part starts at a numbered question where it can, so a question stays with
+    its options and answer; a single longer block is cut at the limit.
+    """
+    blocks = []
+    for line in text.splitlines():
+        if not blocks or _MCQ_QUESTION_RE.match(line.strip()):
+            blocks.append(line)
+        else:
+            blocks[-1] += '\n' + line
+    chunks = []
+    for block in blocks:
+        if chunks and len(chunks[-1]) + len(block) < limit:
+            chunks[-1] += '\n' + block
+        else:
+            pieces = [block[start:start + limit] for start in range(0, len(block), limit)]
+            chunks.extend(pieces or [''])
+    return [chunk for chunk in chunks if chunk.strip()]
+
+
+def _parse_question_chunk(client, chunk):
+    response = client.chat.completions.create(
+        messages=[
+            {"role": "system", "content": _QUESTION_PARSER_PROMPT},
+            {"role": "user", "content": f"Parse all questions from this document:\n\n{chunk}"},
+        ],
+        **chat_params(chat_model(), max_tokens=4000, temperature=0.2),
+    )
+    return _normalize_parsed_questions(_parse_ai_json(response.choices[0].message.content))
+
+
+def parse_questions_from_text(text):
+    """Parse a question bank with the AI provider, part by part, else by pattern.
+
+    A part whose reply is unusable is read by pattern on its own, so it never
+    costs the rest of the document. Once the provider itself fails (after its
+    own retry), the remaining parts are read by pattern without waiting for it.
+    """
+    try:
+        client = _create_openai_client()
     except Exception as ai_err:
-        logger.warning(f"[CUSTOM QB] AI parsing failed: {ai_err}, falling back to regex")
+        logger.warning("[CUSTOM QB] AI parsing unavailable (%s)", type(ai_err).__name__)
+        return _parse_questions_by_pattern(text)
+
+    questions = []
+    try:
+        provider_up = True
+        for chunk in _question_text_chunks(text):
+            if not provider_up:
+                questions.extend(_parse_questions_by_pattern(chunk))
+                continue
+            try:
+                questions.extend(_parse_question_chunk(client, chunk))
+            except Exception as ai_err:
+                provider_up = isinstance(ai_err, ValueError)
+                logger.warning(
+                    "[CUSTOM QB] AI parsing failed for one part (%s); reading it by pattern",
+                    type(ai_err).__name__,
+                )
+                questions.extend(_parse_questions_by_pattern(chunk))
+    finally:
+        with contextlib.suppress(Exception):
+            client.close()
+    logger.info("[CUSTOM QB] Parsed %s questions from uploaded document", len(questions))
+    return questions
+
+
+def _parse_questions_by_pattern(text):
+    """Find questions without an AI provider."""
+    questions = []
 
     if mcq_questions := _parse_mcq_blocks(text):
         logger.info(f"[CUSTOM QB] Parsed {len(mcq_questions)} multiple-choice questions without AI")
@@ -466,7 +521,7 @@ def enhance_text(text_type, title, description):
             "For tech roles these would be tools/frameworks/languages (e.g. React, Python, AWS, Docker, PostgreSQL). "
             "For non-tech roles these would be domain expertise areas (e.g. Contract Law, Corporate Governance, Financial Modelling, Supply Chain Management, Talent Acquisition). "
             "Do NOT list soft skills or vague abilities like 'communication', 'problem solving', 'team management', 'leadership' as skills — those belong in the description. "
-            "Every skill must be in Title Case. "
+            "Write every skill with its official capitalisation (AWS, PostgreSQL, Node.js, Contract Law). "
             "Split them into required_skills and preferred_skills (comma-separated strings). "
             "Return JSON with keys: enhanced_title (string), enhanced_description (plain-text string, responsibilities only), "
             "required_skills (comma-separated string of must-have domain skills), preferred_skills (comma-separated string of nice-to-have domain skills). "
@@ -512,7 +567,13 @@ def enhance_text(text_type, title, description):
     def _title_case_skills(skills_str):
         if not skills_str:
             return ''
-        return ', '.join(s.strip().title() for s in str(skills_str).split(',') if s.strip())
+        # Only an all-lowercase skill is capitalised: "AWS", "PostgreSQL" and
+        # "Internet of Things" stay as written.
+        return ', '.join(
+            ' '.join(word[0].upper() + word[1:] for word in skill.split())
+            if skill.islower() else skill.strip()
+            for skill in str(skills_str).split(',') if skill.strip()
+        )
 
     resp = {
         'enhanced_title': str(enhanced_title),

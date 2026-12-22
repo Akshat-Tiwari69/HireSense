@@ -70,6 +70,7 @@ the arbiter instead of the worker.
 |------|-------|---------|
 | `assessment_questions.py` | ~160 | Builds one assessment's stored question set (below) |
 | `questions_bank.py` | ~1,100 | The offline question bank (below) |
+| `coding_problem_check.py` | ~85 | Runs an AI-written coding problem's reference solution on the code runner and keeps only the test cases it agrees with; the solution is never stored |
 | `ai_provider.py` | ~80 | The one OpenAI model setting (`OPENAI_MODEL`, default `gpt-6-luna`) and `chat_params()`, which builds request parameters for reasoning and older models |
 | `ai_question_generator.py` | ~760 | OpenAI question generation (model from `ai_provider.py`) |
 | `mcq_answers.py` | ~100 | `resolve_correct_index()`: the one way to read an MCQ answer key, so an option whose text is "C" or "3" is never mistaken for a letter or position (#56) |
