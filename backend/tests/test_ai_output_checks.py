@@ -168,6 +168,11 @@ def test_a_long_question_bank_is_read_to_the_end(monkeypatch):
     client.close.assert_called_once()
 
 
+def test_short_questions_are_limited_by_number_per_part():
+    chunks = admin_content._question_text_chunks("\n".join(f"{n}. Why {n}?" for n in range(1, 51)))
+    assert [len(chunk.splitlines()) for chunk in chunks] == [20, 20, 10]
+
+
 def test_an_unusable_reply_only_affects_its_own_part(monkeypatch):
     replies = iter(["[{ cut off"])
     client = _client(lambda chunk: next(replies, None) or _reply_for(chunk))

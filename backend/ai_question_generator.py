@@ -90,7 +90,7 @@ class AIQuestionGenerator:
         self.model = self._bounded_text(chat_model(), 100) or DEFAULT_CHAT_MODEL
         self.timeout_seconds = _bounded_float(
             timeout_seconds or os.environ.get("OPENAI_TIMEOUT_SECONDS"),
-            default=20.0,
+            default=45.0,  # a coding problem with its solutions is a long reply
             minimum=1.0,
             maximum=60.0,
         )

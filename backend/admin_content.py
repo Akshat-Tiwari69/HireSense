@@ -38,8 +38,10 @@ MAX_ARCHIVE_MEMBERS = 100
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_RESUME_BYTES = 10 * 1024 * 1024
 MAX_QUESTION_TEXT_CHARS = 100_000
-# About 20 questions: their JSON must fit in one 4,000-token reply.
+# One part's questions must fit, as JSON, in one 4,000-token reply. A question
+# takes about 120 tokens, so short ones are limited by number, not by length.
 QUESTION_CHUNK_CHARS = 6_000
+QUESTION_CHUNK_BLOCKS = 20
 MAX_AI_INPUT_CHARS = 20_000
 QUESTION_BANK_EXTENSIONS = ('pdf', 'docx')
 
@@ -280,13 +282,15 @@ def _question_text_chunks(text, limit=QUESTION_CHUNK_CHARS):
             blocks.append(line)
         else:
             blocks[-1] += '\n' + line
-    chunks = []
+    chunks, in_chunk = [], 0
     for block in blocks:
-        if chunks and len(chunks[-1]) + len(block) < limit:
+        if chunks and in_chunk < QUESTION_CHUNK_BLOCKS and len(chunks[-1]) + len(block) < limit:
             chunks[-1] += '\n' + block
+            in_chunk += 1
         else:
             pieces = [block[start:start + limit] for start in range(0, len(block), limit)]
             chunks.extend(pieces or [''])
+            in_chunk = 1
     return [chunk for chunk in chunks if chunk.strip()]
 
 

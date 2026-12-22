@@ -37,8 +37,6 @@ versioned; its history is in the merged pull requests.
 - An AI-written coding problem is now run before it is used. Its reference
   solution must pass on the code runner, test cases it disagrees with are
   dropped, and starter code that does not load is rejected.
-- Coding problems for stacks the runner does not support, such as Java, are
-  asked for in Python and JavaScript instead of failing.
 - Question banks longer than 12,000 characters are read to the end. Before, the
   rest was silently left out.
 - AI enhance keeps the spelling of skills such as AWS and PostgreSQL.
