@@ -30,9 +30,9 @@ _DROPPED_BREADCRUMBS = frozenset({"request_logger", "subprocess"})
 CLIENT_EVENTS_PER_HOUR = 100
 _REPEAT_SECONDS = 3600
 
-# These run on text a visitor can choose, so none may take quadratic time on one
-# long run: a match starts only where the run does.
-_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# These run on text a visitor can choose, so one long run must not take quadratic
+# time. An address has at most 64 characters before the @ and 63 between dots.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,}")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/-]{8,}=*")
 _CREDENTIAL = re.compile(

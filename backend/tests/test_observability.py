@@ -426,7 +426,7 @@ def test_scrubbing_removes_personal_data_and_secrets(text, expected):
     assert error_tracking.scrub_text(text) == expected
 
 
-@pytest.mark.parametrize("piece", ["a", "a.", "a@a.", "http://a"])
+@pytest.mark.parametrize("piece", ["a", "%", "a.", "a@a.", "http://a"])
 def test_scrubbing_one_long_run_is_quick(piece):
     started = time.perf_counter()
     error_tracking.scrub_text(piece * (200_000 // len(piece)))
