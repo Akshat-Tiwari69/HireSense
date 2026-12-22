@@ -28,6 +28,11 @@ versioned; its history is in the merged pull requests.
 - One permission table (`backend/permissions.py`, shown in `docs/ROLES.md`) decides
   what each staff role may do, for every route and the live video connection. The
   last super admin can no longer be deleted or given another role.
+- Staff stay signed in while they work: the session renews itself, an idle one asks
+  "Are you still there?" two minutes before it ends, and an ended one returns to
+  the sign-in page with the reason. After 12 hours (`STAFF_SESSION_MAX_HOURS`)
+  everyone signs in again. Signing out now ends the session on the server too.
+  Invalid tokens answer 401 instead of 422. Needs database migration 0008.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

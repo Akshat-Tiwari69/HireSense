@@ -6,7 +6,7 @@ import socketio
 import os
 import logging
 from pathlib import Path
-from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge, ServiceUnavailable
 from storage_config import get_upload_root
 from code_runner_config import code_runner_status
 from proctoring_ice import relay_status, report_settings_problems
@@ -37,7 +37,7 @@ from security_headers import (
     validate_jwt_secret,
 )
 from datetime import timedelta
-from auth import auth_bp
+from auth import auth_bp, session_id
 from interviewer_routes import interviewer_bp
 from interviewee_routes import interviewee_bp
 from admin_routes import admin_bp
@@ -47,7 +47,7 @@ from resume_routes import resume_bp
 from db_config import get_connection, return_connection
 from json_provider import IsoJSONProvider
 from schema_version import schema_readiness
-from user_db import get_user_by_id, user_auth_version
+from user_db import DatabaseError, get_session_user, user_auth_version
 from log_setup import configure_logging
 from error_tracking import init_error_tracking
 
@@ -87,21 +87,30 @@ def _get_jwt_secret():
         raise RuntimeError(f"JWT_SECRET_KEY {exc}.") from exc
 
 
-def _get_jwt_access_token_expires():
-    configured = os.environ.get('JWT_ACCESS_TOKEN_MINUTES', '60')
+def _bounded_setting(name, default, smallest, largest):
+    message = f"{name} must be an integer between {smallest} and {largest}."
     try:
-        minutes = int(configured)
+        value = int(os.environ.get(name, default))
     except ValueError as exc:
-        raise RuntimeError(
-            "JWT_ACCESS_TOKEN_MINUTES must be an integer between 5 and 480."
-        ) from exc
-    if not 5 <= minutes <= 480:
-        raise RuntimeError("JWT_ACCESS_TOKEN_MINUTES must be between 5 and 480.")
-    return timedelta(minutes=minutes)
+        raise RuntimeError(message) from exc
+    if not smallest <= value <= largest:
+        raise RuntimeError(message)
+    return value
+
+
+def _get_jwt_access_token_expires():
+    """How long a staff session lasts without activity; the browser renews it before that."""
+    return timedelta(minutes=_bounded_setting('JWT_ACCESS_TOKEN_MINUTES', 60, 5, 480))
+
+
+def _get_staff_session_max_age():
+    """How long after signing in a session can still be renewed."""
+    return timedelta(hours=_bounded_setting('STAFF_SESSION_MAX_HOURS', 12, 1, 168))
 
 
 app.config['JWT_SECRET_KEY'] = _get_jwt_secret()
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = _get_jwt_access_token_expires()
+app.config['STAFF_SESSION_MAX_AGE'] = _get_staff_session_max_age()
 # Refuse to start with an invalid DOCUMENT_PARSE_* limit rather than fail uploads.
 parse_limits()
 app.config['JWT_ALGORITHM'] = 'HS256'
@@ -113,18 +122,20 @@ app.config.setdefault('JWT_SKIP_USER_VERSION_CHECK', False)
 
 
 def _is_staff_token_revoked(jwt_payload):
-    """Fail closed when a staff account changed or disappeared after login."""
+    """Whether the session was signed out, or its account changed or disappeared.
+
+    Raises when the database cannot say: the request is refused with a 503, so
+    a short outage does not sign everyone out the way a 401 would.
+    """
     try:
-        user = get_user_by_id(jwt_payload.get('sub'))
-        if not user:
-            return True
-        if user.get('role') != jwt_payload.get('role'):
-            return True
-        issued_version = jwt_payload.get('user_auth_version')
-        return not issued_version or issued_version != user_auth_version(user)
-    except Exception:
+        user = get_session_user(jwt_payload.get('sub'), session_id(jwt_payload))
+    except DatabaseError as exc:
         logger.exception("Unable to validate the current JWT user state")
+        raise ServiceUnavailable() from exc
+    if not user or user.get('role') != jwt_payload.get('role'):
         return True
+    issued_version = jwt_payload.get('user_auth_version')
+    return not issued_version or issued_version != user_auth_version(user)
 
 
 @jwt.token_in_blocklist_loader
@@ -134,37 +145,35 @@ def staff_token_revocation_callback(_jwt_header, jwt_payload):
     return _is_staff_token_revoked(jwt_payload)
 
 
+def _not_signed_in(code, message):
+    """Every token problem answers 401 in one shape; `code` tells the browser what to say."""
+    return jsonify({'status': 'error', 'code': code, 'message': message}), 401
+
+
 @jwt.revoked_token_loader
 def revoked_token_callback(_jwt_header, _jwt_payload):
-    return jsonify({
-        'status': 'error',
-        'message': 'Your account or permissions changed. Please login again.'
-    }), 401
+    return _not_signed_in(
+        'session_ended', 'Your session ended or your account changed. Please sign in again.'
+    )
 
-# JWT error handlers
+
 @jwt.expired_token_loader
 def expired_token_callback(_jwt_header, _jwt_payload):
     logger.warning("[WARNING] JWT token expired")
-    return jsonify({
-        'status': 'error',
-        'message': 'Token has expired. Please login again.'
-    }), 401
+    return _not_signed_in('token_expired', 'Your session expired. Please sign in again.')
+
 
 @jwt.invalid_token_loader
 def invalid_token_callback(_error):
     logger.warning("Invalid JWT token rejected")
-    return jsonify({
-        'status': 'error',
-        'message': 'Invalid token. Please login again.'
-    }), 422
+    return _not_signed_in('token_invalid', 'Invalid token. Please sign in again.')
+
 
 @jwt.unauthorized_loader
 def unauthorized_callback(_error):
     logger.warning("Request rejected because authentication is missing")
-    return jsonify({
-        'status': 'error',
-        'message': 'Authorization token is missing. Please login.'
-    }), 401
+    return _not_signed_in('token_missing', 'Authorization token is missing. Please sign in.')
+
 
 # HTTP and Socket.IO share the same validated, fail-closed browser allowlist.
 cors_origins = configured_cors_origins()

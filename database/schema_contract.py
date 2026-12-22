@@ -71,6 +71,7 @@ TABLE_COLUMNS = {
         "created_at", "updated_at",
     },
     "question_bank_links": {"id", "bank_id", "job_id", "sector_id"},
+    "revoked_sessions": {"id", "session_id", "expires_at"},
     "background_tasks": {
         "id", "kind", "status", "priority", "parent_id", "subject_type",
         "subject_id", "payload", "result", "last_error", "attempts",
@@ -157,6 +158,7 @@ REQUIRED_UNIQUE_INDEXES = {
     "idx_mcq_assessment_question_unique",
     "idx_proctoring_verdicts_assessment_unique",
     "idx_psychometric_assessment_question_unique",
+    "idx_revoked_sessions_session_unique",
     "idx_scheduled_assessments_access_token_hash_unique",
     "idx_scheduled_assessments_candidate_active_unique",
     "idx_users_email_lower_unique",

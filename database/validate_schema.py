@@ -683,6 +683,19 @@ def _validate_question_bank_links(cursor, check_violation, unique_violation) -> 
     cursor.execute("DELETE FROM custom_question_bank WHERE id = %s", (bank,))
 
 
+def _validate_revoked_sessions(cursor, unique_violation) -> None:
+    """A signed-out session is recorded once (migration 0008)."""
+
+    insert = "INSERT INTO revoked_sessions (session_id, expires_at) VALUES ('s', now())"
+    cursor.execute(insert)
+    try:
+        cursor.execute(insert)
+    except unique_violation:
+        cursor.execute("DELETE FROM revoked_sessions")
+        return
+    raise ValidationError("revoked_sessions accepted the same session twice")
+
+
 def validate_against_postgres(database_url: str, found: tuple) -> None:
     """Run the schema on real PostgreSQL.
 
@@ -737,6 +750,7 @@ def validate_against_postgres(database_url: str, found: tuple) -> None:
             _validate_question_bank_links(
                 cursor, errors.CheckViolation, errors.UniqueViolation
             )
+            _validate_revoked_sessions(cursor, errors.UniqueViolation)
 
     finally:
         cursor.execute("RESET search_path")

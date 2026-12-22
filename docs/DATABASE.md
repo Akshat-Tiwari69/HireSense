@@ -72,6 +72,7 @@ values.
 | `audit_log` | Immutable-style staff action trail | `id`, `user_id`, `user_email`, `action`, `entity_type`, `entity_id`, `details`, `ip_address`, `created_at` |
 | `custom_question_bank` | Uploaded source file, extracted text, and parsed questions | `id`, `original_filename`, `file_path`, `questions_text`, `parsed_questions`, `uploaded_by`, `description`, `tags`, `is_active`, `created_at`, `updated_at` |
 | `question_bank_links` | The jobs and sectors a question bank is attached to; each row names one or the other | `id`, `bank_id`, `job_id`, `sector_id` |
+| `revoked_sessions` | Staff sessions ended by signing out, kept until their tokens have expired | `id`, `session_id`, `expires_at` |
 | `background_tasks` | Slow work queued by a request and run outside it: resume screening, bulk uploads (a parent task per archive, a child per resume), question banks and sets, role matching, AI writing help | `id`, `kind`, `status`, `priority`, `parent_id`, `subject_type`, `subject_id`, `payload`, `result`, `last_error`, `attempts`, `max_attempts`, `run_after`, `locked_by`, `heartbeat_at`, `created_by`, `created_at`, `started_at`, `finished_at`, `updated_at` |
 
 `parsed_skills`, `required_skills`, and `preferred_skills` are text fields whose

@@ -16,7 +16,7 @@ approximate (December 2026). Request and response details are in
 | `app.py` | ~360 | Flask app setup: logging and error tracking, JWT config and revocation, blueprint registration, the background task runner and assessment sweep, error handlers, health routes |
 | `run.py` | ~30 | Development server entry point (`python run.py`) |
 | `websocket_server.py` | ~650 | Socket.IO server: authenticated WebRTC signalling routed per staff viewer, `get_ice_servers`, `video_state`; exposes `app_with_socketio` |
-| `auth.py` | ~300 | Login, demo login, current user, token verification, `issue_session()` |
+| `auth.py` | ~370 | Login, demo login, renewing a session, sign-out, current user, token verification, `issue_session()` |
 | `password_routes.py` | ~130 | Forgot, reset and change password under `/api/auth` (#69) |
 | `resume_routes.py` | ~350 | Public application upload (`POST /api/resume/upload`) with the consent record |
 | `interviewer_routes.py` | ~1,150 | Hiring review API (interviewer, recruiter, sector admin): applications, scheduling, results, review, evidence, decisions |
@@ -134,8 +134,9 @@ Creates the Flask app, loads `local.env` (if present) or `.env`, and configures:
   first. Unexpected errors answer 500 with the request's `request_id`.
 - **JWT:** `JWT_SECRET_KEY` (required, validated), HS256, header-only tokens,
   lifetime from `JWT_ACCESS_TOKEN_MINUTES` (default 60). `_is_staff_token_revoked()`
-  rejects tokens whose user was deleted, changed role, or was updated since login
-  (a new password, for example).
+  rejects tokens whose session was signed out, or whose user was deleted, changed
+  role, or was updated since login (a new password, for example). Every token
+  problem answers 401 with a `code`; a database outage answers 503.
 - **Middleware:** CORS, security headers, request logging, rate limiting.
 - **Body limit:** 11 MB (`MAX_REQUEST_BODY_MB`), rejected early by `reject_oversized_request()`.
 - **Startup checks:** invalid `DOCUMENT_PARSE_*`, retention or task settings stop
@@ -343,7 +344,7 @@ python scripts/run_migration.py --status
 ```
 
 Migrations live in `database/migrations` (`0001_baseline.sql` to
-`0007_question_bank_links.sql`). Each runs once, in order, and is recorded with
+`0008_revoked_sessions.sql`). Each runs once, in order, and is recorded with
 its checksum in `schema_migrations`. A database installed before migrations
 were tracked is refused.
 The script reads `DATABASE_URL`, serializes concurrent schema work with a

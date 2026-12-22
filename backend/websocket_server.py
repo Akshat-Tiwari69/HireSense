@@ -11,11 +11,12 @@ import socketio
 from eventlet.semaphore import Semaphore
 
 from assessment_db import hash_assessment_token
+from auth import session_id
 from db_config import get_connection, return_connection
 from permissions import SECTOR_SCOPED_ROLES, role_can
 from proctoring_ice import ice_configuration
 from security_headers import configured_cors_origins
-from user_db import get_user_by_id, user_auth_version
+from user_db import get_session_user, user_auth_version
 
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ def _verify_interviewer_jwt(token):
         user_id = _positive_int(decoded.get("sub"))
         if not role_can(role, "proctoring:watch") or user_id is None:
             return None
-        user = get_user_by_id(user_id)
+        user = get_session_user(user_id, session_id(decoded))
         if (
             not user
             or user.get("role") != role

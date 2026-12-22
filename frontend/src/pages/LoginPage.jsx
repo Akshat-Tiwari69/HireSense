@@ -10,7 +10,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDemoMode } from '../hooks/useDemoMode';
 import { useToast } from '../hooks/use-toast';
 import { api } from '../services/api';
-import { ADMIN_ROLES } from '../services/session';
+import { ADMIN_ROLES, sessionFromResponse } from '../services/session';
 
 const routeForRole = (role) => {
   if (ADMIN_ROLES.includes(role)) return '/admin';
@@ -29,7 +29,7 @@ const LoginPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { toast } = useToast();
-  const { signIn, signOut, status, user } = useAuth();
+  const { notice, signIn, signOut, status, user } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -59,12 +59,9 @@ const LoginPage = () => {
     setLoginError('');
     signOut();
     try {
-      const response = await request();
-      const token = response?.data?.data?.access_token;
-      const authenticatedUser = response?.data?.data?.user;
-      if (!token || !authenticatedUser?.role) throw new Error('Invalid login response');
-
-      signIn({ token, user: authenticatedUser });
+      const session = sessionFromResponse(await request());
+      const authenticatedUser = session.user;
+      signIn(session);
       toast({ title: 'Signed in', description: `Welcome back${authenticatedUser.name ? `, ${authenticatedUser.name}` : ''}.` });
       navigate(routeForRole(authenticatedUser.role), { replace: true });
     } catch (error) {
@@ -128,6 +125,12 @@ const LoginPage = () => {
           {accessMessage && (
             <div role="alert" className="mb-5 rounded-lg border border-destructive/25 bg-destructive/5 px-4 py-3 text-sm text-destructive">
               {accessMessage}
+            </div>
+          )}
+
+          {notice && !accessMessage && (
+            <div role="status" className="mb-5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+              {notice}
             </div>
           )}
 

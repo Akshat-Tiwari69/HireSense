@@ -77,14 +77,40 @@ def get_user_by_email(email):
         raise DatabaseError("Error retrieving user by email") from e
 
 
+def get_session_user(user_id, session_id):
+    """The account a staff token names, or None once that session was signed out."""
+    return _user_by_id(
+        user_id,
+        " AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE session_id = %s)",
+        (session_id,),
+    )
+
+
+def revoke_session(session_id, expires_at):
+    """End one staff session until its last token has expired; drop entries past that."""
+    with db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM revoked_sessions WHERE expires_at < CURRENT_TIMESTAMP")
+        cursor.execute(
+            "INSERT INTO revoked_sessions (session_id, expires_at) VALUES (%s, %s) "
+            "ON CONFLICT (session_id) DO NOTHING",
+            (session_id, expires_at),
+        )
+        conn.commit()
+
+
 def get_user_by_id(user_id):
+    return _user_by_id(user_id)
+
+
+def _user_by_id(user_id, condition="", params=()):
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT id, email, role, name, created_at, updated_at, sector_id
-                   FROM users WHERE id = %s""",
-                (user_id,)
+                   FROM users WHERE id = %s""" + condition,
+                (user_id, *params)
             )
             row = cursor.fetchone()
 

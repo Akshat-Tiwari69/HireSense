@@ -267,6 +267,10 @@ src/
 
 - HS256 JWTs sent as `Authorization: Bearer` headers; lifetime set by
   `JWT_ACCESS_TOKEN_MINUTES` (default 60, allowed 5–480)
+- Sessions slide: the browser renews the token while its user is active and asks
+  "Stay signed in?" two minutes before an idle session expires. After
+  `STAFF_SESSION_MAX_HOURS` (default 12) everyone signs in again
+- Signing out ends the session on the server (`revoked_sessions`)
 - Tokens are rejected when the account was deleted or updated after login
   (role, password, or any other change), so edits end existing sessions.
   Changing your own password answers with a new token and ends the others

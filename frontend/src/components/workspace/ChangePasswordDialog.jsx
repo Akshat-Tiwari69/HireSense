@@ -5,6 +5,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../hooks/use-toast';
 import { newPasswordErrors } from '../../lib/passwords';
 import { api } from '../../services/api';
+import { sessionFromResponse } from '../../services/session';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -59,8 +60,7 @@ const ChangePasswordDialog = ({ open, onOpenChange }) => {
         current_password: form.current,
         new_password: form.password,
       });
-      const { access_token: token, user } = response.data.data;
-      signIn({ token, user });
+      signIn(sessionFromResponse(response));
       toast({ title: 'Password changed', description: 'Any other device signed in to your account was signed out.' });
       setOpen(false);
     } catch (requestError) {

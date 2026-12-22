@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ProctorMonitor from './ProctorMonitor';
 
-const harness = vi.hoisted(() => ({ sockets: [], peers: [], stats: [] }));
+const harness = vi.hoisted(() => ({ token: 'staff-jwt', sockets: [], peers: [], stats: [] }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ token: 'staff-jwt', user: { id: 7 } }),
+  useAuth: () => ({ token: harness.token, user: { id: 7 } }),
 }));
 
 vi.mock('socket.io-client', () => ({
@@ -108,6 +108,18 @@ afterEach(() => {
 });
 
 describe('ProctorMonitor', () => {
+  it('keeps the video when the session is renewed, and reconnects with the new token', async () => {
+    const { rerender } = render(<ProctorMonitor assessmentId={21} onClose={() => {}} />);
+    harness.token = 'renewed-jwt';
+    rerender(<ProctorMonitor assessmentId={21} onClose={() => {}} />);
+    harness.token = 'staff-jwt';
+
+    expect(harness.sockets).toHaveLength(1);
+    const send = vi.fn();
+    harness.sockets[0].options.auth(send);
+    expect(send).toHaveBeenCalledWith({ role: 'staff', assessment_id: 21, token: 'renewed-jwt' });
+  });
+
   it('joins only once it has the ICE servers, and connects through them', async () => {
     const socket = await open();
 

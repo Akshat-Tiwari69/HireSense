@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { api, isRelativeApiUrl } from './api';
-import { clearStaffSession, saveStaffSession } from './session';
+import { clearStaffSession, getStaffSession, saveStaffSession } from './session';
 
 const originalAdapter = api.defaults.adapter;
 
@@ -59,6 +59,41 @@ describe('API request boundary', () => {
       'assessment-token',
     );
     expect(publicJobs.data.headers['X-Assessment-Token']).toBeUndefined();
+  });
+
+  describe('when the server refuses a token', () => {
+    const refuse = (code) => {
+      api.defaults.adapter = async (config) => {
+        throw Object.assign(new Error('refused'), {
+          config, response: { status: 401, data: { code } },
+        });
+      };
+    };
+    const reasons = [];
+    const onExpired = (event) => reasons.push(event.detail);
+    beforeEach(() => {
+      reasons.length = 0;
+      window.addEventListener('hiresense:session-expired', onExpired);
+    });
+    afterEach(() => window.removeEventListener('hiresense:session-expired', onExpired));
+
+    it('ends the session and says why', async () => {
+      refuse('token_expired');
+      await expect(api.get('/api/admin/users')).rejects.toThrow('refused');
+
+      expect(reasons).toEqual(['token_expired']);
+      expect(getStaffSession()).toBeNull();
+    });
+
+    it('ignores the refusal of a token that was already replaced', async () => {
+      refuse('token_expired');
+      const headers = { Authorization: 'Bearer older-token' };
+      const request = api.post('/api/auth/logout', null, { headers });
+      await expect(request).rejects.toThrow('refused');
+
+      expect(reasons).toEqual([]);
+      expect(getStaffSession().token).toBe('staff-token');
+    });
   });
 
   it('refuses an absolute request before the adapter can send it', async () => {

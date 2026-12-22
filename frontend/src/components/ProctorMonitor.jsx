@@ -27,6 +27,9 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
   const [video, setVideo] = useState({ state: 'idle', route: null });
 
   const videoRef = useRef(null);
+  // Renewing the session must not restart the video; a reconnect takes the newest token.
+  const tokenRef = useRef(token);
+  useEffect(() => { tokenRef.current = token; }, [token]);
 
   useEffect(() => {
     let cancelled = false;
@@ -38,11 +41,11 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
 
     const socket = io(API_BASE_URL, {
       transports: ['websocket', 'polling'],
-      auth: {
+      auth: (send) => send({
         role: 'staff',
         assessment_id: assessmentId,
-        token,
-      },
+        token: tokenRef.current,
+      }),
     });
 
     const report = (state, route = null) => {
@@ -140,7 +143,7 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
       socket.emit('join_as_interviewer', {
         assessment_id: assessmentId,
         user_id: user?.id,
-        token,
+        token: tokenRef.current,
       });
     });
 
@@ -191,7 +194,7 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
       destroyPeer();
       socket.disconnect();
     };
-  }, [assessmentId, token, user?.id]);
+  }, [assessmentId, user?.id]);
 
   let streamLabel = candidatePresent ? 'Candidate connected; waiting for video' : 'Waiting for candidate';
   if (video.state === 'connecting') streamLabel = 'Connecting video';

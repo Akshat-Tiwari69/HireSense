@@ -26,9 +26,15 @@ All responses follow a standard envelope:
 Authorization: Bearer <access_token>
 ```
 
-Tokens expire after `JWT_ACCESS_TOKEN_MINUTES` (default 60 minutes). A token
-is also rejected once the user's account is updated or deleted (a new password
-or role, for example). Obtain a token via the login endpoint.
+Tokens expire after `JWT_ACCESS_TOKEN_MINUTES` (default 60 minutes).
+[`POST /api/auth/refresh`](#sessions) exchanges a valid token for a new one until
+`STAFF_SESSION_MAX_HOURS` (default 12) after signing in. A token is also rejected
+once its session was signed out, or the user's account is updated or deleted (a
+new password or role, for example). Obtain a token via the login endpoint.
+
+A token problem always answers 401 with
+`{"status": "error", "code": "...", "message": "..."}`, where `code` is
+`token_missing`, `token_invalid`, `token_expired` or `session_ended`.
 
 **Request ids:** every response carries an `X-Request-ID` header. An unexpected
 failure answers 500 with `{"status": "error", "message": "Internal server error",
@@ -43,19 +49,12 @@ question bank parsing) answers `202 Accepted` with
 `data.task.{id, kind, state}`. Poll [`GET /api/tasks/:task_id`](#background-tasks)
 until `state` is `succeeded` (read `result`) or `failed` (read `message`).
 
-## Role hierarchy
+## Roles
 
-Job and sector endpoints use this minimum-level hierarchy. Other blueprints
-check an explicit set of roles instead (see each section).
-
-| Role | Level | Description |
-|------|-------|-------------|
-| `super_admin` | 100 | Full system control |
-| `admin` | 90 | Treated as `super_admin` by job and sector endpoints |
-| `sector_admin` | 70 | Sector-scoped management |
-| `recruiter` | 50 | Job postings and matching |
-| `interviewer` | 30 | Candidate management |
-| `proctor` | 20 | Live session monitoring |
+Each staff endpoint needs one permission, and 403 means the caller's role does
+not hold it. [ROLES.md](ROLES.md#permission-matrix) lists the roles and what
+each one may do. `sector_admin` and `recruiter` accounts only reach records in
+their own sector.
 
 ---
 
@@ -114,7 +113,18 @@ GET /api/auth/verify
 
 Validate that the current JWT token is still valid. Requires JWT.
 
-**Response:** `data.{user_id, role, name}`
+**Response:** `data.{user_id, role, name, expires_in, session_ends_in}`, with
+the seconds left on the token and on the session.
+
+### Sessions
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `POST` | `/api/auth/refresh` | JWT | A new token for the same session. Answers like login: `data.{access_token, expires_in, session_ends_in, user}` |
+| `POST` | `/api/auth/logout` | JWT | Ends the session on the server; every token it was given stops working |
+
+The tokens travel only in the `Authorization` header, never in a cookie, so
+another site cannot use them.
 
 ### Passwords
 

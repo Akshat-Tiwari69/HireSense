@@ -91,6 +91,8 @@ ROUTES = {
 SIGNED_IN = {
     "POST /api/auth/change-password",
     "GET /api/auth/me",
+    "POST /api/auth/logout",
+    "POST /api/auth/refresh",
     "GET /api/auth/verify",
     "GET /api/tasks/<int:task_id>",
 }
@@ -211,7 +213,7 @@ def test_every_permission_belongs_to_a_role_and_every_role_is_listed():
 def test_socket_sign_in_accepts_only_roles_that_may_watch(monkeypatch, role):
     user = {"id": 1, "role": role, "sector_id": 1}
     monkeypatch.setattr(websocket_server, "_flask_app", app)
-    monkeypatch.setattr(websocket_server, "get_user_by_id", lambda _id: user)
+    monkeypatch.setattr(websocket_server, "get_session_user", lambda _id, _session: user)
     monkeypatch.setattr(websocket_server, "user_auth_version", lambda _user: None)
     with app.app_context():
         token = _headers(role)["Authorization"].split()[1]

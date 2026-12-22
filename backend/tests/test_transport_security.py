@@ -201,6 +201,14 @@ def test_staff_access_token_lifetime_is_bounded(monkeypatch, minutes):
         app_module._get_jwt_access_token_expires()
 
 
+@pytest.mark.parametrize("hours", ["0", "169", "soon"])
+def test_staff_session_length_is_bounded(monkeypatch, hours):
+    monkeypatch.setenv("STAFF_SESSION_MAX_HOURS", hours)
+
+    with pytest.raises(RuntimeError, match="STAFF_SESSION_MAX_HOURS"):
+        app_module._get_staff_session_max_age()
+
+
 def test_http_exception_descriptions_are_not_reflected_to_clients():
     secret = "postgresql://user:password@private.example/database"
     with app_module.app.app_context():

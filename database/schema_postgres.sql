@@ -566,6 +566,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_question_bank_links_sector_unique
 CREATE INDEX IF NOT EXISTS idx_question_bank_links_job ON question_bank_links(job_id);
 CREATE INDEX IF NOT EXISTS idx_question_bank_links_sector ON question_bank_links(sector_id);
 
+-- Staff sessions ended by signing out, kept until their tokens have expired
+-- (backend/user_db.py).
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+    id SERIAL PRIMARY KEY,
+    session_id VARCHAR(64) NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_revoked_sessions_session_unique
+    ON revoked_sessions(session_id);
+
 
 -- ============================================================================
 -- 8. BACKGROUND TASKS
@@ -708,7 +719,7 @@ BEGIN
         'coding_submissions', 'psychometric_responses',
         'proctoring_violations', 'email_logs', 'candidate_job_matches',
         'audit_log', 'custom_question_bank', 'background_tasks',
-        'proctoring_verdicts', 'question_bank_links'
+        'proctoring_verdicts', 'question_bank_links', 'revoked_sessions'
     ]
     LOOP
         IF to_regclass(format('%I.%I', target_schema, app_table)) IS NOT NULL THEN
