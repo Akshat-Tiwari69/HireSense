@@ -448,3 +448,56 @@ def test_generated_expected_values_are_stored_as_compact_json():
         cases = generator.generate_test_cases("Any problem", count=10)
 
     assert [case["expected"] for case in cases] == ["[0,1]", "true", "[]", "null", "plain text"]
+
+
+def test_object_test_inputs_become_call_arguments_in_parameter_order():
+    generator = _generator_without_provider()
+    generator.client = MagicMock()
+    raw_problem = {
+        "title": "Order total",
+        "description": "Add the orders above a threshold.",
+        "starter_code": {
+            "python": (
+                "def total_above(orders: Dict[str, List[int]], minimum: int = 0) -> int:\n"
+                "    pass"
+            ),
+            "javascript": "function totalAbove(orders, minimum) {}",
+        },
+        "test_cases": [
+            {"input": {"minimum": 15, "orders": {"a": [10, 20]}}, "expected": 20},
+            {"input": "{\"a\": [5]}, 0", "expected": 5, "is_hidden": True},
+            {"input": {"orders": {"a": [1]}}, "expected": 1},
+            {"input": {"orders": [], "minimum": 0, "extra": 1}, "expected": 0},
+            {"input": True, "expected": 0},
+        ],
+    }
+
+    with patch.object(generator, "_generate_problem_from_api", return_value=raw_problem):
+        problem = generator.generate_coding_problem(["Python"], difficulty="easy")
+
+    assert problem["title"] == "Order total"
+    assert [case["input"] for case in problem["test_cases"]] == [
+        '{"a":[10,20]}, 15',
+        '{"a": [5]}, 0',
+        "True",
+    ]
+
+
+def test_starter_parameter_names_fall_back_to_javascript():
+    names = AIQuestionGenerator._starter_parameter_names(
+        {"python": "x = 1", "javascript": "function twoSum(nums, target = 0) {}"}
+    )
+    assert names == ["nums", "target"]
+    assert AIQuestionGenerator._starter_parameter_names({}) == []
+
+
+def test_generation_prompts_spell_out_the_test_input_format():
+    generator = _generator_without_provider()
+    generator.client = MagicMock()
+    with patch.object(generator, "_generate_problem_from_api", return_value={}) as call:
+        generator.generate_coding_problem(["Python"], difficulty="easy")
+    assert generator_module.TEST_CASE_FORMAT in call.call_args.args[1]
+
+    with patch.object(generator, "_call_openai_api", return_value="[]") as call:
+        generator.generate_test_cases("Add two numbers", count=2)
+    assert generator_module.TEST_CASE_FORMAT in call.call_args.kwargs["user_message"]
