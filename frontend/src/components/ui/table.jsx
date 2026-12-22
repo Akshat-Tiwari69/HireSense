@@ -3,7 +3,13 @@ import * as React from "react"
 import { cn } from "@/lib/utils.js"
 
 const Table = React.forwardRef(({ className, ...props }, ref) => (
-  <div className="relative w-full overflow-auto">
+  // Wide tables scroll sideways, and the arrow keys only scroll what has focus.
+  <div
+    className="relative w-full overflow-auto"
+    role="group"
+    tabIndex={0}
+    aria-label={`${props['aria-label'] || 'Table'}, scrollable`}
+  >
     <table
       ref={ref}
       className={cn("w-full caption-bottom text-sm", className)}

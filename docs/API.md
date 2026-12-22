@@ -596,6 +596,7 @@ list (no paging cursor).
 | `GET` | `/api/health/metrics` | Counts for the on-host monitor (process, requests, email, tasks). Answers only direct loopback calls; through the public site it is a 404 |
 | `POST` | `/api/client-errors` | A browser error report (`message` required; `kind`, `name`, `stack`, `component_stack`, `path`), at most 16 KB. Scrubbed of personal data, logged, and sent to error tracking when `SENTRY_DSN` is set. Answers 204 |
 | `GET` | `/api/privacy` | Public: the candidate privacy notice's `notice_version` and `retention` (`evidence_days`, `resume_days`; 0 keeps the data until an admin erases it) |
+| `GET` | `/api/sitemap.xml` | Public: the sitemap named in `robots.txt`, with the public pages and every open role (no roles in `DEMO_MODE`) |
 | `POST` | `/api/resume/upload` | Submit an application (below) |
 
 **Readiness** answers 200 when PostgreSQL is reachable and the schema is

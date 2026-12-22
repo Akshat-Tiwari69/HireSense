@@ -20,6 +20,9 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { useDemoMode } from '../hooks/useDemoMode';
+import { jobPostingJson } from '../lib/jobPosting';
+import { applyPageMeta, metaForJob } from '../lib/pageMeta';
 import { PRIVACY_NOTICE_VERSION } from '../lib/privacy';
 import { api } from '../services/api';
 
@@ -64,6 +67,17 @@ const ApplyPage = () => {
     () => jobs.find((job) => String(job.id) === String(selectedJobId)) || location.state?.job || null,
     [jobs, location.state?.job, selectedJobId],
   );
+
+  // The link's own role, which the page's title and job data describe whatever
+  // is picked in the list. A demo's roles are made up, so they are only offered
+  // to search engines once the server has said this is not a demo.
+  const searchable = useDemoMode() === false;
+  const linkedJob = jobId ? jobs.find((job) => String(job.id) === String(jobId)) : null;
+  useEffect(() => {
+    if (linkedJob) applyPageMeta(metaForJob(linkedJob, { searchable }));
+    else if (jobId && jobsState === 'ready') applyPageMeta({ title: 'Role closed', path: `/apply/${jobId}`, index: false });
+  }, [jobId, jobsState, linkedJob, searchable]);
+  const jobPosting = linkedJob && searchable ? jobPostingJson(linkedJob, window.location.origin) : null;
 
   const chooseFile = (nextFile) => {
     if (!nextFile) return;
@@ -147,6 +161,7 @@ const ApplyPage = () => {
 
   return (
     <div className="min-h-screen bg-background">
+      {jobPosting && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jobPosting }} />}
       <header className="border-b bg-card">
         <div className="page-wrap flex h-16 items-center justify-between">
           <Link to="/"><Logo /></Link>
@@ -189,6 +204,8 @@ const ApplyPage = () => {
               <div className="mt-4 rounded-xl border bg-muted/35 p-4">
                 <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{selectedJob.title}</span>{selectedJob.experience_level && <Badge variant="secondary" className="capitalize">{selectedJob.experience_level}</Badge>}</div>
                 <div className="mt-2 flex flex-wrap gap-4 text-sm text-muted-foreground">{selectedJob.department && <span>{selectedJob.department}</span>}{selectedJob.work_mode && <span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{selectedJob.work_mode}</span>}</div>
+                {selectedJob.description && <p className="mt-3 whitespace-pre-line text-sm leading-6 text-muted-foreground">{selectedJob.description}</p>}
+                {selectedJob.required_skills && <p className="mt-3 text-sm"><span className="font-medium">Required skills:</span> {selectedJob.required_skills}</p>}
               </div>
             )}
           </section>

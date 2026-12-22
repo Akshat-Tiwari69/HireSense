@@ -33,6 +33,7 @@ approximate (December 2026). Request and response details are in
 | `task_routes.py` | ~230 | `GET /api/tasks/<id>`, the admin task list and retry |
 | `ops_routes.py` | ~120 | `GET /api/health/metrics` (loopback only) and `POST /api/client-errors` |
 | `privacy_routes.py` | ~20 | `GET /api/privacy`: the notice version and retention periods |
+| `sitemap_routes.py` | ~70 | `GET /api/sitemap.xml`: the public pages and open roles for search engines |
 | `interviewee_routes.py` | ~30 | Parent candidate blueprint that registers the three sub-blueprints |
 | `interviewee_session.py` | ~470 | Token verification, start/resume, remaining time |
 | `interviewee_answers.py` | ~690 | Answer submission, code runs, completion and scoring |
@@ -95,6 +96,7 @@ the arbiter instead of the worker.
 | File | Lines | Purpose |
 |------|-------|---------|
 | `resume_analyzer.py` | ~640 | OpenAI resume analysis (`OPENAI_RESUME_MODEL`, else the shared model) with a rule-based fallback; `analyze_resume()` always returns the same shape |
+| `resume_name.py` | ~160 | The candidate's name from the top of a resume without AI, or none when nothing looks like one |
 | `resume_parser.py` | ~90 | `job_skill_list()`, `read_resume_text()`, `parse_resume()`, `calculate_match_score()` |
 | `job_matcher.py` | ~460 | Rule-based scoring plus AI re-ranking of the top 5 matches |
 | `email_service.py` | ~1,250 | Email through Resend or SMTP (`EMAIL_PROVIDER` `auto`, `resend` or `smtp`): invitations, cancellations, rejections, decisions, password resets |
@@ -104,7 +106,7 @@ the arbiter instead of the worker.
 | `demo_mode.py` | ~20 | `demo_mode_enabled()` and the demo account emails |
 | `datetime_utils.py` | ~80 | `parse_client_datetime()` (rejects times without an offset) and `resolve_time_zone()` |
 | `json_provider.py` | ~20 | JSON responses that write dates as ISO 8601 |
-| `rate_limiter.py` | ~140 | Per-endpoint limits (Flask-Limiter, in memory). `REDIS_URL` is not supported yet: the `redis` package is missing (#82) |
+| `rate_limiter.py` | ~140 | Per-endpoint limits (Flask-Limiter). In memory, or in Redis when `REDIS_URL` is set |
 | `security_headers.py` | ~160 | HTTP security headers, proxy headers, CORS origin validation |
 | `request_logger.py` | ~120 | Request logging with timing; gives each request its `X-Request-ID` |
 | `log_setup.py` | ~120 | JSON log lines in production (`LOG_FORMAT`), each with the request id; assessment tokens are removed |

@@ -100,7 +100,7 @@ const LoginPage = () => {
         <Link to="/" className="relative z-10 w-fit"><Logo className="text-white" /></Link>
         <div className="relative z-10 max-w-lg">
           <p className="text-xs font-semibold uppercase tracking-[.16em] text-blue-300">Secure staff workspace</p>
-          <h1 className="display-face mt-4 text-5xl leading-tight">The right context, before the next decision.</h1>
+          <p className="display-face mt-4 text-5xl leading-tight">The right context, before the next decision.</p>
           <p className="mt-5 text-lg leading-8 text-slate-300">Review applicants, coordinate assessments, and record outcomes in the workspace assigned to your role.</p>
           <div className="mt-8 space-y-3 text-sm text-slate-300">
             {['Server-verified staff sessions', 'Role-scoped candidate access', 'Separate automated and human decisions'].map((item) => (

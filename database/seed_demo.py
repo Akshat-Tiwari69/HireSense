@@ -12,6 +12,9 @@ Usage (repository root, backend environment configured as for the server):
     python database/seed_demo.py --reset   # delete ALL hiring data and demo accounts
                                            # (real staff accounts stay), then seed
 
+--reset runs only where the environment says DEMO_MODE=true (the public demo), or
+on a development or test database named with --yes-delete-everything <database>.
+
 On a server, run it as the backend service user so resume files land in
 UPLOAD_FOLDER. Pair the deployment with DEMO_MODE=true.
 """
@@ -28,6 +31,9 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 sys.path.insert(0, str(BACKEND))
+# What the environment itself says, before the line below changes it: only a
+# deployment already marked as a demo may be reset without naming its database.
+CONFIGURED_DEMO_MODE = os.environ.get("DEMO_MODE", "").strip().lower() == "true"
 # Seeding sends invitations and decisions; record them, never email anyone.
 os.environ["DEMO_MODE"] = "true"
 # The seeder runs background tasks itself (settle_tasks), never in a runner thread.
@@ -54,6 +60,8 @@ DEMO_TABLES = (
     "psychometric_responses", "assessments", "scheduled_assessments",
     "candidates", "job_descriptions",
 )
+
+RESETTABLE_ENVIRONMENTS = ("development", "test")
 
 STAFF = {
     "admin": "Asha Verma",
@@ -197,7 +205,32 @@ def upload_entry(stored_path):
     return entry if root in entry.parents else None
 
 
-def reset():
+def refuse_unsafe_reset(confirmed_database):
+    """Stop unless this database is a demo, or a named development or test one.
+
+    The reset deletes every candidate, job and assessment, and nothing brings
+    them back but a backup.
+    """
+    if CONFIGURED_DEMO_MODE:
+        return
+    environment = os.environ.get("APP_ENV", "production").strip().lower()
+    if environment not in RESETTABLE_ENVIRONMENTS:
+        raise SystemExit(
+            "Refusing to reset: this is not a demo. --reset deletes every candidate, job and "
+            "assessment, so it needs DEMO_MODE=true in the environment, or APP_ENV set to "
+            f"{' or '.join(RESETTABLE_ENVIRONMENTS)} (it is {environment!r})."
+        )
+    database = existing_row("SELECT current_database()", ())[0]
+    if confirmed_database == database:
+        return
+    print(f"The reset would delete these rows from the database {database!r}:")
+    for table in DEMO_TABLES:
+        print(f"  {table:<24} {existing_row(f'SELECT COUNT(*) FROM {table}', ())[0]}")  # noqa: S608
+    raise SystemExit(f"Nothing was deleted. To go ahead, add: --yes-delete-everything {database}")
+
+
+def reset(confirmed_database=None):
+    refuse_unsafe_reset(confirmed_database)
     with db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -413,6 +446,11 @@ def seed():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--reset", action="store_true", help="delete existing demo data before seeding")
-    if parser.parse_args().reset:
-        reset()
+    parser.add_argument(
+        "--yes-delete-everything", metavar="DATABASE",
+        help="outside a demo deployment, confirm --reset by naming the database",
+    )
+    options = parser.parse_args()
+    if options.reset:
+        reset(options.yes_delete_everything)
     seed()

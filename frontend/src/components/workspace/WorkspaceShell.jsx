@@ -35,21 +35,21 @@ const WorkspaceShell = ({
           <Link to="/" className="inline-flex"><Logo className="text-white" /></Link>
         </div>
         <div className="flex-1 px-4 py-6">
-          <p className="px-2 text-[11px] font-semibold uppercase tracking-[.16em] text-slate-500">Current workspace</p>
+          <p className="px-2 text-[11px] font-semibold uppercase tracking-[.16em] text-slate-400">Current workspace</p>
           <div className="mt-3 rounded-lg bg-white/[0.07] px-3 py-3">
             <div className="flex items-center gap-3">
               <span className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-white"><ShieldCheck className="h-4 w-4" /></span>
               <div><p className="text-sm font-medium">{roleLabels[role]}</p><p className="mt-0.5 text-xs text-slate-400">Role-scoped access</p></div>
             </div>
           </div>
-          <div className="mt-8 border-t border-white/10 px-2 pt-6 text-xs leading-5 text-slate-500">
+          <div className="mt-8 border-t border-white/10 px-2 pt-6 text-xs leading-5 text-slate-400">
             Candidate data and actions shown here are limited by your server-verified role and assignment.
           </div>
         </div>
         <div className="border-t border-white/10 p-4">
           <div className="mb-3 min-w-0 px-2">
             <p className="truncate text-sm font-medium text-slate-200">{user?.name || 'HireSense staff'}</p>
-            <p className="truncate text-xs text-slate-500">{user?.email || roleLabels[role]}</p>
+            <p className="truncate text-xs text-slate-400">{user?.email || roleLabels[role]}</p>
           </div>
           <Button variant="ghost" onClick={() => setChangingPassword(true)} className="w-full justify-start text-slate-300 hover:bg-white/10 hover:text-white"><KeyRound aria-hidden="true" />Change password</Button>
           <Button variant="ghost" onClick={onSignOut} className="w-full justify-start text-slate-300 hover:bg-white/10 hover:text-white"><LogOut aria-hidden="true" />Sign out</Button>

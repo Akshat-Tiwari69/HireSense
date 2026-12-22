@@ -1,8 +1,9 @@
-import { lazy, Suspense } from 'react';
-import { BrowserRouter as Router, Navigate, Route, Routes } from "react-router-dom";
+import { lazy, Suspense, useEffect } from 'react';
+import { BrowserRouter as Router, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import ProtectedRoute from "./components/ProtectedRoute";
 import LoadingScreen from "./components/common/LoadingScreen";
 import { Toaster } from "./components/ui/sonner";
+import { applyPageMeta, metaForPath } from './lib/pageMeta';
 import { ADMIN_ROLES, HIRING_REVIEW_ROLES } from './services/session';
 
 const LandingPage = lazy(() => import("./pages/LandingPage"));
@@ -18,9 +19,17 @@ const JobListingsPage = lazy(() => import("./pages/JobListingsPage"));
 const NotFoundPage = lazy(() => import("./pages/NotFoundPage"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
 
+// A role's page replaces these with its own once the role has loaded (ApplyPage).
+function PageMeta() {
+  const { pathname } = useLocation();
+  useEffect(() => { applyPageMeta(metaForPath(pathname)); }, [pathname]);
+  return null;
+}
+
 function App() {
   return (
     <Router>
+      <PageMeta />
       <Suspense fallback={<LoadingScreen message="Loading page..." />}>
         <Routes>
             {/* Public routes */}

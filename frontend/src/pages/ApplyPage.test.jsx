@@ -58,3 +58,40 @@ describe('ApplyPage consent', () => {
     expect(await screen.findByText('Thank you, Meera Iyer.')).toBeInTheDocument();
   });
 });
+
+describe('ApplyPage job data for search engines', () => {
+  const role = {
+    ...JOB, description: 'Turn data into decisions.', created_at: '2026-12-01T09:00:00+00:00', work_mode: 'On-Site',
+  };
+  const jobData = () => document.querySelector('script[type="application/ld+json"]');
+  const answer = (health, jobs = [role]) => vi.spyOn(api, 'get').mockImplementation(async (url) => (
+    url === '/api/health' ? { data: health } : { data: { data: jobs } }
+  ));
+
+  it('publishes an open role with its own title', async () => {
+    answer({ demo_mode: false });
+    renderApply();
+
+    await waitFor(() => expect(jobData()).not.toBeNull());
+    expect(JSON.parse(jobData().textContent)).toMatchObject({ '@type': 'JobPosting', title: 'Data Analyst' });
+    // Google wants the described content on the page itself.
+    expect(screen.getByText('Turn data into decisions.')).toBeInTheDocument();
+    expect(document.title).toBe('Data Analyst (On-Site) | HireSense');
+    expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
+  });
+
+  it('never offers a demo\'s made-up role or a closed role', async () => {
+    answer({ demo_mode: true });
+    const { unmount } = renderApply();
+    await waitFor(() => expect(document.title).toBe('Data Analyst (On-Site) | HireSense'));
+    expect(jobData()).toBeNull();
+    expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+    unmount();
+
+    answer({ demo_mode: false }, []);
+    renderApply();
+    await waitFor(() => expect(document.title).toBe('Role closed | HireSense'));
+    expect(jobData()).toBeNull();
+    expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+  });
+});

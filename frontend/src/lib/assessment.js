@@ -195,6 +195,13 @@ export const formatAssessmentTime = (seconds) => {
   return `${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`;
 };
 
+// Read out by screen readers when it changes, so it names each limit once
+// instead of the running clock.
+export const describeTimeWarning = (seconds) => {
+  if (seconds > 300 || seconds <= 0) return '';
+  return seconds > 60 ? 'Less than 5 minutes remaining.' : 'Less than 1 minute remaining.';
+};
+
 export const finalizeAssessmentSubmission = async ({
   automatic = false,
   shouldSaveCode = false,

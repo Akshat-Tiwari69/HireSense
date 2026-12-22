@@ -111,3 +111,13 @@ def test_ci_runs_the_browser_tests_on_every_pull_request_before_deploying():
     assert "needs: [backend, frontend, e2e]" in deploy_job
     # An exact version, so the browser CI installs matches the test runner.
     assert re.fullmatch(r"\d+\.\d+\.\d+", e2e_package["devDependencies"]["@playwright/test"])
+
+
+def test_every_workflow_action_is_pinned_to_a_commit():
+    # A tag can be moved to other code, and the deploy job holds an SSH key.
+    for workflow in WORKFLOW.parent.glob("*.yml"):
+        uses = re.findall(r"uses:\s*(\S+)(.*)", workflow.read_text())
+        assert uses, workflow.name
+        for action, comment in uses:
+            assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", action), f"{workflow.name}: {action}"
+            assert re.match(r"\s+# v\d+\.\d+\.\d+$", comment), f"{workflow.name}: name {action}'s version"

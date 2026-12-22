@@ -1,5 +1,7 @@
 """Rate-limiter response contract tests."""
 
+import logging
+
 from flask import Flask, abort
 
 from rate_limiter import init_rate_limiting
@@ -183,3 +185,50 @@ def test_staff_routes_still_count_per_ip_whatever_token_is_sent(monkeypatch):
     ]
 
     assert statuses[10] == 429
+
+
+def test_limiter_initializes_with_redis_url(monkeypatch):
+    """Constructing the limiter with a redis:// URL must not raise.
+
+    Regression guard for issue #82: without the ``redis`` client package
+    installed, the underlying ``limits`` library raises
+    ``ConfigurationError`` at startup the moment ``REDIS_URL`` is set.
+    """
+    monkeypatch.setenv("REDIS_URL", "redis://:defaultpw@redis-host:6379/0")
+    test_app = Flask(__name__)
+
+    limiter = init_rate_limiting(test_app)
+
+    assert limiter is not None
+
+
+def test_requests_still_work_and_count_while_redis_is_down(monkeypatch):
+    # Nothing listens on port 1, so every storage call fails at once.
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    test_app = Flask(__name__)
+    test_app.add_url_rule(
+        "/login", endpoint="auth.login", view_func=lambda: {"status": "ok"}, methods=["POST"]
+    )
+    init_rate_limiting(test_app)
+    client = test_app.test_client()
+
+    statuses = [client.post("/login").status_code for _ in range(11)]
+
+    assert statuses[:10] == [200] * 10
+    assert statuses[10] == 429
+
+
+def test_redis_url_query_string_secret_is_not_logged(monkeypatch, caplog):
+    """The Redis URL's query string and userinfo must never reach the log."""
+    secret_url = "redis://:defaultpw@redis-host:6379/0?password=supersecret"
+    monkeypatch.setenv("REDIS_URL", secret_url)
+    test_app = Flask(__name__)
+
+    with caplog.at_level(logging.INFO):
+        init_rate_limiting(test_app)
+
+    logged = caplog.text
+    assert "supersecret" not in logged
+    assert "defaultpw" not in logged
+    # The host is still surfaced for operations and debugging.
+    assert "redis-host" in logged

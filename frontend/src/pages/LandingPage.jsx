@@ -100,7 +100,7 @@ const LandingPage = () => {
           </p>
           <div className="mt-9 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
             {demoMode && (
-              <Button asChild size="lg" className="bg-emerald-500 text-white hover:bg-emerald-400">
+              <Button asChild size="lg" className="bg-emerald-500 text-slate-950 hover:bg-emerald-400">
                 <Link to="/login">Try the live demo <ArrowRight /></Link>
               </Button>
             )}

@@ -110,6 +110,7 @@ application.
 | `proctoring_ice.py` | STUN and TURN servers for live proctoring video |
 | `audit_trail.py`, `admin_audit.py` | One `audit_log` row per privileged action, and the admins' filtered view |
 | `privacy_settings.py`, `privacy_routes.py`, `data_retention.py`, `candidate_privacy.py`, `admin_privacy.py` | The privacy notice version, retention periods and hourly purge, and a candidate's export and erasure |
+| `sitemap_routes.py` | The sitemap of public pages and open roles |
 | `log_setup.py`, `error_tracking.py`, `ops_metrics.py`, `ops_routes.py` | JSON logs with request ids, optional error tracking, the monitor's metrics, browser error reports |
 | `calendar_invite.py`, `json_provider.py` | Calendar files for invitations, and ISO 8601 dates in every response |
 | `schema_version.py` | The newest migration this release needs, for the readiness check |
@@ -335,8 +336,9 @@ detector's WebAssembly can compile.
 | Browser error report | 10/minute, 60/hour |
 | ICE servers (Socket.IO) | 10/minute per socket |
 
-Limits are kept in memory in the single worker. `REDIS_URL` is meant for shared
-storage but is not supported yet ([#82](https://github.com/Akshat-Tiwari69/HireSense/issues/82)).
+Limits are kept in memory in the single worker and reset on every restart. Set
+`REDIS_URL` to keep them in Redis instead, which several workers need; while
+Redis is unreachable, each worker counts in memory.
 
 ## Real-time architecture
 

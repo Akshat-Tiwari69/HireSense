@@ -69,6 +69,50 @@ def test_settle_tasks_gives_up_when_tasks_never_finish(seed_demo, monkeypatch):
         seed_demo.settle_tasks(timeout=250)
 
 
+@pytest.fixture
+def reset_guard(seed_demo, monkeypatch):
+    """refuse_unsafe_reset() for a database named hiresense_dev, by environment."""
+    def answer(query, params):
+        return ("hiresense_dev",) if "current_database" in query else (3,)
+
+    monkeypatch.setattr(seed_demo, "existing_row", answer)
+
+    def guard(*, app_env, demo=False, confirmed=None):
+        monkeypatch.setattr(seed_demo, "CONFIGURED_DEMO_MODE", demo)
+        if app_env is None:
+            monkeypatch.delenv("APP_ENV", raising=False)
+        else:
+            monkeypatch.setenv("APP_ENV", app_env)
+        seed_demo.refuse_unsafe_reset(confirmed)
+
+    return guard
+
+
+def test_the_nightly_demo_reset_needs_no_confirmation(reset_guard):
+    reset_guard(app_env="production", demo=True)
+
+
+@pytest.mark.parametrize("app_env", ["production", "staging", "", None])
+def test_reset_refuses_a_real_deployment_even_when_confirmed(reset_guard, app_env):
+    with pytest.raises(SystemExit, match="this is not a demo"):
+        reset_guard(app_env=app_env, confirmed="hiresense_dev")
+
+
+@pytest.mark.parametrize("confirmed", [None, "hiresense"])
+def test_reset_shows_what_it_would_delete_until_the_database_is_named(reset_guard, capsys, confirmed):
+    with pytest.raises(SystemExit, match="--yes-delete-everything hiresense_dev"):
+        reset_guard(app_env="development", confirmed=confirmed)
+    assert "candidates" in capsys.readouterr().out
+
+    reset_guard(app_env="development", confirmed="hiresense_dev")
+
+
+def test_the_seeder_setting_demo_mode_does_not_unlock_its_own_reset(seed_demo):
+    # The fixture's environment says DEMO_MODE=false; importing the module sets it to true.
+    assert os.environ["DEMO_MODE"] == "true"
+    assert seed_demo.CONFIGURED_DEMO_MODE is False
+
+
 class _StaffCursor:
     def __init__(self, sectors):
         self.sectors = sectors
@@ -154,6 +198,8 @@ def test_a_reset_empties_the_trail_and_records_one_entry_saying_so(seed_demo, mo
         yield Connection()
 
     monkeypatch.setattr(seed_demo, "db_connection", connection)
+
+    monkeypatch.setattr(seed_demo, "CONFIGURED_DEMO_MODE", True)
 
     seed_demo.reset()
 
