@@ -9,6 +9,12 @@ versioned; its history is in the merged pull requests.
 
 ### Changed
 
+- Every AI feature now uses `gpt-6-luna`, OpenAI's replacement for
+  `gpt-4o-mini`, which OpenAI shuts down on 2027-01-14. The model is set in one
+  place (`OPENAI_MODEL`, default `gpt-6-luna`), the OpenAI library is upgraded
+  from 1.12.0 to 2.54.0, and requests use `max_completion_tokens` and
+  `reasoning_effort` (`OPENAI_REASONING_EFFORT`, default `none`).
+
 - Caddy takes the visitor's address from Cloudflare's `CF-Connecting-IP` on
   connections from Cloudflare's ranges, so rate limits, audit records and logs
   keep real client addresses when the Cloudflare proxy is on.

@@ -12,6 +12,8 @@ from typing import Any, Optional
 
 import httpx
 
+from ai_provider import chat_model, chat_params
+
 
 logger = logging.getLogger(__name__)
 
@@ -169,8 +171,8 @@ class ResumeAnalyzer:
     ):
         self.api_key = (api_key or os.environ.get("OPENAI_API_KEY") or "").strip()
         self.model = (
-            _single_line(model or os.environ.get("OPENAI_RESUME_MODEL"), maximum=100)
-            or "gpt-4o-mini"
+            _single_line(model, maximum=100)
+            or chat_model("OPENAI_RESUME_MODEL")
         )
         self.client = client
         self._owns_client = False
@@ -247,12 +249,9 @@ class ResumeAnalyzer:
         if self.client is None:
             raise RuntimeError("Resume AI provider is not configured")
         response = self.client.chat.completions.create(
-            model=self.model,
             messages=messages,
-            temperature=0.1,
-            max_tokens=max_tokens,
-            seed=42,
             response_format={"type": "json_object"},
+            **chat_params(self.model, max_tokens=max_tokens, temperature=0.1, seed=42),
         )
         try:
             content = response.choices[0].message.content
