@@ -26,6 +26,7 @@ from assessment_db import (
 )
 from assessment_settings import duration_seconds_sql
 from db_config import get_connection, return_connection
+from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
 from permissions import require_permission
 from session_integrity import (
     VerdictRefused,
@@ -102,6 +103,8 @@ def database_endpoint(function):
             return function(*args, **kwargs)
         except RequestError as exc:
             return jsonify({"status": "error", "message": exc.message}), exc.status_code
+        except ListQueryError as exc:
+            return jsonify({"status": "error", "message": str(exc)}), 400
         except (psycopg2.Error, RuntimeError):
             logger.exception("Database unavailable in proctor endpoint %s", function.__name__)
             return jsonify({"status": "error", "message": "Proctoring data is temporarily unavailable"}), 503
@@ -139,6 +142,69 @@ def _private_screenshot_routes(rows):
     return rows
 
 
+# What search and sorting need of a session; `sa` and `a` are joined first.
+_PEOPLE = " JOIN candidates c ON c.id = sa.candidate_id"
+_SESSION_JOINS = (
+    f" JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id{_PEOPLE}"
+    " LEFT JOIN job_descriptions jd ON jd.id = COALESCE(a.job_id, sa.job_id)"
+)
+_SESSION_SEARCH = ("c.name", "c.email", "jd.title")
+_MINE_OR_UNASSIGNED = "(sa.proctor_id = %s OR sa.proctor_id IS NULL)"
+
+ACTIVE_SESSIONS = ListSpec(
+    key="a.id",
+    source=f"assessments a{_SESSION_JOINS}",
+    search=_SESSION_SEARCH,
+    sorts={"started_at": "a.started_at", "name": "LOWER(c.name)"},
+    default_sort="started_at",
+    default_order="asc",
+)
+SCHEDULED_SESSIONS = ListSpec(
+    key="sa.id",
+    source=(
+        f"scheduled_assessments sa{_PEOPLE} LEFT JOIN job_descriptions jd ON jd.id = sa.job_id"
+    ),
+    search=_SESSION_SEARCH,
+    sorts={"scheduled_time": "sa.scheduled_time", "name": "LOWER(c.name)"},
+    default_sort="scheduled_time",
+    default_order="asc",
+)
+COMPLETED_SESSIONS = ListSpec(
+    key="a.id",
+    source=ACTIVE_SESSIONS.source,
+    search=_SESSION_SEARCH,
+    sorts={"completed_at": "a.completed_at", "name": "LOWER(c.name)"},
+    default_sort="completed_at",
+)
+FLAGGED_VIOLATIONS = ListSpec(
+    key="pv.id",
+    source=(
+        f"proctoring_violations pv JOIN assessments a ON a.id = pv.assessment_id{_SESSION_JOINS}"
+    ),
+    search=_SESSION_SEARCH,
+    sorts={
+        "severity": (
+            "CASE pv.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 "
+            "WHEN 'medium' THEN 2 ELSE 1 END"
+        ),
+        "timestamp": "pv.timestamp",
+    },
+    default_sort="severity",
+)
+
+
+def _list_page(spec, sql, scope, scope_params):
+    """(rows, total, query) of one page; ``sql`` selects the columns of its rows."""
+    query = parse_list_query(request.args, spec)
+    with _db_cursor() as cursor:
+        ids, total = page_ids(cursor, spec, query, scope=scope, scope_params=scope_params)
+        cursor.execute(
+            f"{sql} WHERE {spec.key} = ANY(%s::int[]) ORDER BY array_position(%s::int[], {spec.key})",
+            (ids, ids),
+        )
+        return _rows(cursor), total, query
+
+
 COMPLETED_ASSESSMENTS_SQL = f"""
     SELECT
         a.id,
@@ -166,11 +232,6 @@ COMPLETED_ASSESSMENTS_SQL = f"""
         FROM proctoring_violations pv
         WHERE pv.assessment_id = a.id
     ) violations ON TRUE
-    WHERE a.status = 'completed'
-      AND sa.proctor_id = %s
-      AND (%s OR a.completed_at >= NOW() - (%s || ' days')::INTERVAL)
-    ORDER BY a.completed_at DESC
-    LIMIT %s
 """
 
 
@@ -180,15 +241,6 @@ def _with_section_scores(row):
     row["is_technical_role"] = bool(counts["is_technical_role"])
     row.update(section_scores_for_display(counts))
     return row
-
-
-def _completed_assessments(limit, user_id, days=None):
-    with _db_cursor() as cursor:
-        cursor.execute(
-            COMPLETED_ASSESSMENTS_SQL,
-            (user_id, days is None, days or 0, limit),
-        )
-        return [_with_section_scores(row) for row in _rows(cursor)]
 
 
 @proctor_bp.route("/dashboard-stats", methods=["GET"])
@@ -238,9 +290,7 @@ def get_dashboard_stats():
 @require_permission('proctoring:view')
 @database_endpoint
 def get_active_assessments():
-    user_id = get_current_user_id()
-    with _db_cursor() as cursor:
-        cursor.execute(f"""
+    rows, total, query = _list_page(ACTIVE_SESSIONS, f"""
             SELECT
                 a.id AS assessment_id,
                 sa.id AS scheduled_assessment_id,
@@ -265,12 +315,8 @@ def get_active_assessments():
                 FROM proctoring_violations pv
                 WHERE pv.assessment_id = a.id
             ) v ON TRUE
-            WHERE a.status = 'in_progress'
-              AND {PROCTORED}
-              AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)
-            ORDER BY a.started_at ASC
-        """, (user_id,))
-        return jsonify(_rows(cursor))
+        """, ("a.status = 'in_progress'", PROCTORED, _MINE_OR_UNASSIGNED), (get_current_user_id(),))
+    return jsonify(list_response(rows, total, query))
 
 
 @proctor_bp.route("/scheduled-assessments", methods=["GET"])
@@ -278,9 +324,7 @@ def get_active_assessments():
 @database_endpoint
 def get_scheduled_assessments():
     days_ahead = _integer_query("days", 7, 1, 90)
-    user_id = get_current_user_id()
-    with _db_cursor() as cursor:
-        cursor.execute(f"""
+    rows, total, query = _list_page(SCHEDULED_SESSIONS, """
             SELECT
                 sa.id,
                 c.name AS candidate_name,
@@ -293,23 +337,26 @@ def get_scheduled_assessments():
             FROM scheduled_assessments sa
             JOIN candidates c ON sa.candidate_id = c.id
             LEFT JOIN job_descriptions jd ON sa.job_id = jd.id
-            WHERE sa.status = 'scheduled'
-              AND {PROCTORED}
-              AND sa.scheduled_time <= NOW() + (%s || ' days')::INTERVAL
-              AND sa.scheduled_time > NOW()
-              AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)
-            ORDER BY sa.scheduled_time ASC
-        """, (days_ahead, user_id))
-        return jsonify(_rows(cursor))
+        """, (
+            "sa.status = 'scheduled'", PROCTORED, _MINE_OR_UNASSIGNED,
+            "sa.scheduled_time > NOW()",
+            "sa.scheduled_time <= NOW() + make_interval(days => %s)",
+        ), (get_current_user_id(), days_ahead))
+    return jsonify(list_response(rows, total, query))
 
 
 @proctor_bp.route("/completed-assessments", methods=["GET"])
 @require_permission('proctoring:view')
 @database_endpoint
 def get_completed_assessments():
-    limit = _integer_query("limit", 50, 1, 200)
     days = _integer_query("days", 7, 1, 365)
-    return jsonify(_completed_assessments(limit, get_current_user_id(), days))
+    rows, total, query = _list_page(
+        COMPLETED_SESSIONS, COMPLETED_ASSESSMENTS_SQL,
+        ("sa.proctor_id = %s", "a.status = 'completed'",
+         "a.completed_at >= NOW() - make_interval(days => %s)"),
+        (get_current_user_id(), days),
+    )
+    return jsonify(list_response([_with_section_scores(row) for row in rows], total, query))
 
 
 @proctor_bp.route("/assessments/<int:assessment_id>/violations", methods=["GET"])
@@ -404,9 +451,7 @@ def get_violation_screenshot(violation_id):
 @require_permission('proctoring:view')
 @database_endpoint
 def get_flagged_violations():
-    user_id = get_current_user_id()
-    with _db_cursor() as cursor:
-        cursor.execute("""
+    rows, total, query = _list_page(FLAGGED_VIOLATIONS, """
             SELECT
                 pv.id,
                 pv.assessment_id,
@@ -418,28 +463,22 @@ def get_flagged_violations():
                 pv.description,
                 pv.screenshot_path AS screenshot_url,
                 pv.timestamp,
-                COUNT(*) OVER (PARTITION BY pv.assessment_id) AS total_violations_in_assessment
+                (SELECT COUNT(*) FROM proctoring_violations peer
+                 WHERE peer.assessment_id = pv.assessment_id) AS total_violations_in_assessment
             FROM proctoring_violations pv
             JOIN assessments a ON pv.assessment_id = a.id
             JOIN candidates c ON a.candidate_id = c.id
             LEFT JOIN scheduled_assessments sa ON a.scheduled_assessment_id = sa.id
             LEFT JOIN job_descriptions jd ON jd.id = COALESCE(a.job_id, sa.job_id)
-            WHERE sa.proctor_id = %s
-              AND (
-                  pv.severity IN ('high', 'critical')
-                  OR pv.assessment_id IN (
-                      SELECT assessment_id
-                      FROM proctoring_violations
-                      GROUP BY assessment_id
-                      HAVING COUNT(*) > 3
-                  )
-              )
-            ORDER BY CASE pv.severity
-                WHEN 'critical' THEN 4 WHEN 'high' THEN 3
-                WHEN 'medium' THEN 2 ELSE 1 END DESC,
-                pv.timestamp DESC
-        """, (user_id,))
-        return jsonify(_private_screenshot_routes(_rows(cursor)))
+        """, (
+            "sa.proctor_id = %s",
+            """(
+                pv.severity IN ('high', 'critical')
+                OR (SELECT COUNT(*) FROM proctoring_violations peer
+                    WHERE peer.assessment_id = pv.assessment_id) > 3
+            )""",
+        ), (get_current_user_id(),))
+    return jsonify(list_response(_private_screenshot_routes(rows), total, query))
 
 
 @proctor_bp.route("/anomaly-detection", methods=["GET"])

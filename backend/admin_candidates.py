@@ -8,6 +8,9 @@ import psycopg2
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import get_jwt_identity
 from db_config import db_connection, get_connection, return_connection
+from listing import (
+    ListQueryError, ListSpec, list_response, page_ids, parse_list_query, positive_id,
+)
 from permissions import require_permission
 import audit_trail
 from assessment_db import (
@@ -43,102 +46,136 @@ def _remove_resume_file(resume_path):
     _remove_upload_file(resume_path)
 
 
+_SOURCE = 'candidates c LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id'
+_SEARCH = ('c.name', 'c.email', 'jd.title')
+_SORTS = {
+    'created_at': 'c.created_at',
+    'name': 'LOWER(c.name)',
+    'match_score': 'c.match_score',
+    'status': 'c.status',
+}
+_JOB_FILTER = (positive_id, 'c.applied_job_id = %s')
+
+CANDIDATES = ListSpec(
+    key='c.id', source=_SOURCE, search=_SEARCH, sorts=_SORTS, default_sort='created_at',
+    filters={
+        'status': {
+            status: (
+                "(c.status IS NULL OR c.status = 'applied')" if status == 'applied'
+                else f"c.status = '{status}'"
+            )
+            for status in sorted(_CANDIDATE_STATUSES)
+        },
+        'job_id': _JOB_FILTER,
+    },
+)
+MISSING_DETAILS = ListSpec(
+    key='c.id', source=_SOURCE, search=_SEARCH, sorts=_SORTS, default_sort='created_at',
+    filters={'job_id': _JOB_FILTER},
+)
+
+
+def _missing_fields(name, email):
+    missing = []
+    if (name or '').strip().lower() in ('', 'unknown candidate', 'candidate'):
+        missing.append('name')
+    if not email or email.endswith('@bulk-upload.local'):
+        missing.append('email')
+    return missing
+
+
 @admin_candidates_bp.route('/absence-of-details', methods=['GET'])
 @require_permission('candidates:manage')
 def get_absence_of_details():
-    conn = None
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT c.id, c.name, c.email, c.phone, c.match_score,
-                   c.status, c.created_at,
-                   c.applied_job_id AS job_id,
-                   jd.title AS job_title
-            FROM candidates c
-            LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
-            WHERE c.status IN ('absence_of_details', 'Absence of Details')
-            ORDER BY c.created_at DESC
-        """)
-        rows = cursor.fetchall()
-
-        results = []
-        for row in rows:
-            cid, name, email, phone, match_score, status, created_at, job_id, job_title = row
-            missing = []
-            if not name or name.strip().lower() in ('unknown candidate', 'candidate') or name.strip() == '':
-                missing.append('name')
-            if not email or email.endswith('@bulk-upload.local'):
-                missing.append('email')
-            results.append({
-                'id': cid,
-                'name': name,
-                'email': email,
-                'phone': phone or '',
-                'match_score': match_score or 0,
-                'status': status,
-                'created_at': created_at.isoformat() if hasattr(created_at, 'isoformat') else created_at,
-                'job_id': job_id,
-                'job_title': job_title or 'N/A',
-                'missing_fields': missing,
-            })
-
-        return jsonify({'status': 'success', 'data': results, 'total': len(results)}), 200
-    except Exception as e:
-        logger.error(f"[ADMIN] absence-of-details error: {e}")
+        query = parse_list_query(request.args, MISSING_DETAILS)
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            ids, total = page_ids(
+                cursor, MISSING_DETAILS, query,
+                scope=("c.status IN ('absence_of_details', 'Absence of Details')",),
+            )
+            cursor.execute(
+                """
+                SELECT c.id, c.name, c.email, c.phone, c.match_score,
+                       c.status, c.created_at, c.applied_job_id, jd.title
+                FROM candidates c
+                LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
+                WHERE c.id = ANY(%s::int[])
+                ORDER BY array_position(%s::int[], c.id)
+                """,
+                (ids, ids),
+            )
+            rows = cursor.fetchall()
+    except ListQueryError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
+    except Exception:
+        logger.exception("Could not list candidates with missing details")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
-    finally:
-        if conn:
-            return_connection(conn)
+    return jsonify(list_response([{
+        'id': row[0],
+        'name': row[1],
+        'email': row[2],
+        'phone': row[3] or '',
+        'match_score': row[4] or 0,
+        'status': row[5],
+        'created_at': row[6],
+        'job_id': row[7],
+        'job_title': row[8] or 'N/A',
+        'missing_fields': _missing_fields(row[1], row[2]),
+    } for row in rows], total, query)), 200
 
 
 @admin_candidates_bp.route('/candidates', methods=['GET'])
 @require_permission('candidates:manage')
 def get_all_candidates():
-    conn = None
+    """One page of applications; a person who applied for two jobs has two rows."""
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        # One row per application; a person who applied for two jobs has two.
-        cursor.execute(f"""
-            SELECT c.id, c.name, c.email, c.phone, c.match_score,
-                   c.shortlist_status, c.pros, c.cons, c.created_at, c.status,
-                   c.applied_job_id, jd.title,
-                   analysis.analysis_task_status, analysis.analysis_task_error
-            FROM candidates c
-            LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
-            {ANALYSIS_JOIN}
-            ORDER BY c.id DESC
-        """)
-        rows = cursor.fetchall()
-
-        candidates = []
-        for row in rows:
-            analysis_status, analysis_error = analysis_state(row[12], row[13])
-            candidates.append({
-                'id': row[0],
-                'name': row[1],
-                'email': row[2],
-                'phone': row[3],
-                'match_score': row[4],
-                'shortlist_status': row[5],
-                'pros': row[6],
-                'cons': row[7],
-                'created_at': row[8],
-                'status': row[9] or 'applied',
-                'applied_job_id': row[10],
-                'applied_job_title': row[11],
-                'analysis_status': analysis_status,
-                'analysis_error': analysis_error,
-            })
-
-        return jsonify({'status': 'success', 'data': candidates}), 200
+        query = parse_list_query(request.args, CANDIDATES)
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            ids, total = page_ids(cursor, CANDIDATES, query)
+            cursor.execute(
+                f"""
+                SELECT c.id, c.name, c.email, c.phone, c.match_score,
+                       c.shortlist_status, c.pros, c.cons, c.created_at, c.status,
+                       c.applied_job_id, jd.title,
+                       analysis.analysis_task_status, analysis.analysis_task_error
+                FROM candidates c
+                LEFT JOIN job_descriptions jd ON jd.id = c.applied_job_id
+                {ANALYSIS_JOIN}
+                WHERE c.id = ANY(%s::int[])
+                ORDER BY array_position(%s::int[], c.id)
+                """,
+                (ids, ids),
+            )
+            rows = cursor.fetchall()
+    except ListQueryError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
     except Exception:
         logger.exception("Could not list candidates for the admin dashboard")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
-    finally:
-        if conn:
-            return_connection(conn)
+
+    candidates = []
+    for row in rows:
+        analysis_status, analysis_error = analysis_state(row[12], row[13])
+        candidates.append({
+            'id': row[0],
+            'name': row[1],
+            'email': row[2],
+            'phone': row[3],
+            'match_score': row[4],
+            'shortlist_status': row[5],
+            'pros': row[6],
+            'cons': row[7],
+            'created_at': row[8],
+            'status': row[9] or 'applied',
+            'applied_job_id': row[10],
+            'applied_job_title': row[11],
+            'analysis_status': analysis_status,
+            'analysis_error': analysis_error,
+        })
+    return jsonify(list_response(candidates, total, query)), 200
 
 
 @admin_candidates_bp.route('/candidates/<int:candidate_id>', methods=['PUT'])

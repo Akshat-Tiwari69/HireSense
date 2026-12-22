@@ -4,16 +4,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../..
 import { Input } from '../../ui/input';
 import { Label } from '../../ui/label';
 import { TabsContent } from '../../ui/tabs';
+import ListSearch from '../../workspace/ListSearch';
+import Pager from '../../workspace/Pager';
 import { AlertTriangle, Check, CheckCircle2, Edit, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 
 const AbsenceTab = ({
-  absenceCandidates,
-  absenceLoading,
+  list,
   absenceEditing,
   absenceForm,
   setAbsenceForm,
   absenceSaving,
-  fetchAbsenceCandidates,
   startEditAbsence,
   cancelEditAbsence,
   saveAbsenceDetails,
@@ -29,36 +29,38 @@ const AbsenceTab = ({
             </span>
             <CardTitle>Missing candidate details</CardTitle>
             <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-700">
-              {absenceCandidates.length}
+              {list.total}
             </Badge>
           </div>
           <CardDescription>
             Complete critical contact details before moving imported candidates into the active pipeline.
           </CardDescription>
         </div>
-        <Button type="button" variant="outline" onClick={fetchAbsenceCandidates} disabled={absenceLoading}>
-          <RefreshCw className={absenceLoading ? 'animate-spin' : ''} />
+        <Button type="button" variant="outline" onClick={() => list.reload()} disabled={list.loading}>
+          <RefreshCw className={list.loading ? 'animate-spin' : ''} />
           Refresh
         </Button>
       </CardHeader>
 
       <CardContent className="pt-5">
-        {absenceLoading ? (
+        <ListSearch list={list} id="missing-details-search" label="Search records with missing details" placeholder="Search by name, email or role" className="mb-5 max-w-md" />
+
+        {list.loading && list.rows.length === 0 ? (
           <div className="flex min-h-56 items-center justify-center text-muted-foreground" role="status">
             <Loader2 className="mr-2 h-5 w-5 animate-spin" />
             Loading candidate records
           </div>
-        ) : absenceCandidates.length === 0 ? (
+        ) : list.rows.length === 0 ? (
           <div className="flex min-h-56 flex-col items-center justify-center rounded-lg border border-dashed px-6 text-center">
             <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
               <CheckCircle2 className="h-5 w-5" />
             </span>
-            <p className="font-medium text-foreground">All candidate records are complete</p>
+            <p className="font-medium text-foreground">{list.filtered ? 'No records match' : 'All candidate records are complete'}</p>
             <p className="mt-1 text-sm text-muted-foreground">New imports with missing information will appear here.</p>
           </div>
         ) : (
           <div className="space-y-3">
-            {absenceCandidates.map((candidate) => {
+            {list.rows.map((candidate) => {
               const isEditing = absenceEditing === candidate.id;
               const candidateName = candidate.name || 'Name unavailable';
 
@@ -171,6 +173,7 @@ const AbsenceTab = ({
             })}
           </div>
         )}
+        <Pager list={list} label="Missing details" />
       </CardContent>
     </Card>
   </TabsContent>

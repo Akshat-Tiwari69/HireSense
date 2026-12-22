@@ -1,5 +1,7 @@
 """Authorization contract tests for privileged admin content routes."""
 
+from contextlib import nullcontext
+
 import pytest
 import psycopg2
 from flask_jwt_extended import create_access_token
@@ -151,6 +153,10 @@ def test_staff_listing_returns_sector_id(monkeypatch):
             return None
 
         @staticmethod
+        def fetchone():
+            return (1,)
+
+        @staticmethod
         def fetchall():
             return [(23, "Scoped Reviewer", "reviewer@example.com", "recruiter", 12, None)]
 
@@ -159,8 +165,7 @@ def test_staff_listing_returns_sector_id(monkeypatch):
         def cursor():
             return Cursor()
 
-    monkeypatch.setattr(admin_users, "get_connection", Connection)
-    monkeypatch.setattr(admin_users, "return_connection", lambda *_args: None)
+    monkeypatch.setattr(admin_users, "db_connection", lambda: nullcontext(Connection))
     with app.app_context():
         token = create_access_token(
             identity="7",

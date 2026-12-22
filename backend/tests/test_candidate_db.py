@@ -7,6 +7,7 @@ import candidate_db
 import psycopg2
 import pytest
 from candidate_db import DuplicateApplicationError
+from listing import parse_list_query
 
 
 class FakeCursor:
@@ -133,6 +134,16 @@ def test_candidate_application_maps_unique_race_to_duplicate_application(monkeyp
         )
 
 
+QUERY = parse_list_query({}, candidate_db.INTERVIEWER_CANDIDATES)
+
+
+def _cursor_answers(cursor, *fetchall_results):
+    """Answer the summary and total with 1, the page's keys, and then the given results."""
+    results = iter([[(1,)], *fetchall_results])
+    cursor.fetchone = lambda: (1, 0, 0, 0, 0)
+    cursor.fetchall = lambda: next(results)
+
+
 def test_interviewer_candidate_query_only_returns_assignments_and_claimable_queue(
     monkeypatch,
 ):
@@ -144,12 +155,16 @@ def test_interviewer_candidate_query_only_returns_assignments_and_claimable_queu
 
     monkeypatch.setattr(candidate_db, "db_connection", fake_db_connection)
 
-    assert candidate_db.get_interviewer_candidates(7) == []
+    rows, total, summary = candidate_db.list_interviewer_candidates(7, QUERY)
+    assert (rows, total, summary["total"]) == ([], 99, 99)
 
-    query, params = connection.cursor_instance.calls[0]
-    compact_query = " ".join(query.split())
-    assert params == (30, 7, 7)
-    assert "assignment.assessment_id" in compact_query
+    # The summary, the total and the page itself all look through the same rows.
+    calls = connection.cursor_instance.calls
+    assert [params for _query, params in calls[:3]] == [
+        (30, 7, 7), (30, 7, 7), (30, 7, 7, 25, 0),
+    ]
+    assert all(candidate_db.INTERVIEWER_CANDIDATES.source in query for query, _params in calls[:3])
+    compact_query = " ".join(calls[0][0].split())
     assert "own_assignment.interviewer_id = %s" in compact_query
     assert "c.status IN ('applied', 'pending', 'absence_of_details')" in compact_query
     assert "NOT EXISTS" in compact_query
@@ -164,17 +179,19 @@ def test_interviewer_candidate_query_applies_optional_sector_scope(monkeypatch):
 
     monkeypatch.setattr(candidate_db, "db_connection", fake_db_connection)
 
-    assert candidate_db.get_interviewer_candidates(7, sector_id=2) == []
+    assert candidate_db.list_interviewer_candidates(7, QUERY, sector_id=2)[0] == []
 
-    query, params = connection.cursor_instance.calls[0]
-    compact_query = " ".join(query.split())
-    assert params == (30, 7, 7, 2)
-    assert ") AND c.sector_id = %s" in compact_query
+    calls = connection.cursor_instance.calls
+    assert [params for _query, params in calls[:3]] == [
+        (30, 7, 7, 2), (30, 7, 7, 2), (30, 7, 7, 2, 25, 0),
+    ]
+    assert all("WHERE c.sector_id = %s" in query for query, _params in calls[:3])
 
 
 def test_interviewer_candidate_returns_assessment_status_separately(monkeypatch):
     connection = FakeConnection()
-    results = iter([
+    _cursor_answers(
+        connection.cursor_instance,
         [(
             7, "Candidate", "candidate@example.com", "123", "resume.pdf",
             '["Python"]', 3, "BSc", 88, "Potential", None, None,
@@ -182,8 +199,7 @@ def test_interviewer_candidate_returns_assessment_status_separately(monkeypatch)
             "running", None, None,
         )],
         [],
-    ])
-    connection.cursor_instance.fetchall = lambda: next(results)
+    )
 
     @contextmanager
     def fake_db_connection():
@@ -191,9 +207,9 @@ def test_interviewer_candidate_returns_assessment_status_separately(monkeypatch)
 
     monkeypatch.setattr(candidate_db, "db_connection", fake_db_connection)
 
-    candidate = candidate_db.get_interviewer_candidates(9)[0]
+    candidate = candidate_db.list_interviewer_candidates(9, QUERY)[0][0]
 
-    query = " ".join(connection.cursor_instance.calls[0][0].split())
+    query = " ".join(connection.cursor_instance.calls[3][0].split())
     assert "ELSE sa.status END AS assessment_status" in query
     # Unstarted schedules past the start window are reported as no-shows.
     assert "THEN 'expired'" in query
@@ -210,7 +226,8 @@ def test_interviewer_candidates_name_their_job_and_the_person_s_other_applicatio
     monkeypatch,
 ):
     connection = FakeConnection()
-    results = iter([
+    _cursor_answers(
+        connection.cursor_instance,
         [
             (
                 7, "Asha", "Asha@Example.com", "123", "resume.pdf", "[]", 3, "BSc",
@@ -229,8 +246,7 @@ def test_interviewer_candidates_name_their_job_and_the_person_s_other_applicatio
             (7, "asha@example.com", 12, "Backend Engineer", "applied", "2026-11-01"),
             (8, "ravi@example.com", 13, "Data Analyst", "applied", "2026-11-02"),
         ],
-    ])
-    connection.cursor_instance.fetchall = lambda: next(results)
+    )
 
     @contextmanager
     def fake_db_connection():
@@ -238,7 +254,7 @@ def test_interviewer_candidates_name_their_job_and_the_person_s_other_applicatio
 
     monkeypatch.setattr(candidate_db, "db_connection", fake_db_connection)
 
-    asha, ravi = candidate_db.get_interviewer_candidates(9, sector_id=2)
+    asha, ravi = candidate_db.list_interviewer_candidates(9, QUERY, sector_id=2)[0]
 
     assert asha["applied_job_title"] == "Backend Engineer"
     assert asha["other_applications"] == [{
@@ -254,7 +270,7 @@ def test_interviewer_candidates_name_their_job_and_the_person_s_other_applicatio
     assert ravi["assessment_settings"]["coding"] == "optional"
     assert ravi["analysis_status"] == "failed"
     assert ravi["analysis_error"] == "The resume file is missing."
-    others_query, others_params = connection.cursor_instance.calls[1]
+    others_query, others_params = connection.cursor_instance.calls[4]
     compact = " ".join(others_query.split())
     assert "WHERE LOWER(c.email) = ANY(%s) AND c.sector_id = %s" in compact
     assert others_params == (["asha@example.com", "ravi@example.com"], 2)

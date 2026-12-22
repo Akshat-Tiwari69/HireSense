@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import InterviewerDashboardPage from './InterviewerDashboardPage';
 import { api } from '../services/api';
+import { listAnswer } from '../test/pagedList';
 
 vi.mock('../services/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
@@ -68,15 +69,23 @@ const renderPage = () => render(
   </MemoryRouter>,
 );
 
+// The server's search and counts, as far as these tests need them.
+const candidateAnswer = (url, rows = applications) => {
+  const text = new URLSearchParams(url.split('?')[1]).get('q') || '';
+  return listAnswer(
+    rows.filter((row) => row.applied_job_title.toLowerCase().includes(text)), url,
+    { summary: { total: rows.length, high_match: 1, scheduled: 0, completed: 0, hired: 0 } },
+  );
+};
+const isCandidates = (url) => url.startsWith('/api/interviewer/candidates?');
+
 const candidateTable = () => screen.getAllByRole('table')[0];
 
 describe('InterviewerDashboardPage applications', () => {
   beforeEach(() => {
     api.get.mockReset();
     api.get.mockImplementation((url) => {
-      if (url === '/api/interviewer/candidates') {
-        return Promise.resolve({ data: { data: applications } });
-      }
+      if (isCandidates(url)) return Promise.resolve(candidateAnswer(url));
       return Promise.resolve({ data: { code_runner: 'disabled' } });
     });
   });
@@ -100,8 +109,9 @@ describe('InterviewerDashboardPage applications', () => {
 
     fireEvent.change(screen.getByLabelText('Search candidates'), { target: { value: 'data analyst' } });
 
+    await waitFor(() => expect(within(candidateTable()).getAllByRole('row')).toHaveLength(2));
     const rows = within(candidateTable()).getAllByRole('row').slice(1);
-    expect(rows).toHaveLength(1);
+    expect(screen.getByText(/of 3 match/)).toBeInTheDocument();
     expect(rows[0]).toHaveTextContent('Data Analyst');
     expect(rows[0]).toHaveTextContent('74%');
   });
@@ -133,8 +143,8 @@ describe('InterviewerDashboardPage resume screening', () => {
         analysis_status: 'failed', analysis_error: 'The file is password protected.',
       },
     ];
-    api.get.mockImplementation((url) => (url === '/api/interviewer/candidates'
-      ? Promise.resolve({ data: { data: screening } })
+    api.get.mockImplementation((url) => (isCandidates(url)
+      ? Promise.resolve(candidateAnswer(url, screening))
       : Promise.resolve({ data: { code_runner: 'disabled' } })));
 
     renderPage();
@@ -173,8 +183,8 @@ describe('InterviewerDashboardPage for recruiters and sector admins', () => {
     api.get.mockReset();
     api.post.mockReset();
     api.get.mockImplementation((url) => {
-      if (url === '/api/interviewer/candidates') return Promise.resolve({ data: { data: applications } });
-      if (url === '/api/jobs/postings?status=all') return Promise.resolve({ data: { data: roles } });
+      if (isCandidates(url)) return Promise.resolve(candidateAnswer(url));
+      if (url.startsWith('/api/jobs/postings?status=all')) return Promise.resolve(listAnswer(roles, url));
       if (url === '/api/jobs/sectors') {
         return Promise.resolve({ data: { data: [{ id: 2, name: 'Engineering' }, { id: 3, name: 'Sales' }] } });
       }
@@ -273,7 +283,7 @@ describe('InterviewerDashboardPage for recruiters and sector admins', () => {
     await screen.findByRole('table');
 
     expect(screen.queryByRole('tab', { name: 'Jobs' })).not.toBeInTheDocument();
-    expect(api.get).not.toHaveBeenCalledWith('/api/jobs/postings?status=all');
+    expect(api.get).not.toHaveBeenCalledWith(expect.stringContaining('/api/jobs/postings'));
 
     fireEvent.click(within(candidateTable()).getAllByRole('button', { name: 'View Ada Candidate' })[0]);
     const dialog = await screen.findByRole('dialog');

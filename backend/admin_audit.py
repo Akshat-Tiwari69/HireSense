@@ -11,6 +11,7 @@ import logging
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import RealDictCursor
 
+from listing import like_pattern
 from permissions import require_permission
 from datetime_utils import parse_client_datetime
 from db_config import db_connection
@@ -80,11 +81,6 @@ def parse_query(args):
     return query
 
 
-def _like_pattern(text):
-    escaped = text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-    return f'%{escaped}%'
-
-
 def _entry_view(row):
     entry = dict(row)
     details = dict(entry.get('details') or {})
@@ -100,7 +96,7 @@ def fetch_entries(cursor, query):
     clauses, params = [], []
     if query['actor']:
         clauses.append('user_email ILIKE %s')
-        params.append(_like_pattern(query['actor']))
+        params.append(like_pattern(query['actor']))
     for column in ('action', 'entity_type', 'entity_id'):
         if query[column] is not None:
             clauses.append(f'{column} = %s')

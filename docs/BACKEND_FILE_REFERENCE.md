@@ -106,6 +106,7 @@ the arbiter instead of the worker.
 | `storage_config.py` | ~110 | Private upload root and safe paths inside it |
 | `demo_mode.py` | ~20 | `demo_mode_enabled()` and the demo account emails |
 | `datetime_utils.py` | ~80 | `parse_client_datetime()` (rejects times without an offset) and `resolve_time_zone()` |
+| `listing.py` | ~160 | Paging, search, filters and sorting of every list route: `ListSpec`, `parse_list_query()`, `page_ids()`, `list_response()` |
 | `json_provider.py` | ~20 | JSON responses that write dates as ISO 8601 |
 | `rate_limiter.py` | ~140 | Per-endpoint limits (Flask-Limiter). In memory, or in Redis when `REDIS_URL` is set |
 | `security_headers.py` | ~160 | HTTP security headers, proxy headers, CORS origin validation |
@@ -383,7 +384,7 @@ suggestion.
 | `find_application_by_resume(resume_path)` | `dict \| None` | The application stored with a resume file |
 | `analysis_state(task_status, task_error)` | `tuple` | `(analysis_status, analysis_error)` for the dashboard |
 | `get_candidate_by_id(candidate_id)` | `dict \| None` | One application with parsed skills |
-| `get_interviewer_candidates(interviewer_id, sector_id=None)` | `list[dict]` | The applications a reviewer can see, with the person's other applications |
+| `list_interviewer_candidates(interviewer_id, query, sector_id=None)` | `(rows, total, summary)` | One page of the applications a reviewer can see, with the person's other applications, and counts over all of them |
 | `shortlist_for_score(score)` | `str` | Bucket a 0-100 match score |
 
 ### assessment_db.py

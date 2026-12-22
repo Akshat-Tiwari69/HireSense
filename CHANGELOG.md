@@ -33,6 +33,10 @@ versioned; its history is in the merged pull requests.
   the sign-in page with the reason. After 12 hours (`STAFF_SESSION_MAX_HOURS`)
   everyone signs in again. Signing out now ends the session on the server too.
   Invalid tokens answer 401 instead of 422. Needs database migration 0008.
+- Every list (candidates, staff, jobs, question banks, emails and the proctor's
+  sessions) loads a page at a time and is searched, filtered and sorted by the
+  server. The address keeps the tab, search and page, so reloading and the back
+  button return to them. Email activity reaches past the latest 100.
 - CodeQL scans every pull request, Dependabot proposes monthly updates, CI tests
   Python 3.12 and 3.13 and shows coverage, and workflow actions are pinned.
 

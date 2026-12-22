@@ -112,6 +112,7 @@ application.
 | `privacy_settings.py`, `privacy_routes.py`, `data_retention.py`, `candidate_privacy.py`, `admin_privacy.py` | The privacy notice version, retention periods and hourly purge, and a candidate's export and erasure |
 | `sitemap_routes.py` | The sitemap of public pages and open roles |
 | `log_setup.py`, `error_tracking.py`, `ops_metrics.py`, `ops_routes.py` | JSON logs with request ids, optional error tracking, the monitor's metrics, browser error reports |
+| `listing.py` | One way to page, search, filter and sort for every list, with a fixed largest page |
 | `calendar_invite.py`, `json_provider.py` | Calendar files for invitations, and ISO 8601 dates in every response |
 | `schema_version.py` | The newest migration this release needs, for the readiness check |
 | `db_config.py` | PostgreSQL connection management and query compatibility |
@@ -233,7 +234,7 @@ src/
 │   └── ErrorBoundary.jsx
 ├── contexts/            # AuthContext (staff session)
 ├── services/            # Axios API client and staff session storage
-├── hooks/               # Toasts, demo mode, job postings, candidate camera stream, face checks
+├── hooks/               # Toasts, demo mode, paged lists, job postings, candidate camera stream, face checks
 ├── lib/                 # Assessment, code drafts, integrity, proctoring, privacy, date helpers
 └── test/                # Vitest setup
 ```

@@ -1,4 +1,5 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { api } from '../services/api';
@@ -45,6 +46,13 @@ describe('jobPayload', () => {
 
 describe('useJobPostings', () => {
   const toast = vi.fn();
+  const render = async (options) => {
+    const view = renderHook(
+      () => useJobPostings({ toast, sectorScoped: true, ...options }), { wrapper: MemoryRouter },
+    );
+    await waitFor(() => expect(view.result.current.jobList.loading).toBe(false));
+    return view;
+  };
   const job = {
     id: 4, title: 'Backend Engineer', required_skills: 'Python, Flask', preferred_skills: '',
     min_experience: 2, max_experience: 5, department: 'Platform', work_mode: 'Remote',
@@ -53,7 +61,7 @@ describe('useJobPostings', () => {
   };
 
   beforeEach(() => {
-    api.get.mockResolvedValue({ data: { data: [job] } });
+    api.get.mockResolvedValue({ data: { data: [job], total: 1 } });
   });
 
   afterEach(() => {
@@ -62,7 +70,7 @@ describe('useJobPostings', () => {
 
   it('pauses a role without naming a sector and reloads the list', async () => {
     api.put.mockResolvedValue({ data: { status: 'success' } });
-    const { result } = renderHook(() => useJobPostings({ toast, sectorScoped: true }));
+    const { result } = await render();
 
     act(() => result.current.openEditJob(job));
     act(() => result.current.setJobForm((current) => ({ ...current, status: 'paused' })));
@@ -73,13 +81,15 @@ describe('useJobPostings', () => {
     expect(url).toBe('/api/jobs/postings/4');
     expect(payload.status).toBe('paused');
     expect(payload).not.toHaveProperty('sector_id');
-    expect(api.get).toHaveBeenCalledWith('/api/jobs/postings?status=all');
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual(
+      Array(2).fill('/api/jobs/postings?status=all&page=1&page_size=25'),
+    );
     expect(result.current.jobModalOpen).toBe(false);
   });
 
   it('keeps the form open and explains a refusal', async () => {
     api.post.mockRejectedValue({ response: { data: { message: 'You can only create jobs in your own sector' } } });
-    const { result } = renderHook(() => useJobPostings({ toast, sectorScoped: true }));
+    const { result } = await render();
 
     act(() => result.current.openCreateJob());
     act(() => result.current.setJobForm((current) => ({ ...current, title: 'Analyst', required_skills: 'SQL' })));
@@ -94,7 +104,7 @@ describe('useJobPostings', () => {
   it('closes a role and tells the person it was kept', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     api.delete.mockResolvedValue({ data: { data: { action: 'archived' }, message: 'Job posting archived' } });
-    const { result } = renderHook(() => useJobPostings({ toast, sectorScoped: true }));
+    const { result } = await render();
 
     await act(() => result.current.handleDeleteJob(4));
 
@@ -107,7 +117,7 @@ describe('useJobPostings', () => {
     const onApplicationCreated = vi.fn();
     api.patch.mockResolvedValue({ data: { message: 'Added', data: { application_created: true } } });
     api.get.mockResolvedValue({ data: { data: [] } });
-    const { result } = renderHook(() => useJobPostings({ toast, sectorScoped: true, onApplicationCreated }));
+    const { result } = await render({ onApplicationCreated });
 
     await act(() => result.current.handleReviewCandidateMatch(7, 4, 'confirmed'));
 

@@ -7,8 +7,9 @@ import psycopg2
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import get_jwt, get_jwt_identity
 import audit_trail
-from db_config import get_connection, return_connection
+from db_config import db_connection, get_connection, return_connection
 from auth import VALID_ROLES, hash_password, validate_email
+from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
 from permissions import PRIVILEGED_ROLES, SECTOR_SCOPED_ROLES, can, require_permission
 from demo_mode import demo_mode_enabled
 
@@ -54,34 +55,44 @@ def _sector_id_for_role(value, role):
     return sector_id
 
 
+USERS = ListSpec(
+    key='id',
+    source='users',
+    search=('name', 'email'),
+    sorts={'created_at': 'created_at', 'name': 'LOWER(name)', 'email': 'LOWER(email)', 'role': 'role'},
+    default_sort='created_at',
+    default_order='asc',
+    filters={'role': {role: f"role = '{role}'" for role in VALID_ROLES}},
+)
+
+
 @admin_users_bp.route('/users', methods=['GET'])
 @require_permission('users:manage')
 def get_all_users():
-    conn = None
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT id, name, email, role, sector_id, created_at FROM users ORDER BY id"
-        )
-        rows = cursor.fetchall()
-
-        users = [{
-            'id': row[0],
-            'name': row[1],
-            'email': row[2],
-            'role': row[3],
-            'sector_id': row[4],
-            'created_at': row[5]
-        } for row in rows]
-
-        return jsonify({'status': 'success', 'data': users}), 200
+        query = parse_list_query(request.args, USERS)
+        with db_connection() as conn:
+            cursor = conn.cursor()
+            ids, total = page_ids(cursor, USERS, query)
+            cursor.execute(
+                "SELECT id, name, email, role, sector_id, created_at FROM users "
+                "WHERE id = ANY(%s::int[]) ORDER BY array_position(%s::int[], id)",
+                (ids, ids),
+            )
+            rows = cursor.fetchall()
+    except ListQueryError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
     except Exception:
-        logger.exception("Could not list staff accounts")
+        logger.exception("[ADMIN ERROR] Failed to fetch users")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
-    finally:
-        if conn:
-            return_connection(conn)
+    return jsonify(list_response([{
+        'id': row[0],
+        'name': row[1],
+        'email': row[2],
+        'role': row[3],
+        'sector_id': row[4],
+        'created_at': row[5],
+    } for row in rows], total, query)), 200
 
 
 @admin_users_bp.route('/users', methods=['POST'])

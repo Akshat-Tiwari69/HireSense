@@ -20,6 +20,9 @@ from candidate_db import shortlist_for_score
 from db_config import db_connection
 from document_text import SUPPORTED_SUFFIXES, DocumentTextError, read_document
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
+from listing import (
+    ListSpec, list_response, page_ids, parse_list_query, positive_id,
+)
 from permissions import can, require_permission, sector_scope
 from storage_config import get_upload_root
 from psycopg2.extras import RealDictCursor
@@ -451,52 +454,59 @@ def delete_sector(sector_id):
 #                      ENHANCED JOB POSTINGS
 # ============================================================================
 
+JOB_POSTINGS = ListSpec(
+    key='j.id',
+    source='job_descriptions j',
+    search=('j.title', 'j.department', 'j.work_mode', 'j.required_skills'),
+    sorts={
+        'created_at': 'j.created_at',
+        'title': 'LOWER(j.title)',
+        'status': 'j.status',
+        'closes_at': 'j.closes_at',
+    },
+    default_sort='created_at',
+    filters={
+        'status': {status: f"j.status = '{status}'" for status in sorted(JOB_STATUSES)},
+        'level': {level: f"j.experience_level = '{level}'" for level in sorted(EXPERIENCE_LEVELS)},
+        'sector_id': (positive_id, 'j.sector_id = %s'),
+    },
+)
+
+
 @jobs_bp.route('/postings', methods=['GET'])
 @jwt_required(optional=True)
 def get_job_postings():
     """
-    Get job postings. Public for candidates (only active), 
-    filtered by sector for sector_admins.
+    One page of job postings (listing.py). Public for candidates (only open
+    ones), limited to their sector for recruiters and sector admins.
     """
     try:
         caller_claims = get_jwt() or {}
         is_job_staff = can(caller_claims, 'jobs:write')
 
-        status_filter = request.args.get('status', 'active')
-        sector_filter = request.args.get('sector_id')
-
-        if not is_job_staff:
-            status_filter = 'active'
-        elif status_filter != 'all' and status_filter not in JOB_STATUSES:
-            raise ValueError(
-                f'status must be one of: all, {", ".join(sorted(JOB_STATUSES))}'
-            )
-
         scoped_sector = sector_scope(caller_claims) if is_job_staff else None
-        if scoped_sector is not None:
-            if sector_filter is not None and _positive_int(sector_filter, 'sector_id') != scoped_sector:
-                raise PermissionError('You can only view jobs in your own sector')
-            sector_filter = scoped_sector
-        elif sector_filter is not None:
-            sector_filter = _positive_int(sector_filter, 'sector_id')
-
-        query = "SELECT j.*, s.name as sector_name FROM job_descriptions j LEFT JOIN sectors s ON j.sector_id = s.id WHERE 1=1"
-        params = []
-
-        if status_filter and status_filter != 'all':
-            query += " AND j.status = %s"
-            params.append(status_filter)
+        args = dict(request.args)
+        # Anyone else sees open roles only; staff ask for the other ones.
+        args['status'] = args.get('status') or 'active'
+        scope, scope_params = (), ()
         if not is_job_staff:
-            query += " AND (j.closes_at IS NULL OR j.closes_at > CURRENT_TIMESTAMP)"
+            args['status'] = 'active'
+            scope = ('(j.closes_at IS NULL OR j.closes_at > CURRENT_TIMESTAMP)',)
+        if scoped_sector is not None:
+            if args.get('sector_id') not in (None, '', 'all', str(scoped_sector)):
+                raise PermissionError('You can only view jobs in your own sector')
+            scope, scope_params = ('j.sector_id = %s',), (scoped_sector,)
+        query = parse_list_query(args, JOB_POSTINGS)
 
-        if sector_filter:
-            query += " AND j.sector_id = %s"
-            params.append(sector_filter)
-
-        query += " ORDER BY j.created_at DESC"
         with db_connection() as conn:
             cursor = conn.cursor(cursor_factory=RealDictCursor)
-            cursor.execute(query, params)
+            ids, total = page_ids(cursor, JOB_POSTINGS, query, scope=scope, scope_params=scope_params)
+            cursor.execute(
+                "SELECT j.*, s.name as sector_name FROM job_descriptions j "
+                "LEFT JOIN sectors s ON j.sector_id = s.id "
+                "WHERE j.id = ANY(%s::int[]) ORDER BY array_position(%s::int[], j.id)",
+                (ids, ids),
+            )
             jobs = cursor.fetchall()
 
         for job in jobs:
@@ -513,7 +523,7 @@ def get_job_postings():
             if is_job_staff:
                 job['assessment_settings'] = stored_settings(settings)
 
-        return jsonify({'status': 'success', 'data': jobs})
+        return jsonify(list_response(jobs, total, query))
     except ValueError as exc:
         return jsonify({'status': 'error', 'message': str(exc)}), 400
     except PermissionError as exc:

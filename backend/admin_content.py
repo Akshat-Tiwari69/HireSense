@@ -23,6 +23,7 @@ from psycopg2.extras import Json
 from werkzeug.utils import secure_filename
 from ai_provider import chat_model, chat_params
 from db_config import get_connection, return_connection, db_connection
+from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
 from permissions import require_permission
 import question_banks
 import audit_trail
@@ -669,20 +670,33 @@ def upload_question_bank():
                 os.remove(filepath)
 
 
+QUESTION_BANKS = ListSpec(
+    key='qb.id',
+    source='custom_question_bank qb',
+    search=('qb.original_filename', 'qb.description', 'qb.tags'),
+    sorts={'created_at': 'qb.created_at', 'filename': 'LOWER(qb.original_filename)'},
+    default_sort='created_at',
+    filters={'status': {'active': 'qb.is_active', 'inactive': 'NOT qb.is_active'}},
+)
+
+
 @admin_content_bp.route('/question-bank', methods=['GET'])
 @require_permission('question_banks:manage')
 def list_question_banks():
     try:
+        query = parse_list_query(request.args, QUESTION_BANKS)
         with db_connection() as conn:
             cur = conn.cursor()
+            ids, total = page_ids(cur, QUESTION_BANKS, query)
             cur.execute("""
                 SELECT qb.id, qb.original_filename, qb.description, qb.tags,
                        qb.is_active, qb.created_at, u.name as uploaded_by_name,
                        qb.parsed_questions
                 FROM custom_question_bank qb
                 LEFT JOIN users u ON qb.uploaded_by = u.id
-                ORDER BY qb.created_at DESC
-            """)
+                WHERE qb.id = ANY(%s::int[])
+                ORDER BY array_position(%s::int[], qb.id)
+            """, (ids, ids))
             rows = cur.fetchall()
             links = question_banks.bank_links(cur, [row[0] for row in rows])
 
@@ -698,8 +712,10 @@ def list_question_banks():
                 **links[row[0]],
             })
 
-        return jsonify({'status': 'success', 'data': items})
+        return jsonify(list_response(items, total, query))
 
+    except ListQueryError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
     except Exception as e:
         logger.error(f"[CUSTOM QB] List failed: {e}")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500

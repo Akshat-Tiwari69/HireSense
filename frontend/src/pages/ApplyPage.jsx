@@ -24,6 +24,7 @@ import { useDemoMode } from '../hooks/useDemoMode';
 import { jobPostingJson } from '../lib/jobPosting';
 import { applyPageMeta, metaForJob } from '../lib/pageMeta';
 import { PRIVACY_NOTICE_VERSION } from '../lib/privacy';
+import { fetchAllPages } from '../lib/fetchAllPages';
 import { api } from '../services/api';
 
 const MAX_FILE_SIZE_MB = 10;
@@ -48,10 +49,9 @@ const ApplyPage = () => {
 
   useEffect(() => {
     let active = true;
-    api.get('/api/jobs/postings?status=active')
-      .then(({ data }) => {
+    fetchAllPages('/api/jobs/postings', { status: 'active' })
+      .then((openJobs) => {
         if (!active) return;
-        const openJobs = data?.data || [];
         setJobs(openJobs);
         setJobsState('ready');
         if (jobId && !openJobs.some((job) => String(job.id) === String(jobId))) {

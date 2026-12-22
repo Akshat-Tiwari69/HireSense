@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Tabs, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
 import useJobPostings from '../hooks/useJobPostings';
+import usePagedList, { useUrlTab } from '../hooks/usePagedList';
+import { fetchAllPages } from '../lib/fetchAllPages';
 import { runTask } from '../lib/tasks';
 import { api } from '../services/api';
 import LoadingScreen from '../components/common/LoadingScreen';
@@ -37,31 +39,71 @@ import SectorModal from '../components/admin/modals/SectorModal';
 // Resumes are screened in the background; while any is, the list refreshes this often.
 const SCREENING_REFRESH_MS = 15000;
 
+const TABS = [
+  'users', 'candidates', 'absence-details', 'email-logs', 'job-postings', 'bulk-upload',
+  'question-bank', 'analytics', 'tasks', 'audit-log',
+];
+const CANDIDATE_FILTERS = { status: 'all' };
+const EMAIL_FILTERS = { status: 'all' };
+
 const AdminDashboardPage = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { signOut, user } = useAuth();
 
-  // All privileged data is loaded through the authenticated backend API.
-  const [users, setUsers] = useState([]);
-  const [candidates, setCandidates] = useState([]);
-  const refreshCandidatesRef = useRef(null);
+  const [tab, setTab] = useUrlTab('tab', TABS);
+
+  const handleLoadError = useCallback((fallback) => (err) => {
+    if (err?.response?.status === 403) {
+      toast({ variant: 'destructive', title: 'Access Denied', description: 'Admin role required' });
+      navigate('/dashboard');
+    } else {
+      toast({ variant: 'destructive', title: 'Error', description: err?.response?.data?.message || fallback });
+    }
+  }, [navigate, toast]);
+
+  // Each tab loads one page of its own list, and only while it is open.
+  const userList = usePagedList('/api/admin/users', {
+    enabled: tab === 'users', onError: handleLoadError('Failed to load staff accounts'),
+  });
+  const candidateList = usePagedList('/api/admin/candidates', {
+    enabled: tab === 'candidates', filters: CANDIDATE_FILTERS, onError: handleLoadError('Failed to load candidates'),
+  });
+  const absenceList = usePagedList('/api/admin/absence-of-details', {
+    enabled: tab === 'absence-details', onError: handleLoadError('Missing-detail records could not be retrieved.'),
+  });
+  const emailList = usePagedList('/api/admin/email-logs', {
+    enabled: tab === 'email-logs', filters: EMAIL_FILTERS, onError: handleLoadError('Failed to load email logs'),
+  });
+  const questionBankList = usePagedList('/api/admin/question-bank', {
+    enabled: tab === 'question-bank', onError: handleLoadError('Failed to load question banks'),
+  });
   // Roles and their matches; a confirmed match can add an application.
+  const refreshOverviewRef = useRef(null);
   const jobs = useJobPostings({
     toast,
-    onApplicationCreated: () => refreshCandidatesRef.current?.(),
+    active: tab === 'job-postings',
+    onApplicationCreated: () => refreshOverviewRef.current?.(),
   });
-  const { setJobPostings, fetchJobPostings } = jobs;
+  const listsByTab = {
+    users: userList,
+    candidates: candidateList,
+    'absence-details': absenceList,
+    'email-logs': emailList,
+    'job-postings': jobs.jobList,
+    'question-bank': questionBankList,
+  };
+  // Every open role, for the lists to choose from in an import or a question bank.
+  const [openRoles, setOpenRoles] = useState([]);
 
   const [dbStats, setDbStats] = useState(null);
-  const [emailLogs, setEmailLogs] = useState([]);
   const [sectors, setSectors] = useState([]);
   const [sectorModalOpen, setSectorModalOpen] = useState(false);
   const [sectorForm, setSectorForm] = useState({ name: '', description: '', email_alias: '' });
   const [matchingCandidate, setMatchingCandidate] = useState(null);
   const [analytics, setAnalytics] = useState({ candidates: {}, assessments: {} });
   const [loading, setLoading] = useState(true);
-  const fetchAllDataRef = useRef(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Modals
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -81,11 +123,6 @@ const AdminDashboardPage = () => {
   const [resettingStatus, setResettingStatus] = useState(null);
   const [enhancingSector, setEnhancingSector] = useState(false);
 
-  // Search & Filter State
-  const [userSearch, setUserSearch] = useState('');
-  const [candidateSearch, setCandidateSearch] = useState('');
-  const [candidateStatusFilter, setCandidateStatusFilter] = useState('all');
-
   // Bulk Upload State
   const [bulkFile, setBulkFile] = useState(null);
   const [bulkJobId, setBulkJobId] = useState('');
@@ -93,81 +130,73 @@ const AdminDashboardPage = () => {
   const [bulkTask, setBulkTask] = useState(null);
 
   // Absence of Details State
-  const [absenceCandidates, setAbsenceCandidates] = useState([]);
-  const [absenceLoading, setAbsenceLoading] = useState(false);
   const [absenceEditing, setAbsenceEditing] = useState(null);
   const [absenceForm, setAbsenceForm] = useState({ name: '', email: '', phone: '' });
   const [absenceSaving, setAbsenceSaving] = useState(false);
 
   // Question Bank State
-  const [questionBanks, setQuestionBanks] = useState([]);
-  const [qbLoading, setQbLoading] = useState(false);
   const [qbUploading, setQbUploading] = useState(false);
   const [qbFile, setQbFile] = useState(null);
   const [qbDescription, setQbDescription] = useState('');
   const [qbTags, setQbTags] = useState('');
   const [qbReviewId, setQbReviewId] = useState(null);
 
-  // Memoized filtered data
-  const filteredUsers = useMemo(() => {
-    const query = userSearch.trim().toLowerCase();
-    return users.filter(user =>
-      String(user.name || '').toLowerCase().includes(query) ||
-      String(user.email || '').toLowerCase().includes(query)
-    );
-  }, [users, userSearch]);
-
-  const filteredCandidates = useMemo(() => {
-    const query = candidateSearch.trim().toLowerCase();
-    return candidates.filter(candidate => {
-      const matchesSearch = String(candidate.name || '').toLowerCase().includes(query) ||
-        String(candidate.email || '').toLowerCase().includes(query) ||
-        String(candidate.applied_job_title || '').toLowerCase().includes(query);
-      const matchesStatus = candidateStatusFilter === 'all' || (candidate.status || 'applied') === candidateStatusFilter;
-      return matchesSearch && matchesStatus;
-    });
-  }, [candidates, candidateSearch, candidateStatusFilter]);
-
-  const candidateStatuses = useMemo(() => {
-    return [...new Set(candidates.map(c => c.status || 'applied'))];
-  }, [candidates]);
-
-  useEffect(() => {
-    fetchAllDataRef.current?.();
-  }, []);
-
-  const fetchAllData = useCallback(async () => {
-    setLoading(true);
+  // The counts above the tabs, and the sectors the forms offer.
+  const loadOverview = useCallback(async () => {
     try {
-      const [usersRes, candidatesRes, statsRes, jobsRes, sectorsRes] = await Promise.all([
-        api.get('/api/admin/users'),
-        api.get('/api/admin/candidates'),
+      const [statsRes, sectorsRes] = await Promise.all([
         api.get('/api/admin/db/stats'),
-        api.get('/api/jobs/postings?status=all').catch(() => ({ data: { data: [] } })),
-        api.get('/api/jobs/sectors').catch(() => ({ data: { data: [] } }))
+        api.get('/api/jobs/sectors').catch(() => null),
       ]);
-
-      // Set initial data for realtime hooks
-      setUsers(usersRes.data.data || []);
-      setCandidates(candidatesRes.data.data || []);
-      setJobPostings(jobsRes.data.data || []);
-      setSectors(sectorsRes.data.data || []);
-
-      // Set non-realtime data
       setDbStats(statsRes.data.data || {});
+      if (sectorsRes) setSectors(sectorsRes.data.data || []);
     } catch (err) {
-      const message = err?.response?.data?.message || 'Failed to load admin data';
-      if (err?.response?.status === 403) {
-        toast({ variant: 'destructive', title: 'Access Denied', description: 'Admin role required' });
-        navigate('/dashboard');
-      } else {
-        toast({ variant: 'destructive', title: 'Error', description: message });
-      }
+      handleLoadError('Failed to load admin data')(err);
     } finally {
       setLoading(false);
     }
-  }, [navigate, setCandidates, setJobPostings, setUsers, toast]);
-  fetchAllDataRef.current = fetchAllData;
+  }, [handleLoadError]);
+  refreshOverviewRef.current = loadOverview;
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  // After a change: the counts, and the open list without a spinner.
+  const refreshRecords = () => Promise.all([loadOverview(), listsByTab[tab]?.reload({ silent: true })]);
+
+  const fetchAnalytics = useCallback(async () => {
+    try {
+      const res = await api.get('/api/admin/analytics');
+      setAnalytics(res.data.data || { candidates: {}, assessments: {} });
+    } catch (err) {
+      toast({ variant: 'destructive', title: 'Error', description: 'Failed to load analytics' });
+    }
+  }, [toast]);
+
+  const fetchOpenRoles = useCallback(async () => {
+    try {
+      setOpenRoles(await fetchAllPages('/api/jobs/postings', { status: 'active' }));
+    } catch (err) {
+      toast({ variant: 'destructive', title: 'Error', description: 'Failed to load the open roles' });
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (tab === 'analytics') fetchAnalytics();
+    if (tab === 'bulk-upload' || tab === 'question-bank') fetchOpenRoles();
+  }, [fetchAnalytics, fetchOpenRoles, tab]);
+
+  const refreshWorkspace = async () => {
+    setRefreshing(true);
+    await Promise.all([
+      loadOverview(),
+      listsByTab[tab]?.reload(),
+      tab === 'analytics' ? fetchAnalytics() : null,
+      tab === 'bulk-upload' || tab === 'question-bank' ? fetchOpenRoles() : null,
+    ]);
+    setRefreshing(false);
+  };
 
   const handleLogout = () => {
     signOut();
@@ -188,7 +217,7 @@ const AdminDashboardPage = () => {
       setUserModalOpen(false);
       setEditingUser(null);
       setUserForm({ name: '', email: '', password: '', role: 'interviewer', sector_id: '' });
-      fetchAllData();
+      refreshRecords();
     } catch (err) {
       toast({ variant: 'destructive', title: 'Error', description: err?.response?.data?.message || 'Failed to save user' });
     } finally {
@@ -202,7 +231,7 @@ const AdminDashboardPage = () => {
     try {
       await api.delete(`/api/admin/users/${userId}`);
       toast({ title: 'Success', description: 'User deleted successfully' });
-      fetchAllData();
+      refreshRecords();
     } catch (err) {
       toast({ variant: 'destructive', title: 'Error', description: err?.response?.data?.message || 'Failed to delete user' });
     } finally {
@@ -224,7 +253,7 @@ const AdminDashboardPage = () => {
       toast({ title: 'Success', description: 'Candidate updated successfully' });
       setCandidateModalOpen(false);
       setEditingCandidate(null);
-      fetchAllData();
+      refreshRecords();
     } catch (err) {
       toast({ variant: 'destructive', title: 'Error', description: err?.response?.data?.message || 'Failed to save candidate' });
     } finally {
@@ -238,7 +267,7 @@ const AdminDashboardPage = () => {
     try {
       await api.delete(`/api/admin/candidates/${candidateId}`);
       toast({ title: 'Success', description: 'Candidate deleted successfully' });
-      fetchAllData();
+      refreshRecords();
     } catch (err) {
       toast({ variant: 'destructive', title: 'Error', description: err?.response?.data?.message || 'Failed to delete candidate' });
     } finally {
@@ -252,7 +281,7 @@ const AdminDashboardPage = () => {
     try {
       await api.post(`/api/admin/reset-candidate-status/${candidateId}`);
       toast({ title: 'Success', description: 'Candidate status reset to Applied' });
-      fetchAllData();
+      refreshRecords();
     } catch (err) {
       toast({ variant: 'destructive', title: 'Error', description: err?.response?.data?.message || 'Failed to reset status' });
     } finally {
@@ -272,28 +301,7 @@ const AdminDashboardPage = () => {
     setCandidateModalOpen(true);
   };
 
-  const fetchEmailLogs = async () => {
-    try {
-      const res = await api.get('/api/admin/email-logs');
-      setEmailLogs(res.data.data || []);
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Error', description: 'Failed to load email logs' });
-    }
-  };
-
   // ── Absence of Details Handlers ──
-  const fetchAbsenceCandidates = async () => {
-    setAbsenceLoading(true);
-    try {
-      const res = await api.get('/api/admin/absence-of-details');
-      setAbsenceCandidates(res.data.data || []);
-    } catch {
-      toast({ variant: 'destructive', title: 'Unable to load candidates', description: 'Missing-detail records could not be retrieved.' });
-    } finally {
-      setAbsenceLoading(false);
-    }
-  };
-
   const startEditAbsence = (candidate) => {
     setAbsenceEditing(candidate.id);
     setAbsenceForm({ name: candidate.name || '', email: candidate.email || '', phone: candidate.phone || '' });
@@ -319,7 +327,7 @@ const AdminDashboardPage = () => {
       });
       toast({ title: 'Candidate updated', description: 'Status changed to Applied' });
       setAbsenceEditing(null);
-      fetchAbsenceCandidates();
+      refreshRecords();
     } catch (err) {
       toast({ variant: 'destructive', title: 'Update failed', description: err?.response?.data?.message || 'Error' });
     } finally {
@@ -328,18 +336,6 @@ const AdminDashboardPage = () => {
   };
 
   // ── Question Bank Functions ──
-  const fetchQuestionBanks = async () => {
-    setQbLoading(true);
-    try {
-      const res = await api.get('/api/admin/question-bank');
-      setQuestionBanks(res.data.data || []);
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Error', description: 'Failed to load question banks' });
-    } finally {
-      setQbLoading(false);
-    }
-  };
-
   const handleQbUpload = async () => {
     if (!qbFile) {
       toast({ variant: 'destructive', title: 'No file', description: 'Please select a PDF or DOCX file' });
@@ -363,7 +359,7 @@ const AdminDashboardPage = () => {
       setQbDescription('');
       setQbTags('');
       setQbReviewId(bank.id);
-      fetchQuestionBanks();
+      questionBankList.reload({ silent: true });
     } catch (err) {
       const msg = err?.response?.data?.message || (err?.name === 'TaskError' ? err.message : 'Upload failed');
       toast({ variant: 'destructive', title: 'Upload Error', description: msg });
@@ -376,7 +372,7 @@ const AdminDashboardPage = () => {
     if (!window.confirm('Permanently delete this question bank?')) return;
     try {
       await api.delete(`/api/admin/question-bank/${id}`);
-      setQuestionBanks(prev => prev.filter(q => q.id !== id));
+      questionBankList.reload({ silent: true });
       toast({ title: 'Deleted', description: 'Question bank removed' });
     } catch (err) {
       toast({ variant: 'destructive', title: 'Error', description: 'Failed to delete' });
@@ -386,7 +382,7 @@ const AdminDashboardPage = () => {
   const handleQbToggle = async (id) => {
     try {
       const res = await api.patch(`/api/admin/question-bank/${id}/toggle`);
-      setQuestionBanks(prev => prev.map(q => q.id === id ? { ...q, is_active: res.data.is_active } : q));
+      questionBankList.setRows(prev => prev.map(q => q.id === id ? { ...q, is_active: res.data.is_active } : q));
     } catch (err) {
       toast({ variant: 'destructive', title: 'Error', description: err.response?.data?.message || 'Failed to toggle status' });
     }
@@ -413,27 +409,14 @@ const AdminDashboardPage = () => {
     }
   };
 
-  // Reloads the application list and counts without leaving the current tab.
-  const refreshCandidateRecords = async () => {
-    try {
-      const [candidatesRes, statsRes] = await Promise.all([
-        api.get('/api/admin/candidates'),
-        api.get('/api/admin/db/stats'),
-      ]);
-      setCandidates(candidatesRes.data.data || []);
-      setDbStats(statsRes.data.data || {});
-    } catch {
-      // The change is saved; the next refresh shows it.
-    }
-  };
-  refreshCandidatesRef.current = refreshCandidateRecords;
-
-  const screeningPending = candidates.some((candidate) => candidate.analysis_status === 'pending');
+  const screeningPending = tab === 'candidates'
+    && candidateList.rows.some((candidate) => candidate.analysis_status === 'pending');
+  const { reload: reloadCandidates } = candidateList;
   useEffect(() => {
     if (!screeningPending) return undefined;
-    const timer = window.setInterval(() => refreshCandidatesRef.current?.(), SCREENING_REFRESH_MS);
+    const timer = window.setInterval(() => reloadCandidates({ silent: true }), SCREENING_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [screeningPending]);
+  }, [reloadCandidates, screeningPending]);
 
   const handleMatchCandidate = async (candidateId) => {
     setMatchingCandidate(candidateId);
@@ -448,21 +431,12 @@ const AdminDashboardPage = () => {
           ? `${matches.length} suggested ${matches.length === 1 ? 'role' : 'roles'}. Best: ${best.job_title} (${best.match_score}%). Review them under Job postings.`
           : 'No open role is a close match.',
       });
-      refreshCandidateRecords();
+      refreshRecords();
     } catch (err) {
       const message = err?.response?.data?.message || (err?.name === 'TaskError' ? err.message : 'Could not match candidate');
       toast({ variant: 'destructive', title: 'Matching Failed', description: message });
     } finally {
       setMatchingCandidate(null);
-    }
-  };
-
-  const fetchAnalytics = async () => {
-    try {
-      const res = await api.get('/api/admin/analytics');
-      setAnalytics(res.data.data || { candidates: {}, assessments: {} });
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Error', description: 'Failed to load analytics' });
     }
   };
 
@@ -476,8 +450,8 @@ const AdminDashboardPage = () => {
       title="Hiring operations"
       description="Manage staff access, applicants, open roles, assessment content, and the system audit trail."
       user={user}
-      onRefresh={fetchAllData}
-      refreshing={loading}
+      onRefresh={refreshWorkspace}
+      refreshing={refreshing}
       onSignOut={handleLogout}
     >
         <div className="mb-6 grid gap-4 sm:grid-cols-3">
@@ -493,7 +467,7 @@ const AdminDashboardPage = () => {
         </div>
 
         {/* Main Tabs */}
-        <Tabs defaultValue="users" className="space-y-5">
+        <Tabs value={tab} onValueChange={setTab} className="space-y-5">
           <TabsList className="w-full justify-start" aria-label="Admin workspace sections">
             <TabsTrigger value="users">
               <Users className="mr-2 h-4 w-4" />
@@ -503,27 +477,27 @@ const AdminDashboardPage = () => {
               <UserPlus className="mr-2 h-4 w-4" />
               Candidates
             </TabsTrigger>
-            <TabsTrigger value="absence-details" onClick={fetchAbsenceCandidates}>
+            <TabsTrigger value="absence-details">
               <AlertTriangle className="mr-2 h-4 w-4" />
               Missing details
             </TabsTrigger>
-            <TabsTrigger value="email-logs" onClick={fetchEmailLogs}>
+            <TabsTrigger value="email-logs">
               <Mail className="mr-2 h-4 w-4" />
               Email activity
             </TabsTrigger>
-            <TabsTrigger value="job-postings" onClick={fetchJobPostings}>
+            <TabsTrigger value="job-postings">
               <Briefcase className="mr-2 h-4 w-4" />
               Roles
             </TabsTrigger>
-            <TabsTrigger value="bulk-upload" onClick={fetchJobPostings}>
+            <TabsTrigger value="bulk-upload">
               <Upload className="mr-2 h-4 w-4" />
               Resume import
             </TabsTrigger>
-            <TabsTrigger value="question-bank" onClick={fetchQuestionBanks}>
+            <TabsTrigger value="question-bank">
               <BookOpen className="mr-2 h-4 w-4" />
               Questions
             </TabsTrigger>
-            <TabsTrigger value="analytics" onClick={fetchAnalytics}>
+            <TabsTrigger value="analytics">
               <BarChart3 className="mr-2 h-4 w-4" />
               Analytics
             </TabsTrigger>
@@ -538,9 +512,7 @@ const AdminDashboardPage = () => {
           </TabsList>
 
           <UsersTab
-            filteredUsers={filteredUsers}
-            userSearch={userSearch}
-            setUserSearch={setUserSearch}
+            list={userList}
             deletingUser={deletingUser}
             openEditUser={openEditUser}
             handleDeleteUser={handleDeleteUser}
@@ -551,12 +523,7 @@ const AdminDashboardPage = () => {
           />
 
           <CandidatesTab
-            filteredCandidates={filteredCandidates}
-            candidateSearch={candidateSearch}
-            setCandidateSearch={setCandidateSearch}
-            candidateStatusFilter={candidateStatusFilter}
-            setCandidateStatusFilter={setCandidateStatusFilter}
-            candidateStatuses={candidateStatuses}
+            list={candidateList}
             deletingCandidate={deletingCandidate}
             resettingStatus={resettingStatus}
             matchingCandidate={matchingCandidate}
@@ -568,13 +535,11 @@ const AdminDashboardPage = () => {
           />
 
           <AbsenceTab
-            absenceCandidates={absenceCandidates}
-            absenceLoading={absenceLoading}
+            list={absenceList}
             absenceEditing={absenceEditing}
             absenceForm={absenceForm}
             setAbsenceForm={setAbsenceForm}
             absenceSaving={absenceSaving}
-            fetchAbsenceCandidates={fetchAbsenceCandidates}
             startEditAbsence={startEditAbsence}
             cancelEditAbsence={cancelEditAbsence}
             saveAbsenceDetails={saveAbsenceDetails}
@@ -582,16 +547,17 @@ const AdminDashboardPage = () => {
           />
 
           <EmailLogsTab
-            emailLogs={emailLogs}
+            list={emailList}
           />
 
           <JobPostingsTab
-            jobPostings={jobs.jobPostings}
+            list={jobs.jobList}
             sectors={sectors}
             expandedJob={jobs.expandedJob}
             setExpandedJob={jobs.setExpandedJob}
             deletingJob={jobs.deletingJob}
             selectedJobForCandidates={jobs.selectedJobForCandidates}
+            selectedJobTitle={jobs.selectedJobTitle}
             jobCandidates={jobs.jobCandidates}
             setSectorModalOpen={setSectorModalOpen}
             openCreateJob={jobs.openCreateJob}
@@ -603,7 +569,7 @@ const AdminDashboardPage = () => {
           />
 
           <BulkUploadTab
-            jobPostings={jobs.jobPostings}
+            openRoles={openRoles}
             bulkFile={bulkFile}
             setBulkFile={setBulkFile}
             bulkJobId={bulkJobId}
@@ -615,8 +581,7 @@ const AdminDashboardPage = () => {
           />
 
           <QuestionBankTab
-            questionBanks={questionBanks}
-            qbLoading={qbLoading}
+            list={questionBankList}
             qbUploading={qbUploading}
             qbFile={qbFile}
             setQbFile={setQbFile}
@@ -624,7 +589,6 @@ const AdminDashboardPage = () => {
             setQbDescription={setQbDescription}
             qbTags={qbTags}
             setQbTags={setQbTags}
-            fetchQuestionBanks={fetchQuestionBanks}
             handleQbUpload={handleQbUpload}
             handleQbDelete={handleQbDelete}
             handleQbToggle={handleQbToggle}
@@ -656,7 +620,7 @@ const AdminDashboardPage = () => {
       <CandidatePrivacyDialog
         candidate={privacyCandidate}
         onClose={() => setPrivacyCandidate(null)}
-        onErased={fetchAllData}
+        onErased={refreshRecords}
       />
 
       <CandidateModal
@@ -685,10 +649,10 @@ const AdminDashboardPage = () => {
         <QuestionBankDialog
           key={qbReviewId}
           bankId={qbReviewId}
-          jobs={jobs.jobPostings.filter(({ status }) => status === 'active').map(({ id, title }) => ({ id, name: title }))}
+          jobs={openRoles.map(({ id, title }) => ({ id, name: title }))}
           sectors={sectors}
           onClose={() => setQbReviewId(null)}
-          onSaved={fetchQuestionBanks}
+          onSaved={() => questionBankList.reload({ silent: true })}
         />
       ) : null}
 

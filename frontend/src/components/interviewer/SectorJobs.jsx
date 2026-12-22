@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import useJobPostings from '../../hooks/useJobPostings';
 import { api } from '../../services/api';
@@ -12,12 +12,15 @@ import JobPostingsTab from '../admin/tabs/JobPostingsTab';
  * this only hides what the role cannot do: sectors and AI writing help.
  */
 const SectorJobs = ({ sectorId, active, refreshKey = 0, toast, onApplicationCreated }) => {
-  const jobs = useJobPostings({ toast, sectorScoped: true, onApplicationCreated });
+  const jobs = useJobPostings({ toast, sectorScoped: true, active, onApplicationCreated });
   const { fetchJobPostings } = jobs;
+  const refreshed = useRef(refreshKey);
   const [sectorName, setSectorName] = useState('');
 
-  // Load when the tab opens, and again when the workspace is refreshed.
+  // The list loads when its tab opens, and here when the workspace is refreshed.
   useEffect(() => {
+    if (refreshed.current === refreshKey) return;
+    refreshed.current = refreshKey;
     if (active) fetchJobPostings();
   }, [active, fetchJobPostings, refreshKey]);
 
@@ -37,13 +40,13 @@ const SectorJobs = ({ sectorId, active, refreshKey = 0, toast, onApplicationCrea
   return (
     <>
       <JobPostingsTab
-        jobPostings={jobs.jobPostings}
+        list={jobs.jobList}
         sectorName={sectorName || 'your sector'}
-        jobsLoading={jobs.jobsLoading}
         expandedJob={jobs.expandedJob}
         setExpandedJob={jobs.setExpandedJob}
         deletingJob={jobs.deletingJob}
         selectedJobForCandidates={jobs.selectedJobForCandidates}
+        selectedJobTitle={jobs.selectedJobTitle}
         jobCandidates={jobs.jobCandidates}
         openCreateJob={jobs.openCreateJob}
         openEditJob={jobs.openEditJob}

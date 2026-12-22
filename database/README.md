@@ -160,3 +160,18 @@ job/candidate aliases above, the overloaded assessment decision fields, the
 misnamed screenshot URL field, and the former streaming/reverse-link columns
 on `scheduled_assessments`. Candidate invitation capabilities are stored only
 as SHA-256 lookup hashes; the raw token exists only in the invitation link.
+
+## Timing the lists
+
+`load_test_lists.py` fills a test database (its name must end in `_ci` or `_test`)
+with 10,000 made-up candidates and the jobs, assessments and emails that go with
+them, then prints how long each dashboard list takes through the API. `--explain`
+adds the query plan of the slow ones.
+
+```powershell
+$env:DATABASE_URL = "postgresql://user:password@host/lists_test"
+python database/load_test_lists.py
+```
+
+On 2026-12-22 every list answered in under 0.25 seconds, most of them in under
+10 ms, with the indexes the schema already had, so none were added.

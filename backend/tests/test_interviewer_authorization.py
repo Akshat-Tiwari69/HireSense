@@ -451,13 +451,14 @@ def test_candidate_list_is_scoped_to_current_interviewer(
 ):
     requested_by = []
 
-    def scoped_candidates(interviewer_id, sector_id=None):
+    def scoped_candidates(interviewer_id, _query, sector_id=None):
         requested_by.append((interviewer_id, sector_id))
-        return [{"id": 3, "name": "Assigned", "status": "under_review", "match_score": 80}]
+        rows = [{"id": 3, "name": "Assigned", "status": "under_review", "match_score": 80}]
+        return rows, 1, {"total": 1}
 
     monkeypatch.setattr(
         interviewer_routes,
-        "get_interviewer_candidates",
+        "list_interviewer_candidates",
         scoped_candidates,
         raising=False,
     )
@@ -473,7 +474,9 @@ def test_candidate_list_is_scoped_to_current_interviewer(
         "/api/interviewer/candidates", headers=headers
     )
     assert candidates.status_code == 200
-    assert candidates.get_json()["data"][0]["id"] == 3
+    body = candidates.get_json()
+    assert body["data"][0]["id"] == 3
+    assert (body["total"], body["next_cursor"], body["summary"]) == (1, None, {"total": 1})
     assert requested_by == [(7, None)]
 
 
@@ -493,10 +496,10 @@ def test_sector_reviewers_use_interviewer_api_with_sector_scope(
     requested_by = []
     monkeypatch.setattr(
         interviewer_routes,
-        "get_interviewer_candidates",
-        lambda interviewer_id, sector_id=None: requested_by.append(
+        "list_interviewer_candidates",
+        lambda interviewer_id, _query, sector_id=None: requested_by.append(
             (interviewer_id, sector_id)
-        ) or [],
+        ) or ([], 0, {}),
     )
 
     response = interviewer_app.test_client().get(
@@ -514,7 +517,7 @@ def test_sector_reviewers_without_sector_are_rejected(
 ):
     monkeypatch.setattr(
         interviewer_routes,
-        "get_interviewer_candidates",
+        "list_interviewer_candidates",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("missing scope reached candidate query")
         ),

@@ -1,10 +1,11 @@
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
-import { Input } from '../../ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/table';
 import { TabsContent } from '../../ui/tabs';
-import { Edit, Loader2, Plus, Search, Trash2, Users } from 'lucide-react';
+import ListSearch from '../../workspace/ListSearch';
+import Pager from '../../workspace/Pager';
+import { Edit, Loader2, Plus, Trash2, Users } from 'lucide-react';
 
 const roleClasses = {
   admin: 'border-blue-200 bg-blue-50 text-blue-700',
@@ -16,9 +17,7 @@ const roleClasses = {
 };
 
 const UsersTab = ({
-  filteredUsers,
-  userSearch,
-  setUserSearch,
+  list,
   deletingUser,
   openEditUser,
   handleDeleteUser,
@@ -34,7 +33,7 @@ const UsersTab = ({
           <div className="flex items-center gap-2">
             <CardTitle>Staff access</CardTitle>
             <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-600">
-              {filteredUsers.length}
+              {list.total}
             </Badge>
           </div>
           <CardDescription>Create accounts and keep access aligned with each hiring role.</CardDescription>
@@ -52,25 +51,14 @@ const UsersTab = ({
       </CardHeader>
 
       <CardContent className="pt-5">
-        <div className="relative mb-5 max-w-md">
-          <label htmlFor="staff-search" className="sr-only">Search staff</label>
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            id="staff-search"
-            type="search"
-            placeholder="Search by name or email"
-            value={userSearch}
-            onChange={(event) => setUserSearch(event.target.value)}
-            className="pl-9"
-          />
-        </div>
+        <ListSearch list={list} id="staff-search" label="Search staff" placeholder="Search by name or email" className="mb-5 max-w-md" />
 
-        {filteredUsers.length === 0 ? (
+        {list.rows.length === 0 ? (
           <div className="flex min-h-56 flex-col items-center justify-center rounded-lg border border-dashed px-6 text-center">
             <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">
               <Users className="h-5 w-5" />
             </span>
-            <p className="font-medium text-foreground">No staff accounts found</p>
+            <p className="font-medium text-foreground">{list.loading ? 'Loading staff accounts' : 'No staff accounts found'}</p>
             <p className="mt-1 text-sm text-muted-foreground">Try a different search or add a staff member.</p>
           </div>
         ) : (
@@ -84,7 +72,7 @@ const UsersTab = ({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredUsers.map((staffMember) => (
+              {list.rows.map((staffMember) => (
                 <TableRow key={staffMember.id}>
                   <TableCell className="font-medium text-foreground">{staffMember.name || 'Unnamed user'}</TableCell>
                   <TableCell className="text-muted-foreground">{staffMember.email}</TableCell>
@@ -131,6 +119,7 @@ const UsersTab = ({
             </TableBody>
           </Table>
         )}
+        <Pager list={list} label="Staff" />
       </CardContent>
     </Card>
   </TabsContent>

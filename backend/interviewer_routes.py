@@ -16,10 +16,11 @@ from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from frontend_url import frontend_base_url
 from db_config import db_connection, get_connection, return_connection
 from candidate_db import (
+    INTERVIEWER_CANDIDATES,
     attach_other_applications,
     get_application_job_title,
     get_candidate_by_id,
-    get_interviewer_candidates,
+    list_interviewer_candidates,
 )
 from assessment_questions import section_outline
 from assessment_settings import includes_coding, stored_settings
@@ -43,6 +44,7 @@ from email_service import (
     send_assessment_invitation,
     send_final_decision_email
 )
+from listing import ListQueryError, list_response, parse_list_query
 from permissions import require_permission, sector_scope
 from session_integrity import load_integrity, violation_evidence, violation_screenshot_file
 from storage_config import get_upload_root, is_within_upload_root
@@ -258,85 +260,23 @@ def require_assessment_assignment(f):
 @interviewer_bp.route('/candidates', methods=['GET'])
 @require_permission('candidates:review')
 def get_candidates():
-    """
-    Get all candidates with their resume analysis
-    
-    Query Parameters:
-        - status: Filter by status (pending, under_review, rejected, hired)
-        - sort: Sort by (name, date, match_score)
-        - order: asc or desc
-    
-    Returns:
-        List of candidates with all data
+    """One page of the candidates the caller may act on (listing.py).
+
+    ``summary`` counts all of them, whatever the search and filters.
     """
     try:
-        logger.info("="*80)
-        logger.info("[DASHBOARD] DASHBOARD: FETCHING CANDIDATES")
-        logger.info("="*80)
-        
-        # Get filter and sort parameters
-        status_filter = request.args.get('status', None)
-        sort_by = request.args.get('sort', 'date')
-        order = request.args.get('order', 'desc').lower()
-        
-        logger.info(f"   Filters - Status: {status_filter or 'All'}, Sort: {sort_by}, Order: {order}")
-        
-        if order not in ['asc', 'desc']:
-            order = 'desc'
-        
-        # Get all candidates
-        logger.info("[QUERY] Querying database for candidates...")
-        candidates = get_interviewer_candidates(
-            int(get_jwt_identity()),
-            sector_id=sector_scope(get_jwt()),
+        query = parse_list_query(request.args, INTERVIEWER_CANDIDATES)
+        candidates, total, summary = list_interviewer_candidates(
+            int(get_jwt_identity()), query, sector_id=sector_scope(get_jwt())
         )
-        
-        if not candidates:
-            logger.info("[INFO] No candidates found")
-            return jsonify({
-                'status': 'success',
-                'data': [],
-                'total': 0
-            }), 200
-        
-        logger.info(f"[OK] Found {len(candidates)} candidates")
-        
-        # Filter by status if provided
-        if status_filter:
-            candidates = [c for c in candidates if c.get('status') == status_filter]
-        
-        # Ensure pros/cons are always lists
-        # The repository already returns JSON-compatible lists.
-        for candidate in candidates:
-            candidate.pop('resume_path', None)
-            if not isinstance(candidate.get('pros'), list):
-                candidate['pros'] = []
-            if not isinstance(candidate.get('cons'), list):
-                candidate['cons'] = []
-        
-        # Sort candidates
-        if sort_by == 'name':
-            candidates.sort(key=lambda x: x.get('name', ''), reverse=(order == 'desc'))
-        elif sort_by == 'match_score':
-            candidates.sort(key=lambda x: x.get('match_score', 0), reverse=(order == 'desc'))
-        else:  # date
-            candidates.sort(key=lambda x: x.get('created_at', ''), reverse=(order == 'desc'))
-        
-        logger.info(f"[OK] Returning {len(candidates)} candidates to dashboard")
-        logger.info("="*80)
-        
-        return jsonify({
-            'status': 'success',
-            'data': candidates,
-            'total': len(candidates)
-        }), 200
-        
-    except Exception as e:
-        logger.exception(f" Failed to fetch candidates: {e}")
-        return jsonify({
-            'status': 'error',
-            'message': 'Internal server error'
-        }), 500
+    except ListQueryError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
+    except Exception:
+        logger.exception("Failed to fetch candidates")
+        return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
+    for candidate in candidates:
+        candidate.pop('resume_path', None)
+    return jsonify(list_response(candidates, total, query, summary=summary)), 200
 
 
 @interviewer_bp.route('/candidates/<int:candidate_id>', methods=['GET'])

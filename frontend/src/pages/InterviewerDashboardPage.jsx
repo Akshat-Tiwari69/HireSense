@@ -1,26 +1,23 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '../components/ui/button';
-import { Input } from '../components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Badge } from '../components/ui/badge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import {
   Activity,
   Briefcase,
   Calendar,
   CheckCircle,
-  Filter,
   Loader,
-  Search,
   TrendingUp,
   UserRoundSearch,
   Users,
   X,
 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
+import usePagedList, { useUrlTab } from '../hooks/usePagedList';
 import { api } from '../services/api';
 import ProctorMonitor from '../components/ProctorMonitor';
 import ScheduleModal from '../components/interviewer/ScheduleModal';
@@ -29,7 +26,10 @@ import SectorJobs from '../components/interviewer/SectorJobs';
 import { useAuth } from '../contexts/AuthContext';
 import { SECTOR_STAFF_ROLES } from '../services/session';
 import WorkspaceShell from '../components/workspace/WorkspaceShell';
+import ListFilter from '../components/workspace/ListFilter';
+import ListSearch from '../components/workspace/ListSearch';
 import MetricCard from '../components/workspace/MetricCard';
+import Pager from '../components/workspace/Pager';
 import ScreeningScore from '../components/workspace/ScreeningScore';
 import StatusBadge from '../components/workspace/StatusBadge';
 import { resolveCandidateStatus } from '../lib/assessment';
@@ -44,6 +44,54 @@ const getScoreBadgeColor = (score) => {
 
 // Resumes are screened in the background; while any is, the list refreshes this often.
 const SCREENING_REFRESH_MS = 15000;
+
+const VIEWS = ['candidates', 'job-postings'];
+const FILTERS = { status: 'all', score: 'all' };
+const STATUS_OPTIONS = [
+  ['all', 'All statuses'],
+  ['applied', 'Applied'],
+  ['scheduled', 'Scheduled'],
+  ['expired', 'Expired'],
+  ['in_progress', 'In progress'],
+  ['completed', 'Completed'],
+  ['under_review', 'Under review'],
+  ['rejected', 'Rejected'],
+  ['hired', 'Hired'],
+];
+const SCORE_OPTIONS = [
+  ['all', 'All match scores'],
+  ['high', 'High · 85%+'],
+  ['medium', 'Medium · 70–84%'],
+  ['low', 'Low · below 70%'],
+];
+
+// A row of the API as the page shows it.
+const asCandidate = (c) => ({
+  id: c.id,
+  name: c.name,
+  email: c.email,
+  status: resolveCandidateStatus(c.status, c.assessment_status),
+  aiRecommendation: c.shortlist_status || null,
+  aiMatchScore: Math.round(Number(c.match_score) || 0),
+  analysisStatus: c.analysis_status || 'done',
+  analysisError: c.analysis_error || null,
+  assessmentDecision: c.assessment_decision,
+  assessmentScheduled: c.assessment_date || null,
+  assessmentId: c.assessment_id || null,
+  jobTitle: c.applied_job_title || null,
+  appliedJobId: c.applied_job_id ?? null,
+  assessmentSettings: assessmentSettings(c.assessment_settings),
+  otherApplications: (Array.isArray(c.other_applications) ? c.other_applications : [])
+    .map((other) => ({
+      id: other.id,
+      jobId: other.job_id ?? null,
+      jobTitle: other.job_title || null,
+      status: resolveCandidateStatus(other.status),
+      appliedAt: other.applied_at || null,
+    })),
+  pros: Array.isArray(c.pros) ? c.pros : (c.pros ? c.pros.split('\n') : []),
+  cons: Array.isArray(c.cons) ? c.cons : (c.cons ? c.cons.split('\n') : []),
+});
 
 const ScoreBadge = ({ candidate }) => (
   <ScreeningScore status={candidate.analysisStatus} error={candidate.analysisError}>
@@ -172,11 +220,6 @@ const InterviewerDashboardPage = () => {
   const { toast } = useToast();
   const { signOut, user } = useAuth();
 
-  const [realtimeCandidates, setRealtimeCandidates] = useState([]);
-
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [scoreFilter, setScoreFilter] = useState('all');
   const [selectedCandidate, setSelectedCandidate] = useState(null);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [scheduleDate, setScheduleDate] = useState('');
@@ -188,7 +231,6 @@ const InterviewerDashboardPage = () => {
 
   const [monitoringAssessmentId, setMonitoringAssessmentId] = useState(null);
 
-  const [isLoading, setIsLoading] = useState(true);
   const [rejectingCandidateId, setRejectingCandidateId] = useState(null);
   const [busyCandidateId, setBusyCandidateId] = useState(null);
   const [schedulingLoading, setSchedulingLoading] = useState(false);
@@ -197,93 +239,40 @@ const InterviewerDashboardPage = () => {
   const [codingAvailable, setCodingAvailable] = useState(false);
   // Recruiters and sector admins also manage their sector's roles.
   const managesJobs = SECTOR_STAFF_ROLES.includes(user?.role);
-  const [view, setView] = useState('candidates');
+  const [askedView, setView] = useUrlTab('view', VIEWS);
+  const view = managesJobs ? askedView : 'candidates';
   const [jobsRefreshKey, setJobsRefreshKey] = useState(0);
 
-  const stats = useMemo(() => realtimeCandidates.reduce((totals, candidate) => {
-    if (candidate.aiMatchScore >= 85) totals.highMatch += 1;
-    if (candidate.status === 'Scheduled') totals.scheduled += 1;
-    if (candidate.status === 'Completed') totals.completed += 1;
-    if (candidate.status === 'Hired') totals.hired += 1;
-    return totals;
-  }, {
-    total: realtimeCandidates.length,
-    highMatch: 0,
-    scheduled: 0,
-    completed: 0,
-    hired: 0,
-  }), [realtimeCandidates]);
-
-  // A silent refresh (while resumes are being screened) shows no spinner and no error.
-  const fetchCandidates = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setIsLoading(true);
-    try {
-      const res = await api.get('/api/interviewer/candidates');
-      const list = res?.data?.data || [];
-
-      const mapped = list.map((c) => {
-        const normalizedStatus = resolveCandidateStatus(
-          c.status,
-          c.assessment_status,
-        );
-
-        return {
-          id: c.id,
-          name: c.name,
-          email: c.email,
-          status: normalizedStatus,
-          aiRecommendation: c.shortlist_status || null,
-          aiMatchScore: Math.round(Number(c.match_score) || 0),
-          analysisStatus: c.analysis_status || 'done',
-          analysisError: c.analysis_error || null,
-          assessmentDecision: c.assessment_decision,
-          assessmentScheduled: c.assessment_date || null,
-          assessmentId: c.assessment_id || null,
-          jobTitle: c.applied_job_title || null,
-          appliedJobId: c.applied_job_id ?? null,
-          assessmentSettings: assessmentSettings(c.assessment_settings),
-          otherApplications: (Array.isArray(c.other_applications) ? c.other_applications : [])
-            .map((other) => ({
-              id: other.id,
-              jobId: other.job_id ?? null,
-              jobTitle: other.job_title || null,
-              status: resolveCandidateStatus(other.status),
-              appliedAt: other.applied_at || null,
-            })),
-          pros: Array.isArray(c.pros) ? c.pros : (c.pros ? c.pros.split('\n') : []),
-          cons: Array.isArray(c.cons) ? c.cons : (c.cons ? c.cons.split('\n') : []),
-        };
-      });
-
-      setRealtimeCandidates(mapped);
-    } catch (err) {
-      if (!silent) {
-        const message = err?.response?.data?.message || 'Failed to load candidates';
-        toast({ variant: 'destructive', title: 'Load failed', description: message });
-      }
-    } finally {
-      if (!silent) setIsLoading(false);
-    }
-  }, [toast]);
-
-  useEffect(() => {
-    fetchCandidates();
-  }, [fetchCandidates]);
+  const list = usePagedList('/api/interviewer/candidates', {
+    enabled: view === 'candidates',
+    background: true, // its counts stay above the roles
+    filters: FILTERS,
+    onError: (err) => toast({
+      variant: 'destructive',
+      title: 'Load failed',
+      description: err?.response?.data?.message || 'Failed to load candidates',
+    }),
+  });
+  const { reload: fetchCandidates, loading: isLoading } = list;
+  const candidates = useMemo(() => list.rows.map(asCandidate), [list.rows]);
+  // Counts over everyone the person sees, whatever the search and filters.
+  const stats = list.body.summary || {};
 
   const refreshWorkspace = useCallback(() => {
     fetchCandidates();
     setJobsRefreshKey((key) => key + 1);
   }, [fetchCandidates]);
 
-  // A confirmed match can add an application to the pipeline.
+  // After a change: the list and its counts, without a spinner.
   const refreshCandidatesQuietly = useCallback(() => fetchCandidates({ silent: true }), [fetchCandidates]);
 
-  const screeningPending = realtimeCandidates.some((candidate) => candidate.analysisStatus === 'pending');
+  const screeningPending = view === 'candidates'
+    && candidates.some((candidate) => candidate.analysisStatus === 'pending');
   useEffect(() => {
     if (!screeningPending) return undefined;
-    const timer = window.setInterval(() => fetchCandidates({ silent: true }), SCREENING_REFRESH_MS);
+    const timer = window.setInterval(refreshCandidatesQuietly, SCREENING_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [fetchCandidates, screeningPending]);
+  }, [refreshCandidatesQuietly, screeningPending]);
 
   useEffect(() => {
     // The readiness probe reports whether an isolated code runner is configured.
@@ -313,33 +302,6 @@ const InterviewerDashboardPage = () => {
       toast({ variant: 'destructive', title: 'Error', description: 'Failed to download resume' });
     }
   }, [toast]);
-
-  const filteredCandidates = useMemo(() => {
-    const normalizedSearch = searchTerm.trim().toLowerCase();
-
-    return realtimeCandidates.filter((candidate) => {
-      const matchesSearch = !normalizedSearch
-        || candidate.name?.toLowerCase().includes(normalizedSearch)
-        || candidate.email?.toLowerCase().includes(normalizedSearch)
-        || candidate.jobTitle?.toLowerCase().includes(normalizedSearch);
-      const matchesStatus = statusFilter === 'all'
-        || candidate.status.toLowerCase() === statusFilter.toLowerCase();
-      const matchesScore = scoreFilter === 'all'
-        || (scoreFilter === 'high' && candidate.aiMatchScore >= 85)
-        || (scoreFilter === 'medium' && candidate.aiMatchScore >= 70 && candidate.aiMatchScore < 85)
-        || (scoreFilter === 'low' && candidate.aiMatchScore < 70);
-
-      return matchesSearch && matchesStatus && matchesScore;
-    });
-  }, [realtimeCandidates, scoreFilter, searchTerm, statusFilter]);
-
-  const hasActiveFilters = Boolean(searchTerm.trim()) || statusFilter !== 'all' || scoreFilter !== 'all';
-
-  const clearFilters = useCallback(() => {
-    setSearchTerm('');
-    setStatusFilter('all');
-    setScoreFilter('all');
-  }, []);
 
   const handleOpenSchedule = useCallback((candidate) => {
     setSelectedCandidate(candidate);
@@ -396,9 +358,7 @@ const InterviewerDashboardPage = () => {
     setBusyCandidateId(candidate.id);
     try {
       const response = await api.post(`/api/interviewer/candidates/${candidate.id}/schedule/cancel`);
-      setRealtimeCandidates(prev => prev.map(c =>
-        c.id === candidate.id ? { ...c, status: 'Applied', assessmentScheduled: null } : c
-      ));
+      refreshCandidatesQuietly();
       toast({
         title: 'Assessment cancelled',
         description: response?.data?.data?.email_sent
@@ -412,7 +372,7 @@ const InterviewerDashboardPage = () => {
     } finally {
       setBusyCandidateId(null);
     }
-  }, [fetchCandidates, setRealtimeCandidates, toast]);
+  }, [fetchCandidates, refreshCandidatesQuietly, toast]);
 
   const handleLogout = useCallback(() => {
     signOut();
@@ -423,9 +383,7 @@ const InterviewerDashboardPage = () => {
     setRejectingCandidateId(candidateId);
     try {
       const response = await api.post(`/api/interviewer/candidates/${candidateId}/reject`, { reason: '' });
-      setRealtimeCandidates(prev => prev.map(c =>
-        c.id === candidateId ? { ...c, status: 'Rejected' } : c
-      ));
+      refreshCandidatesQuietly();
       toast({
         title: 'Candidate rejected',
         description: response?.data?.data?.email_sent
@@ -438,7 +396,7 @@ const InterviewerDashboardPage = () => {
     } finally {
       setRejectingCandidateId(null);
     }
-  }, [setRealtimeCandidates, toast]);
+  }, [refreshCandidatesQuietly, toast]);
 
   const handleSchedule = useCallback(async () => {
     // The picked date and time are the interviewer's local time. The API gets
@@ -467,16 +425,7 @@ const InterviewerDashboardPage = () => {
           time_zone: timeZone,
           is_technical_role: codingAvailable && includeCoding,
         });
-      setRealtimeCandidates(prev => prev.map(c =>
-        c.id === selectedCandidate.id
-          ? {
-            ...c,
-            status: 'Scheduled',
-            assessmentScheduled: response?.data?.data?.scheduled_time || scheduledAt,
-            ...(isReschedule ? {} : { isTechnicalRole: codingAvailable && includeCoding }),
-          }
-          : c
-      ));
+      refreshCandidatesQuietly();
       const data = response?.data?.data || {};
       const emailNote = isReschedule && !data.email_sent
         ? 'The email could not be delivered, so share the link directly.'
@@ -510,8 +459,8 @@ const InterviewerDashboardPage = () => {
     scheduleDate,
     scheduleMode,
     scheduleTime,
+    refreshCandidatesQuietly,
     selectedCandidate,
-    setRealtimeCandidates,
     showLinkToast,
     toast,
   ]);
@@ -575,60 +524,23 @@ const InterviewerDashboardPage = () => {
               </p>
             </div>
             <p className="text-sm text-muted-foreground" aria-live="polite">
-              <span className="font-semibold tabular-nums text-foreground">{filteredCandidates.length}</span>
-              {' '}of {realtimeCandidates.length} shown
+              <span className="font-semibold tabular-nums text-foreground">{list.total}</span>
+              {list.filtered ? ` of ${stats.total ?? 0} match` : ' in all'}
             </p>
           </div>
 
           <div className="grid gap-3 lg:grid-cols-[minmax(260px,1fr)_190px_180px_auto]">
-            <div className="relative">
-              <label htmlFor="candidate-search" className="sr-only">Search candidates</label>
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                id="candidate-search"
-                type="search"
-                placeholder="Search name, email or role"
-                value={searchTerm}
-                onChange={(event) => setSearchTerm(event.target.value)}
-                className="pl-9"
-              />
-            </div>
+            <ListSearch
+              list={list}
+              id="candidate-search"
+              label="Search candidates"
+              placeholder="Search name, email or role"
+            />
+            <ListFilter list={list} name="status" label="Filter by candidate status" options={STATUS_OPTIONS} />
+            <ListFilter list={list} name="score" label="Filter by AI match score" options={SCORE_OPTIONS} />
 
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger aria-label="Filter by candidate status">
-                <Filter className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                <SelectValue placeholder="All statuses" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                <SelectItem value="Applied">Applied</SelectItem>
-                <SelectItem value="Scheduled">Scheduled</SelectItem>
-                <SelectItem value="Expired">Expired</SelectItem>
-                <SelectItem value="In Progress">In progress</SelectItem>
-                <SelectItem value="Completed">Completed</SelectItem>
-                <SelectItem value="Under Review">Under review</SelectItem>
-                <SelectItem value="Rejected">Rejected</SelectItem>
-                <SelectItem value="Hired">Hired</SelectItem>
-              </SelectContent>
-            </Select>
-
-            <Select value={scoreFilter} onValueChange={setScoreFilter}>
-              <SelectTrigger aria-label="Filter by AI match score">
-                <SelectValue placeholder="All match scores" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All match scores</SelectItem>
-                <SelectItem value="high">High · 85%+</SelectItem>
-                <SelectItem value="medium">Medium · 70–84%</SelectItem>
-                <SelectItem value="low">Low · below 70%</SelectItem>
-              </SelectContent>
-            </Select>
-
-            {hasActiveFilters ? (
-              <Button variant="ghost" onClick={clearFilters} className="justify-start lg:px-3">
+            {list.filtered ? (
+              <Button variant="ghost" onClick={list.clearFilters} className="justify-start lg:px-3">
                 <X aria-hidden="true" />
                 Clear
               </Button>
@@ -637,24 +549,24 @@ const InterviewerDashboardPage = () => {
         </CardHeader>
 
         <CardContent className="p-0">
-          {isLoading ? (
+          {isLoading && candidates.length === 0 ? (
             <div className="flex min-h-52 items-center justify-center gap-3 text-sm text-muted-foreground" role="status">
               <Loader className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />
               Loading candidates
             </div>
-          ) : filteredCandidates.length === 0 ? (
+          ) : candidates.length === 0 ? (
             <div className="flex min-h-64 flex-col items-center justify-center px-6 py-12 text-center">
               <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                 <UserRoundSearch className="h-5 w-5" aria-hidden="true" />
               </span>
               <p className="mt-4 font-semibold text-foreground">No candidates found</p>
               <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                {hasActiveFilters
+                {list.filtered
                   ? 'Try a different search or clear the active filters.'
                   : 'Candidates assigned to you will appear here.'}
               </p>
-              {hasActiveFilters ? (
-                <Button variant="outline" size="sm" onClick={clearFilters} className="mt-4">
+              {list.filtered ? (
+                <Button variant="outline" size="sm" onClick={list.clearFilters} className="mt-4">
                   Clear filters
                 </Button>
               ) : null}
@@ -662,7 +574,7 @@ const InterviewerDashboardPage = () => {
           ) : (
             <>
               <ul className="divide-y md:hidden" aria-label="Candidates">
-                {filteredCandidates.map((candidate) => (
+                {candidates.map((candidate) => (
                   <li key={candidate.id} className="p-5">
                     <div className="flex items-start justify-between gap-4">
                       <div className="min-w-0">
@@ -703,7 +615,7 @@ const InterviewerDashboardPage = () => {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredCandidates.map((candidate) => (
+                    {candidates.map((candidate) => (
                       <TableRow key={candidate.id}>
                         <TableCell className="min-w-[220px]">
                           <p className="font-semibold text-foreground">{candidate.name}</p>
@@ -735,6 +647,7 @@ const InterviewerDashboardPage = () => {
               </div>
             </>
           )}
+          <Pager list={list} label="Candidate" className="border-t px-5 pb-5 sm:px-6" />
         </CardContent>
       </Card>
     </section>
@@ -753,11 +666,11 @@ const InterviewerDashboardPage = () => {
       onSignOut={handleLogout}
     >
       <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <MetricCard label="Candidates" value={stats.total} icon={Users} />
-        <MetricCard label="High match" value={stats.highMatch} icon={TrendingUp} tone="success" />
-        <MetricCard label="Scheduled" value={stats.scheduled} icon={Calendar} />
-        <MetricCard label="Completed" value={stats.completed} icon={Activity} tone="neutral" />
-        <MetricCard label="Hired" value={stats.hired} icon={CheckCircle} tone="success" />
+        <MetricCard label="Candidates" value={stats.total ?? 0} icon={Users} />
+        <MetricCard label="High match" value={stats.high_match ?? 0} icon={TrendingUp} tone="success" />
+        <MetricCard label="Scheduled" value={stats.scheduled ?? 0} icon={Calendar} />
+        <MetricCard label="Completed" value={stats.completed ?? 0} icon={Activity} tone="neutral" />
+        <MetricCard label="Hired" value={stats.hired ?? 0} icon={CheckCircle} tone="success" />
       </div>
 
       {managesJobs ? (

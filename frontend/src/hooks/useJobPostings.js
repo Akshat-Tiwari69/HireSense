@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from 'react';
 import { assessmentSettingsForm, assessmentSettingsPayload } from '../lib/assessmentSettings';
 import { isoToLocalInputValue, localInputValueToIso } from '../lib/datetime';
 import { api } from '../services/api';
+import usePagedList from './usePagedList';
 
 const EMPTY_JOB_FORM = Object.freeze({
   title: '',
@@ -60,16 +61,23 @@ export const jobPayload = (form, { sectorScoped = false } = {}) => {
   return payload;
 };
 
+const NO_FILTERS = { status: 'all' };
+
 const errorMessage = (error, fallback) => error?.response?.data?.message || fallback;
 
 /**
  * Job postings, the role form, and the candidates matched to each role. The
  * admin workspace uses it for every sector; recruiters and sector admins for
- * their own, which the server enforces on every request.
+ * their own, which the server enforces on every request. The list loads while
+ * `active`, that is while its tab is open.
  */
-const useJobPostings = ({ toast, sectorScoped = false, onApplicationCreated } = {}) => {
-  const [jobPostings, setJobPostings] = useState([]);
-  const [jobsLoading, setJobsLoading] = useState(false);
+const useJobPostings = ({ toast, sectorScoped = false, active = true, onApplicationCreated } = {}) => {
+  const jobList = usePagedList('/api/jobs/postings', {
+    filters: NO_FILTERS,
+    enabled: active,
+    onError: (err) => toast({ variant: 'destructive', title: 'Error', description: errorMessage(err, 'Failed to load job postings') }),
+  });
+  const { reload: fetchJobPostings, rows: jobPostings } = jobList;
   const [jobModalOpen, setJobModalOpen] = useState(false);
   const [jobForm, setJobForm] = useState(EMPTY_JOB_FORM);
   const [editingJob, setEditingJob] = useState(null);
@@ -79,21 +87,10 @@ const useJobPostings = ({ toast, sectorScoped = false, onApplicationCreated } = 
   const [expandedJob, setExpandedJob] = useState(null);
   const [jobCandidates, setJobCandidates] = useState([]);
   const [selectedJobForCandidates, setSelectedJobForCandidates] = useState(null);
+  const [selectedJobTitle, setSelectedJobTitle] = useState(null);
   const [reviewingMatch, setReviewingMatch] = useState(null);
   const applicationCreated = useRef(onApplicationCreated);
   applicationCreated.current = onApplicationCreated;
-
-  const fetchJobPostings = useCallback(async () => {
-    setJobsLoading(true);
-    try {
-      const res = await api.get('/api/jobs/postings?status=all');
-      setJobPostings(res.data.data || []);
-    } catch (err) {
-      toast({ variant: 'destructive', title: 'Error', description: errorMessage(err, 'Failed to load job postings') });
-    } finally {
-      setJobsLoading(false);
-    }
-  }, [toast]);
 
   const openCreateJob = useCallback(() => {
     setEditingJob(null);
@@ -153,6 +150,9 @@ const useJobPostings = ({ toast, sectorScoped = false, onApplicationCreated } = 
   const fetchJobCandidates = async (jobId) => {
     try {
       setSelectedJobForCandidates(jobId);
+      // Kept from here on: the role may leave the page of the list that is shown.
+      const title = jobPostings.find((job) => job.id === jobId)?.title;
+      if (title) setSelectedJobTitle(title);
       const res = await api.get(`/api/jobs/postings/${jobId}/candidates`);
       setJobCandidates(res.data.data || []);
     } catch (err) {
@@ -180,9 +180,7 @@ const useJobPostings = ({ toast, sectorScoped = false, onApplicationCreated } = 
   };
 
   return {
-    jobPostings,
-    setJobPostings,
-    jobsLoading,
+    jobList,
     fetchJobPostings,
     jobModalOpen,
     setJobModalOpen,
@@ -197,6 +195,7 @@ const useJobPostings = ({ toast, sectorScoped = false, onApplicationCreated } = 
     setExpandedJob,
     jobCandidates,
     selectedJobForCandidates,
+    selectedJobTitle,
     reviewingMatch,
     openCreateJob,
     openEditJob,

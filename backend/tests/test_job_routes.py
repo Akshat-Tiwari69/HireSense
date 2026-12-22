@@ -746,7 +746,11 @@ SECTOR_STAFF = ("recruiter", "sector_admin")
 def test_sector_staff_list_every_status_of_their_own_sector_only(monkeypatch, role):
     (connection,) = install_connections(
         monkeypatch,
-        [{"contains": "FROM job_descriptions j LEFT JOIN sectors s", "fetchall": []}],
+        [
+            {"contains": "SELECT COUNT(*) FROM job_descriptions j", "fetchone": {"count": 1}},
+            {"contains": "LIMIT %s OFFSET %s", "fetchall": [{"id": 4}]},
+            {"contains": "WHERE j.id = ANY(%s::int[])", "fetchall": [{"id": 4, "status": "draft"}]},
+        ],
     )
 
     response = app.test_client().get(
@@ -757,7 +761,8 @@ def test_sector_staff_list_every_status_of_their_own_sector_only(monkeypatch, ro
     sql, params = connection.cursor_instance.executions[0]
     assert "j.sector_id = %s" in sql
     assert "j.status = %s" not in sql
-    assert params == [2]
+    assert params == (2,)
+    assert response.get_json()["data"][0]["id"] == 4
 
 
 @pytest.mark.parametrize("role", SECTOR_STAFF)

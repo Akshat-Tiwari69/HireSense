@@ -13,6 +13,7 @@ import psycopg2
 from assessment_db import START_WINDOW_MINUTES
 from assessment_settings import stored_settings
 from db_config import db_connection
+from listing import ListSpec, page_ids, positive_id
 from user_db import DatabaseError
 
 
@@ -425,14 +426,114 @@ def get_candidate_by_id(candidate_id):
         raise DatabaseError(f"Error retrieving candidate: {str(e)}") from e
 
 
-def get_interviewer_candidates(interviewer_id, sector_id=None):
+# The status the dashboard shows: the assessment's progress, until the application
+# has its outcome. frontend/src/lib/assessment.js resolves it the same way.
+_PIPELINE_STATUS = """
+    CASE
+        WHEN LOWER(c.status) IN ('hired', 'rejected') THEN LOWER(c.status)
+        WHEN assignment.assessment_status IN ('scheduled', 'expired', 'in_progress', 'completed')
+            THEN assignment.assessment_status
+        ELSE COALESCE(LOWER(c.status), 'pending')
+    END
+"""
+
+# The caller's own latest assessment of the candidate. Takes START_WINDOW_MINUTES
+# and the interviewer's id.
+_OWN_ASSIGNMENT_JOIN = """
+    LEFT JOIN LATERAL (
+        SELECT a.id AS assessment_id, sa.scheduled_time,
+               CASE
+                   -- A no-show: never started and the start window passed.
+                   WHEN sa.status = 'scheduled'
+                        AND a.id IS NULL
+                        AND sa.scheduled_time
+                            < CURRENT_TIMESTAMP - make_interval(mins => %s)
+                   THEN 'expired'
+                   ELSE sa.status
+               END AS assessment_status
+        FROM scheduled_assessments sa
+        LEFT JOIN assessments a
+          ON a.scheduled_assessment_id = sa.id
+        WHERE sa.candidate_id = c.id
+          AND sa.interviewer_id = %s
+        ORDER BY sa.created_at DESC, a.created_at DESC NULLS LAST
+        LIMIT 1
+    ) assignment ON TRUE
+"""
+
+INTERVIEWER_CANDIDATES = ListSpec(
+    key='c.id',
+    source=f"""(
+        SELECT c.id, c.name, c.email, c.match_score, c.created_at, c.sector_id,
+               c.applied_job_id, applied_job.title AS job_title,
+               {_PIPELINE_STATUS} AS pipeline_status
+        FROM candidates c
+        LEFT JOIN job_descriptions applied_job ON applied_job.id = c.applied_job_id
+        {_OWN_ASSIGNMENT_JOIN}
+        WHERE EXISTS (
+                SELECT 1
+                FROM scheduled_assessments own_assignment
+                WHERE own_assignment.candidate_id = c.id
+                  AND own_assignment.interviewer_id = %s
+            )
+            OR (
+                c.status IN ('applied', 'pending', 'absence_of_details')
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM scheduled_assessments any_assignment
+                    WHERE any_assignment.candidate_id = c.id
+                )
+            )
+    ) c""",
+    search=('c.name', 'c.email', 'c.job_title'),
+    sorts={'date': 'c.created_at', 'name': 'LOWER(c.name)', 'match_score': 'c.match_score'},
+    default_sort='date',
+    filters={
+        'status': {
+            status: f"c.pipeline_status = '{status}'"
+            for status in (
+                'applied', 'pending', 'absence_of_details', 'scheduled', 'expired',
+                'in_progress', 'completed', 'under_review', 'rejected', 'hired',
+            )
+        },
+        # The bands the dashboard colours scores by; no score counts as 0.
+        'score': {
+            'high': 'COALESCE(c.match_score, 0) >= 85',
+            'medium': 'COALESCE(c.match_score, 0) BETWEEN 70 AND 84',
+            'low': 'COALESCE(c.match_score, 0) < 70',
+        },
+        'job_id': (positive_id, 'c.applied_job_id = %s'),
+    },
+)
+
+
+def list_interviewer_candidates(interviewer_id, query, sector_id=None):
+    """(one page of candidates, how many match, counts over everyone the caller sees)."""
+    source_params = (START_WINDOW_MINUTES, interviewer_id, interviewer_id)
+    scope = ('c.sector_id = %s',) if sector_id is not None else ()
+    scope_params = (sector_id,) if sector_id is not None else ()
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
-            sector_clause = " AND c.sector_id = %s" if sector_id is not None else ""
-            params = [START_WINDOW_MINUTES, interviewer_id, interviewer_id]
-            if sector_id is not None:
-                params.append(sector_id)
+            cursor.execute(
+                f"""
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE c.match_score >= 85),
+                       COUNT(*) FILTER (WHERE c.pipeline_status = 'scheduled'),
+                       COUNT(*) FILTER (WHERE c.pipeline_status = 'completed'),
+                       COUNT(*) FILTER (WHERE c.pipeline_status = 'hired')
+                FROM {INTERVIEWER_CANDIDATES.source}
+                {'WHERE ' + scope[0] if scope else ''}
+                """,
+                (*source_params, *scope_params),
+            )
+            summary = dict(zip(
+                ('total', 'high_match', 'scheduled', 'completed', 'hired'), cursor.fetchone()
+            ))
+            ids, total = page_ids(
+                cursor, INTERVIEWER_CANDIDATES, query,
+                scope=scope, scope_params=scope_params, source_params=source_params,
+            )
             cursor.execute(
                 f"""
                 SELECT c.id, c.name, c.email, c.phone, c.resume_path,
@@ -448,48 +549,14 @@ def get_interviewer_candidates(interviewer_id, sector_id=None):
                 LEFT JOIN job_descriptions applied_job
                   ON applied_job.id = c.applied_job_id
                 {ANALYSIS_JOIN}
-                LEFT JOIN LATERAL (
-                    SELECT a.id AS assessment_id, sa.scheduled_time,
-                           CASE
-                               -- A no-show: never started and the start window passed.
-                               WHEN sa.status = 'scheduled'
-                                    AND a.id IS NULL
-                                    AND sa.scheduled_time
-                                        < CURRENT_TIMESTAMP - make_interval(mins => %s)
-                               THEN 'expired'
-                               ELSE sa.status
-                           END AS assessment_status
-                    FROM scheduled_assessments sa
-                    LEFT JOIN assessments a
-                      ON a.scheduled_assessment_id = sa.id
-                    WHERE sa.candidate_id = c.id
-                      AND sa.interviewer_id = %s
-                    ORDER BY sa.created_at DESC, a.created_at DESC NULLS LAST
-                    LIMIT 1
-                ) assignment ON TRUE
-                WHERE (
-                    EXISTS (
-                        SELECT 1
-                        FROM scheduled_assessments own_assignment
-                        WHERE own_assignment.candidate_id = c.id
-                          AND own_assignment.interviewer_id = %s
-                    )
-                    OR (
-                        c.status IN ('applied', 'pending', 'absence_of_details')
-                        AND NOT EXISTS (
-                            SELECT 1
-                            FROM scheduled_assessments any_assignment
-                            WHERE any_assignment.candidate_id = c.id
-                        )
-                   )
-                ){sector_clause}
-                ORDER BY c.created_at DESC
+                {_OWN_ASSIGNMENT_JOIN}
+                WHERE c.id = ANY(%s::int[])
+                ORDER BY array_position(%s::int[], c.id)
                 """,
-                tuple(params),
+                (START_WINDOW_MINUTES, interviewer_id, ids, ids),
             )
-            rows = cursor.fetchall()
-            candidates = [_interviewer_candidate(row) for row in rows]
-            return _attach_other_applications(cursor, candidates, sector_id)
+            candidates = [_interviewer_candidate(row) for row in cursor.fetchall()]
+            return _attach_other_applications(cursor, candidates, sector_id), total, summary
 
     except Exception as e:
         raise DatabaseError(f"Error retrieving candidates: {str(e)}") from e
