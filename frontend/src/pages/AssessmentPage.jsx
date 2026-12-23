@@ -41,6 +41,7 @@ import {
   normalizeSavedMcqAnswers,
   normalizeSavedPsychometricAnswers,
   resolveAssessmentToken,
+  resumePosition,
 } from '../lib/assessment';
 import { api } from '../services/api';
 import { clearCodeDraft, loadCodeDraft, mergeCodeDrafts, saveCodeDraft } from '../lib/codeDrafts';
@@ -91,6 +92,7 @@ const AssessmentPage = () => {
   const [error, setError] = useState('');
   const [session, setSession] = useState(null);
   const [submitted, setSubmitted] = useState(false);
+  const [timeRanOut, setTimeRanOut] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [timeRemaining, setTimeRemaining] = useState(0);
@@ -180,11 +182,18 @@ const AssessmentPage = () => {
     );
     const draftLanguage = draftCodes[draft?.language] !== undefined ? draft.language : initialLanguage;
     const restoredCodes = { [initialLanguage]: initialCode, ...draftCodes };
-    const initialSections = [
-      ...(data.mcq_questions?.length ? ['knowledge'] : []),
-      ...(availableProblem ? ['coding'] : []),
-      ...(data.psychometric_scenarios?.length ? ['workstyle'] : []),
-    ];
+    const draftChanged = Object.entries(draftCodes).some(([value, code]) => (
+      code !== (value === initialLanguage ? initialCode : getStarterCode(availableProblem, value))
+    ));
+    const position = resumePosition({
+      questions: data.mcq_questions || [],
+      scenarios: data.psychometric_scenarios || [],
+      mcqAnswers: savedMcq,
+      psychometricAnswers: savedWorkstyle,
+      hasCoding: Boolean(availableProblem),
+      codeStarted: draftChanged,
+      codeSaved: Boolean(savedCoding),
+    });
 
     setSession({ ...data, coding_problem: availableProblem });
     setMcqAnswers(savedMcq);
@@ -193,11 +202,14 @@ const AssessmentPage = () => {
     setCodes(restoredCodes);
     setSavedSolution(initialSolution);
     setServerCodes(Object.fromEntries(serverDrafts.map(({ language: value, code }) => [value, code])));
-    setDraftRestored(Object.entries(draftCodes).some(([value, code]) => (
-      code !== (value === initialLanguage ? initialCode : getStarterCode(availableProblem, value))
-    )));
+    setDraftRestored(draftChanged);
     setTimeRemaining(Math.max(0, Number(data.remaining_seconds) || 0));
-    setCurrentSection(initialSections[0] || 'knowledge');
+    setCurrentSection(position.section);
+    setMcqQuestion(position.mcqQuestion);
+    setWorkstyleQuestion(position.workstyleQuestion);
+    setViolationCount(Number(data.recorded_events) || 0);
+    // The start button is at the bottom of the lobby, the first question at the top.
+    window.scrollTo(0, 0);
     setProctoringActive(Boolean(data.proctoring_enabled));
   }, []);
 
@@ -635,6 +647,7 @@ const AssessmentPage = () => {
         saveCode,
         complete: () => api.post(`/api/interviewee/assessment/${assessmentId}/complete`),
       });
+      setTimeRanOut(automatic);
       setSubmitted(true);
       setProctoringActive(false);
       window.sessionStorage.removeItem('assessmentToken');
@@ -718,7 +731,7 @@ const AssessmentPage = () => {
             <Check className="h-6 w-6 text-emerald-700" aria-hidden="true" />
           </div>
           <h1 id="assessment-submitted-heading" tabIndex={-1} className="mt-5 text-2xl font-semibold tracking-tight text-slate-950 focus:outline-none">Assessment submitted</h1>
-          <p className="mt-3 text-sm leading-6 text-slate-600">Thank you, {session?.candidate_name}. Your responses are recorded and the hiring team will contact you about next steps.</p>
+          <p className="mt-3 text-sm leading-6 text-slate-600">{timeRanOut ? 'Time ran out, so your saved answers were submitted for you. ' : ''}Thank you, {session?.candidate_name}. Your responses are recorded and the hiring team will contact you about next steps.</p>
           <Button asChild className="mt-7"><Link to="/">Return home</Link></Button>
         </div>
       </main>

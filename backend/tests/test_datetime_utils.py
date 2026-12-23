@@ -6,6 +6,7 @@ import pytest
 
 from datetime_utils import (
     NaiveDatetimeError,
+    day_bounds,
     format_clock_time,
     format_meeting_time,
     parse_client_datetime,
@@ -82,3 +83,13 @@ def test_clock_times_and_labels_use_the_zone():
     assert format_clock_time(INSTANT + timedelta(hours=8), london) == "1:00 PM"
     # Summer time changes the label as well as the clock.
     assert zone_label(datetime(2026, 7, 1, 12, tzinfo=timezone.utc).astimezone(london)) == "BST"
+
+
+def test_a_day_starts_at_local_midnight():
+    # 20:00 UTC on 22 December is already the 23rd in India.
+    start, end = day_bounds("Asia/Kolkata", now=datetime(2026, 12, 22, 20, 0, tzinfo=timezone.utc))
+    assert start.isoformat() == "2026-12-23T00:00:00+05:30"
+    assert end.isoformat() == "2026-12-24T00:00:00+05:30"
+    # A day with a clock change is not 24 hours long.
+    start, end = day_bounds("Europe/London", now=datetime(2026, 10, 25, 12, 0, tzinfo=timezone.utc))
+    assert (end.astimezone(timezone.utc) - start.astimezone(timezone.utc)).total_seconds() == 25 * 3600

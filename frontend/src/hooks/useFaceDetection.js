@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { createFaceMonitor, FACE_SAMPLE_INTERVAL_MS } from '../lib/proctoring';
+import { countFaces, createFaceMonitor, FACE_MIN_CONFIDENCE, FACE_SAMPLE_INTERVAL_MS } from '../lib/proctoring';
 
 // Both files are self-hosted so the strict production CSP needs no CDN.
 // The wasm runtime is copied from node_modules at build time (vite.config.js).
@@ -15,7 +15,7 @@ const loadDetector = async () => {
   return FaceDetector.createFromOptions(fileset, {
     baseOptions: { modelAssetPath: MODEL_PATH, delegate: 'CPU' },
     runningMode: 'VIDEO',
-    minDetectionConfidence: 0.5,
+    minDetectionConfidence: FACE_MIN_CONFIDENCE,
   });
 };
 
@@ -67,7 +67,7 @@ export const useFaceDetection = (videoRef, enabled, onEvent) => {
 
       let faceCount;
       try {
-        faceCount = detector.detectForVideo(video, performance.now()).detections.length;
+        faceCount = countFaces(detector.detectForVideo(video, performance.now()).detections);
       } catch {
         monitor.reset();
         return;

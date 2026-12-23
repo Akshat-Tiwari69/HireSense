@@ -10,6 +10,31 @@ export const RETRY_DELAYS_MS = [2000, 8000, 30000];
 // forever when no relay answers, for example in relay-only mode.
 export const CONNECT_TIMEOUT_MS = 30000;
 
+// The browser reconnects a dropped socket by itself, but never one that the server
+// refused, so that is asked again after these delays, the last one repeating.
+const SOCKET_RETRY_DELAYS_MS = [2000, 5000, 10000, 20000, 30000];
+
+/**
+ * Connects a refused socket again. `refused` returns how many times in a row the
+ * server has refused, or 0 when the browser is already retrying a lost network.
+ */
+export const createSocketRetry = (socket) => {
+  let refusals = 0;
+  let timer = null;
+  return {
+    refused: () => {
+      if (socket.active) return 0;
+      const delay = SOCKET_RETRY_DELAYS_MS[Math.min(refusals, SOCKET_RETRY_DELAYS_MS.length - 1)];
+      refusals += 1;
+      clearTimeout(timer);
+      timer = setTimeout(() => socket.connect(), delay);
+      return refusals;
+    },
+    connected: () => { refusals = 0; },
+    stop: () => clearTimeout(timer),
+  };
+};
+
 const ICE_URL = /^(?:stuns?|turns?):\S+$/;
 const NO_ICE_SERVERS = Object.freeze({
   iceServers: [],

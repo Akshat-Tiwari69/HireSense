@@ -18,6 +18,7 @@ from assessment_settings import stored_settings, validate_settings
 from background_tasks import enqueue as enqueue_task
 from candidate_db import PERSON_HIDDEN, shortlist_for_score
 from db_config import db_connection
+from demo_mode import DEMO_SECTORS, demo_mode_enabled
 from document_text import SUPPORTED_SUFFIXES, DocumentTextError, read_document
 from datetime_utils import NaiveDatetimeError, parse_client_datetime
 from listing import (
@@ -367,6 +368,27 @@ def create_sector():
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500
 
 
+def _is_demo_sector(name):
+    return demo_mode_enabled() and name in DEMO_SECTORS
+
+
+def _demo_sector_refusal():
+    return jsonify({
+        'status': 'error',
+        'message': 'The demo needs its own sectors, so only sectors that you add can be changed.',
+    }), 403
+
+
+def _sector_in_use():
+    return jsonify({
+        'status': 'error',
+        'message': (
+            'This sector still has staff, roles or candidates, so it cannot be deleted. '
+            'Move them to another sector first.'
+        ),
+    }), 409
+
+
 @jobs_bp.route('/sectors/<int:sector_id>', methods=['PUT'])
 @require_permission('sectors:write')
 def update_sector(sector_id):
@@ -401,6 +423,8 @@ def update_sector(sector_id):
             before = cursor.fetchone()
             if not before:
                 return jsonify({'status': 'error', 'message': 'Sector not found'}), 404
+            if _is_demo_sector(before[0]):
+                return _demo_sector_refusal()
             cursor.execute(query, values)
             after = cursor.fetchone()
             if not after:
@@ -432,10 +456,25 @@ def delete_sector(sector_id):
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT name,
+                       (SELECT COUNT(*) FROM job_descriptions WHERE sector_id = sectors.id),
+                       (SELECT COUNT(*) FROM candidates WHERE sector_id = sectors.id)
+                FROM sectors WHERE id = %s FOR UPDATE
+                """,
+                (sector_id,),
+            )
+            sector = cursor.fetchone()
+            if not sector:
+                return jsonify({'status': 'error', 'message': 'Sector not found'}), 404
+            if _is_demo_sector(sector[0]):
+                return _demo_sector_refusal()
+            # The database would only clear their sector, and sector staff would lose them.
+            if sector[1] or sector[2]:
+                return _sector_in_use()
             cursor.execute("DELETE FROM sectors WHERE id = %s RETURNING name", (sector_id,))
             deleted = cursor.fetchone()
-            if not deleted:
-                return jsonify({'status': 'error', 'message': 'Sector not found'}), 404
             audit_trail.record(
                 cursor, 'delete_sector', entity_type='sector', entity_id=sector_id,
                 actor_id=get_jwt_identity(), details={'name': deleted[0]},
@@ -443,13 +482,7 @@ def delete_sector(sector_id):
             conn.commit()
         return jsonify({'status': 'success', 'message': 'Sector deleted'})
     except psycopg2.IntegrityError:
-        return jsonify({
-            'status': 'error',
-            'message': (
-                'Sector is in use and cannot be deleted. '
-                'Reassign its records first.'
-            ),
-        }), 409
+        return _sector_in_use()
     except Exception:
         logger.exception("[SECTORS] Delete failed")
         return jsonify({'status': 'error', 'message': 'Internal server error'}), 500

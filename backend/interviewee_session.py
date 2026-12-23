@@ -34,6 +34,7 @@ from assessment_db import (
 from assessment_settings import stored_settings
 from assessment_questions import generate_assessment_questions, section_outline
 from questions_bank import normalize_starter_code
+from proctoring_db import count_violations_for_assessment
 from public_errors import public_message
 
 
@@ -314,8 +315,10 @@ def start_assessment_with_token():
 
         saved_mcq_answers, saved_psychometric_answers, saved_coding = {}, {}, None
         code_drafts = []
+        recorded_events = 0
         if is_resume:
             try:
+                recorded_events = count_violations_for_assessment(assessment_id)
                 saved_mcq_answers = get_saved_mcq_answers(assessment_id)
                 saved_psychometric_answers = get_saved_psychometric_answers(assessment_id)
                 saved_coding = get_saved_coding_submission(assessment_id)
@@ -341,7 +344,8 @@ def start_assessment_with_token():
                             'saved_mcq_answers': saved_mcq_answers,
                             'saved_psychometric_answers': saved_psychometric_answers,
                             'saved_coding': saved_coding,
-                            'code_drafts': code_drafts
+                            'code_drafts': code_drafts,
+                            'recorded_events': recorded_events,
                         }}), 200
 
     except AssessmentRulesNotAccepted:

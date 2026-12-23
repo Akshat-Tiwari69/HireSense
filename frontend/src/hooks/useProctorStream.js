@@ -5,6 +5,7 @@ import { API_BASE_URL } from '../services/api';
 import {
   CONNECT_TIMEOUT_MS,
   RETRY_DELAYS_MS,
+  createSocketRetry,
   iceSettingsAreFresh,
   requestIceSettings,
   rtcConfiguration,
@@ -57,6 +58,8 @@ export const useProctorStream = (assessmentId, accessToken, enabled) => {
         access_token: accessToken,
       },
     });
+
+    const retry = createSocketRetry(socket);
 
     const viewerFields = (viewer) => (viewer === ANY_VIEWER ? {} : { viewer });
     const publish = () => {
@@ -165,6 +168,7 @@ export const useProctorStream = (assessmentId, accessToken, enabled) => {
     };
 
     socket.on('connect', async () => {
+      retry.connected();
       setConnectionError(null);
       if (localStream) {
         socket.emit('join_as_candidate', {
@@ -216,13 +220,18 @@ export const useProctorStream = (assessmentId, accessToken, enabled) => {
       if (candidate && peer) peer.signal(candidate);
     });
     socket.on('connect_error', () => {
+      retry.refused();
       setConnectionError('Unable to connect to live proctoring. Retrying automatically.');
     });
     socket.on('error', ({ message } = {}) => {
       setConnectionError(message || 'Live proctoring encountered an error.');
     });
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason) => {
       setIsStreaming(false);
+      // The server closes a socket only when the same candidate opened a newer one.
+      setConnectionError(reason === 'io server disconnect'
+        ? 'Live video continues in the window where you last opened this assessment. Reload this page to use it here.'
+        : 'The connection to live proctoring was lost. Reconnecting automatically; you can keep working.');
       // The server forgets viewers when the socket drops; fresh connections
       // start when the viewers are announced again after reconnecting.
       closeAll();
@@ -230,6 +239,7 @@ export const useProctorStream = (assessmentId, accessToken, enabled) => {
 
     return () => {
       cancelled = true;
+      retry.stop();
       [...connections.keys()].forEach(dropConnection);
       localStream?.getTracks().forEach((track) => track.stop());
       socket.disconnect();

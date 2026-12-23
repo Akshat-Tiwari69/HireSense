@@ -1,9 +1,16 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
+import InlineCode from '../common/InlineCode';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Label } from '../ui/label';
 import { RadioGroup, RadioGroupItem } from '../ui/radio-group';
+
+// Sentence case, but names such as SQL or JavaScript keep their capitals.
+const categoryLabel = (category) => {
+  const text = String(category || '').replace(/_/g, ' ').trim() || 'General';
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
 
 const MCQSection = ({
   questions,
@@ -35,7 +42,7 @@ const MCQSection = ({
               Question {currentQuestion + 1} of {questions.length}
             </h2>
           </div>
-          <Badge variant="outline" className="capitalize">{question.category || 'General'}</Badge>
+          <Badge variant="outline">{categoryLabel(question.category)}</Badge>
         </div>
         <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
           <div className="h-full rounded-full bg-blue-600" style={{ width: `${progress}%` }} />
@@ -44,7 +51,7 @@ const MCQSection = ({
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
-        <p id="knowledge-question-text" className="text-base font-medium leading-7 text-slate-950 sm:text-lg">{question.question}</p>
+        <p id="knowledge-question-text" className="text-base font-medium leading-7 text-slate-950 sm:text-lg"><InlineCode text={question.question} /></p>
         <RadioGroup
           className="mt-6 space-y-3"
           value={selectedAnswer === undefined ? '' : String(selectedAnswer)}
@@ -66,7 +73,7 @@ const MCQSection = ({
                 }`}
               >
                 <RadioGroupItem id={optionId} value={String(index)} className="mt-1" />
-                <span><span className="mr-2 font-semibold text-slate-500">{String.fromCharCode(65 + index)}.</span>{option}</span>
+                <span><span className="mr-2 font-semibold text-slate-500">{String.fromCharCode(65 + index)}.</span><InlineCode text={option} /></span>
               </Label>
             );
           })}

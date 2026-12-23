@@ -47,7 +47,7 @@ from app import app  # noqa: E402
 from assessment_db import ASSESSMENT_RULES_VERSION, get_assessment_questions  # noqa: E402
 from background_tasks import run_pending_tasks  # noqa: E402
 from db_config import db_connection  # noqa: E402
-from demo_mode import DEMO_ACCOUNTS  # noqa: E402
+from demo_mode import DEMO_ACCOUNTS, DEMO_SECTORS  # noqa: E402
 from interviewee_answers import _resolve_correct_answer  # noqa: E402
 from privacy_settings import PRIVACY_NOTICE_VERSION  # noqa: E402
 from storage_config import get_upload_root, get_upload_subdirectory  # noqa: E402
@@ -245,6 +245,13 @@ def reset(confirmed_database=None):
             deleted[table] = cursor.rowcount
         cursor.execute("DELETE FROM users WHERE email LIKE %s", (f"%{DEMO_EMAIL_SUFFIX}",))
         deleted["demo_accounts"] = cursor.rowcount
+        # Sectors that visitors added; one that real staff belong to stays.
+        cursor.execute(
+            "DELETE FROM sectors s WHERE NOT (s.name = ANY(%s)) "
+            "AND NOT EXISTS (SELECT 1 FROM users u WHERE u.sector_id = s.id)",
+            (list(DEMO_SECTORS),),
+        )
+        deleted["added_sectors"] = cursor.rowcount
         # The reset empties the audit trail with everything else; this entry says so.
         audit_trail.record(cursor, "demo_reset", details={"deleted_rows": deleted})
         conn.commit()

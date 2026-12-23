@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { BrowserRouter as Router, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter as Router, Navigate, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import ProtectedRoute from "./components/ProtectedRoute";
 import LoadingScreen from "./components/common/LoadingScreen";
 import { Toaster } from "./components/ui/sonner";
@@ -26,10 +26,21 @@ function PageMeta() {
   return null;
 }
 
+// A new page opens at its top; the back button keeps the browser's own position.
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  const navigationType = useNavigationType();
+  useEffect(() => {
+    if (navigationType !== 'POP') window.scrollTo(0, 0);
+  }, [navigationType, pathname]);
+  return null;
+}
+
 function App() {
   return (
     <Router>
       <PageMeta />
+      <ScrollToTop />
       <Suspense fallback={<LoadingScreen message="Loading page..." />}>
         <Routes>
             {/* Public routes */}

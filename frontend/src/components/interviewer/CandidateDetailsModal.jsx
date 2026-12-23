@@ -121,11 +121,13 @@ const CandidateDetailsModal = ({
 }) => {
   const [rationale, setRationale] = useState('');
   const [nextSteps, setNextSteps] = useState('');
+  const [rationaleMissing, setRationaleMissing] = useState(false);
 
   useEffect(() => {
     if (open) {
       setRationale('');
       setNextSteps('');
+      setRationaleMissing(false);
     }
   }, [open]);
 
@@ -148,7 +150,17 @@ const CandidateDetailsModal = ({
     && !assessmentDetails.final_decision;
 
   const submitDecision = (decision) => {
-    onFinalDecision(decision, rationale.trim() || null, nextSteps.trim() || null);
+    if (!rationale.trim()) {
+      setRationaleMissing(true);
+      document.getElementById('reviewer-rationale')?.focus();
+      return;
+    }
+    const name = selectedCandidate?.name || 'this candidate';
+    const question = decision === 'hire'
+      ? `Hire ${name}? This is final, and they are told by email.`
+      : `Record No hire for ${name}? This is final, and they are told by email.`;
+    if (!window.confirm(question)) return;
+    onFinalDecision(decision, rationale.trim(), nextSteps.trim() || null);
   };
 
   return (
@@ -399,7 +411,7 @@ const CandidateDetailsModal = ({
                     Final hiring decision
                   </h3>
                   <p className="mt-1 text-sm leading-6 text-slate-600">
-                    Record the reviewer rationale before closing the candidate. This action is final and may email the candidate.
+                    Record the reviewer rationale before closing the candidate. The decision is final and is emailed to the candidate. The rationale stays with the hiring team.
                   </p>
                 </div>
 
@@ -407,13 +419,25 @@ const CandidateDetailsModal = ({
                   <label className="space-y-2 text-sm font-medium text-slate-800">
                     Reviewer rationale
                     <textarea
+                      id="reviewer-rationale"
                       value={rationale}
-                      onChange={(event) => setRationale(event.target.value)}
+                      onChange={(event) => {
+                        setRationale(event.target.value);
+                        setRationaleMissing(false);
+                      }}
+                      aria-required="true"
+                      aria-invalid={rationaleMissing}
+                      aria-describedby={rationaleMissing ? 'reviewer-rationale-error' : undefined}
                       maxLength={4000}
                       rows={4}
                       placeholder="Summarize the evidence behind this decision."
                       className="w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-slate-950 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                     />
+                    {rationaleMissing ? (
+                      <span id="reviewer-rationale-error" role="alert" className="block text-sm font-normal text-red-700">
+                        Write a short rationale before you decide.
+                      </span>
+                    ) : null}
                   </label>
                   <label className="space-y-2 text-sm font-medium text-slate-800">
                     Candidate next steps

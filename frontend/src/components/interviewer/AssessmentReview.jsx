@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState } from 'react';
 import { Check, ListChecks, LoaderCircle, Minus, X } from 'lucide-react';
 
+import InlineCode from '../common/InlineCode';
 import { Button } from '../ui/button';
 import { CODE_LANGUAGE_OPTIONS } from '../../lib/assessment';
 import { formatLocalDateTime } from '../../lib/datetime';
@@ -71,7 +72,7 @@ const McqReview = ({ items, sections }) => (
               <p className="text-xs font-medium uppercase tracking-[0.12em] text-slate-600">Question {item.number}</p>
               <Outcome kind={!item.answered ? 'unanswered' : item.is_correct ? 'correct' : 'incorrect'} />
             </div>
-            <p className="mt-1 text-sm font-medium leading-6 text-slate-950">{item.question}</p>
+            <p className="mt-1 text-sm font-medium leading-6 text-slate-950"><InlineCode text={item.question} /></p>
             <ul className="mt-3 space-y-1.5">
               {item.options.map((option, index) => {
                 const chosen = index === item.selected_option;

@@ -25,6 +25,7 @@ import { jobPostingJson } from '../lib/jobPosting';
 import { applyPageMeta, metaForJob } from '../lib/pageMeta';
 import { PRIVACY_NOTICE_VERSION } from '../lib/privacy';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { formatFileSize } from '../lib/utils';
 import { api } from '../services/api';
 
 const MAX_FILE_SIZE_MB = 10;
@@ -78,6 +79,11 @@ const ApplyPage = () => {
     else if (jobId && jobsState === 'ready') applyPageMeta({ title: 'Role closed', path: `/apply/${jobId}`, index: false });
   }, [jobId, jobsState, linkedJob, searchable]);
   const jobPosting = linkedJob && searchable ? jobPostingJson(linkedJob, window.location.origin) : null;
+
+  const editContact = (field, value) => {
+    setContact((current) => ({ ...current, [field]: value }));
+    setErrors((current) => (current[field] ? { ...current, [field]: '' } : current));
+  };
 
   const chooseFile = (nextFile) => {
     if (!nextFile) return;
@@ -216,9 +222,9 @@ const ApplyPage = () => {
               <div><h2 className="text-lg font-semibold">Contact details</h2><p className="text-sm text-muted-foreground">We use these details for application communication.</p></div>
             </div>
             <div className="grid gap-5 sm:grid-cols-2">
-              <div className="space-y-2 sm:col-span-2"><Label htmlFor="name">Full name</Label><Input id="name" value={contact.name} onChange={(event) => setContact((current) => ({ ...current, name: event.target.value }))} autoComplete="name" aria-invalid={Boolean(errors.name)} aria-describedby={errors.name ? 'name-error' : undefined} />{errors.name && <p id="name-error" className="text-sm text-destructive">{errors.name}</p>}</div>
-              <div className="space-y-2"><Label htmlFor="email">Email address</Label><Input id="email" type="email" value={contact.email} onChange={(event) => setContact((current) => ({ ...current, email: event.target.value }))} autoComplete="email" aria-invalid={Boolean(errors.email)} aria-describedby={errors.email ? 'email-error' : undefined} />{errors.email && <p id="email-error" className="text-sm text-destructive">{errors.email}</p>}</div>
-              <div className="space-y-2"><Label htmlFor="phone">Phone <span className="font-normal text-muted-foreground">(optional)</span></Label><Input id="phone" type="tel" value={contact.phone} onChange={(event) => setContact((current) => ({ ...current, phone: event.target.value }))} autoComplete="tel" /></div>
+              <div className="space-y-2 sm:col-span-2"><Label htmlFor="name">Full name</Label><Input id="name" value={contact.name} onChange={(event) => editContact('name', event.target.value)} autoComplete="name" aria-invalid={Boolean(errors.name)} aria-describedby={errors.name ? 'name-error' : undefined} />{errors.name && <p id="name-error" className="text-sm text-destructive">{errors.name}</p>}</div>
+              <div className="space-y-2"><Label htmlFor="email">Email address</Label><Input id="email" type="email" value={contact.email} onChange={(event) => editContact('email', event.target.value)} autoComplete="email" aria-invalid={Boolean(errors.email)} aria-describedby={errors.email ? 'email-error' : undefined} />{errors.email && <p id="email-error" className="text-sm text-destructive">{errors.email}</p>}</div>
+              <div className="space-y-2"><Label htmlFor="phone">Phone <span className="font-normal text-muted-foreground">(optional)</span></Label><Input id="phone" type="tel" value={contact.phone} onChange={(event) => editContact('phone', event.target.value)} autoComplete="tel" /></div>
             </div>
           </section>
 
@@ -247,7 +253,7 @@ const ApplyPage = () => {
               {file ? (
                 <div className="flex items-center gap-4">
                   <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-card text-primary shadow-sm"><FileText className="h-5 w-5" /></span>
-                  <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{file.name}</p><p className="mt-0.5 text-xs text-muted-foreground">{(file.size / 1024 / 1024).toFixed(2)} MB</p></div>
+                  <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{file.name}</p><p className="mt-0.5 text-xs text-muted-foreground">{formatFileSize(file.size)}</p></div>
                   <Button type="button" variant="ghost" size="icon" onClick={() => { setFile(null); if (fileInputRef.current) fileInputRef.current.value = ''; }} aria-label="Remove resume"><X /></Button>
                 </div>
               ) : (

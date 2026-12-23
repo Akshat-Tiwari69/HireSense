@@ -341,7 +341,8 @@ def test_dashboard_counts_only_assigned_work_and_claimable_queue(monkeypatch):
     assert query.count("sa.proctor_id = %s") == 4
     # Today's no-shows drop out of the scheduled count once their window passes.
     assert "sa.scheduled_time >= NOW() - make_interval(mins => %s)" in query
-    assert params == (29, 30, 29, 29, 29)
+    today = proctor_routes.day_bounds()
+    assert params == (29, *today, 30, 29, *today, 29, *today, 29)
 
 
 @pytest.mark.parametrize(
@@ -407,15 +408,16 @@ def test_shift_summary_uses_sargable_today_range(monkeypatch):
     monkeypatch.setattr(proctor_routes, "return_connection", _close_connection)
 
     response = app.test_client().get(
-        "/api/proctor/shift-summary",
+        "/api/proctor/shift-summary?time_zone=Europe/London",
         headers={"Authorization": f"Bearer {_token(app)}"},
     )
 
     assert response.status_code == 200
-    query = cursor.executions[0][0]
+    query, params = cursor.executions[0]
     assert "DATE(" not in query
-    assert "sa.scheduled_time >= CURRENT_DATE" in query
-    assert "sa.scheduled_time < CURRENT_DATE + INTERVAL '1 day'" in query
+    assert "sa.scheduled_time >= %s" in query
+    assert "sa.scheduled_time < %s" in query
+    assert params == (7, *proctor_routes.day_bounds("Europe/London"))
 
 
 def test_violation_screenshot_requires_assignment_and_serves_private_file(
@@ -571,7 +573,7 @@ def test_websocket_rejects_staff_not_assigned_to_assessment(monkeypatch):
     assert websocket_server.authenticated_sockets == {}
 
 
-def test_websocket_handshake_rejects_anonymous_and_duplicate_identities(monkeypatch):
+def test_websocket_handshake_rejects_anonymous_and_gives_the_newest_socket_the_place(monkeypatch):
     websocket_server.rooms.clear()
     websocket_server.connections.clear()
     websocket_server.authenticated_sockets.clear()
@@ -599,7 +601,82 @@ def test_websocket_handshake_rejects_anonymous_and_duplicate_identities(monkeypa
             "assessment_id": 21,
             "access_token": "valid-token",
         },
-    ) is False
+    ) is True
+    assert websocket_server.rooms.peek(21)["identities"] == {"candidate": "candidate-duplicate"}
+
+
+def _live_room(monkeypatch):
+    """Assessment 21 with a candidate and two watching proctors, all joined."""
+    emitted, closed = [], []
+    websocket_server.rooms.clear()
+    websocket_server.connections.clear()
+    websocket_server.authenticated_sockets.clear()
+    monkeypatch.setattr(websocket_server, "_verify_candidate_token", lambda *_args: True)
+    monkeypatch.setattr(websocket_server, "_verify_interviewer_jwt", lambda token: (int(token), "proctor"))
+    monkeypatch.setattr(websocket_server, "_verify_staff_assessment_access", lambda *_args: True)
+    monkeypatch.setattr(websocket_server.sio, "enter_room", lambda *_args: None)
+    monkeypatch.setattr(
+        websocket_server.sio, "emit", lambda event, data=None, room=None: emitted.append((event, room, data))
+    )
+    monkeypatch.setattr(websocket_server.sio, "start_background_task", lambda task, *args: task(*args))
+    monkeypatch.setattr(websocket_server.sio, "disconnect", lambda sid: (closed.append(sid), websocket_server.disconnect(sid)))
+    _connect_candidate("candidate-1")
+    for user in ("7", "8"):
+        _connect_proctor(f"proctor-{user}", user)
+    emitted.clear()
+    return emitted, closed
+
+
+def _connect_candidate(sid):
+    assert websocket_server.connect(sid, {}, {"role": "candidate", "assessment_id": 21, "access_token": "t"}) is True
+    websocket_server.join_as_candidate(sid, {"assessment_id": 21})
+
+
+def _connect_proctor(sid, user):
+    assert websocket_server.connect(sid, {}, {"role": "staff", "assessment_id": 21, "token": user}) is True
+    websocket_server.join_as_interviewer(sid, {"assessment_id": 21})
+
+
+def test_a_candidate_back_on_another_network_takes_over_from_the_dead_socket(monkeypatch):
+    emitted, closed = _live_room(monkeypatch)
+
+    _connect_candidate("candidate-2")
+
+    room = websocket_server.rooms.peek(21)
+    assert room["candidate"] == "candidate-2"
+    assert room["identities"]["candidate"] == "candidate-2"
+    assert closed == ["candidate-1"]
+    assert "candidate-1" not in websocket_server.connections
+    # Both proctors drop the old video first, then hear of the new one, once each.
+    for sid in ("proctor-7", "proctor-8"):
+        assert [event for event, to, _ in emitted if to == sid] == ["candidate_disconnected", "candidate_joined"]
+    announced = {data["viewer"] for event, to, data in emitted if (event, to) == ("interviewer_joined", "candidate-2")}
+    assert announced == set(room["viewers"])
+
+
+def test_a_proctor_back_on_another_network_replaces_only_their_own_socket(monkeypatch):
+    emitted, closed = _live_room(monkeypatch)
+    old_viewer = next(v for v, sid in websocket_server.rooms.peek(21)["viewers"].items() if sid == "proctor-7")
+
+    _connect_proctor("proctor-7b", "7")
+
+    room = websocket_server.rooms.peek(21)
+    assert sorted(room["viewers"].values()) == ["proctor-7b", "proctor-8"]
+    assert room["candidate"] == "candidate-1"
+    assert closed == ["proctor-7"]
+    gone = [data["viewer"] for event, to, data in emitted if (event, to) == ("interviewer_disconnected", "candidate-1")]
+    assert set(gone) == {old_viewer}
+
+
+def test_the_watching_proctors_hear_that_the_assessment_ended(monkeypatch):
+    emitted, _closed = _live_room(monkeypatch)
+
+    websocket_server.announce_assessment_ended(21)
+    websocket_server.announce_assessment_ended(99)
+
+    assert sorted((event, to) for event, to, _ in emitted) == [
+        ("assessment_ended", "proctor-7"), ("assessment_ended", "proctor-8"),
+    ]
 
 
 def test_candidate_socket_token_uses_forward_schedule_link(monkeypatch):

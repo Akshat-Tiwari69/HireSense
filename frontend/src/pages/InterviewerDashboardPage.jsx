@@ -17,7 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
+import { useDemoMode } from '../hooks/useDemoMode';
 import usePagedList, { useUrlTab } from '../hooks/usePagedList';
+import { useVisibleRefresh } from '../hooks/useVisibleRefresh';
 import { api } from '../services/api';
 import ProctorMonitor from '../components/ProctorMonitor';
 import ScheduleModal from '../components/interviewer/ScheduleModal';
@@ -162,7 +164,7 @@ const CandidateActions = ({
       <Button
         size="sm"
         variant="secondary"
-        onClick={() => onMonitor(candidate.assessmentId)}
+        onClick={() => onMonitor(candidate)}
         disabled={!candidate.assessmentId}
         title={candidate.assessmentId ? undefined : 'Monitoring is not available yet'}
         aria-label={`Monitor ${candidate.name}'s assessment`}
@@ -220,10 +222,10 @@ const CandidateActions = ({
         ) : null}
         <Button
           size="sm"
-          variant="destructive"
-          onClick={() => onReject(candidate.id)}
+          variant="outline"
+          onClick={() => onReject(candidate)}
           disabled={rejecting}
-          className="min-w-[68px]"
+          className="min-w-[68px] border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
           aria-label={`Reject ${candidate.name}`}
         >
           {rejecting ? <Loader className="animate-spin" aria-hidden="true" /> : 'Reject'}
@@ -237,6 +239,7 @@ const InterviewerDashboardPage = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { signOut, user } = useAuth();
+  const demoMode = useDemoMode();
 
   const [selectedCandidate, setSelectedCandidate] = useState(null);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
@@ -248,7 +251,7 @@ const InterviewerDashboardPage = () => {
   const [decisionLoading, setDecisionLoading] = useState(false);
 
   const [undelivered, setUndelivered] = useState(null);
-  const [monitoringAssessmentId, setMonitoringAssessmentId] = useState(null);
+  const [monitored, setMonitored] = useState(null);
 
   const [rejectingCandidateId, setRejectingCandidateId] = useState(null);
   const [busyCandidateId, setBusyCandidateId] = useState(null);
@@ -292,6 +295,8 @@ const InterviewerDashboardPage = () => {
     const timer = window.setInterval(refreshCandidatesQuietly, SCREENING_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [refreshCandidatesQuietly, screeningPending]);
+
+  useVisibleRefresh(refreshCandidatesQuietly);
 
   useEffect(() => {
     // The readiness probe reports whether an isolated code runner is configured.
@@ -406,7 +411,10 @@ const InterviewerDashboardPage = () => {
     navigate('/login');
   }, [navigate, signOut]);
 
-  const handleReject = useCallback(async (candidateId) => {
+  const handleReject = useCallback(async (candidate) => {
+    const candidateId = candidate.id;
+    if (!window.confirm(`Reject ${candidate.name}? They are told by email, and this cannot be undone here.`)) return;
+
     setRejectingCandidateId(candidateId);
     try {
       const response = await api.post(`/api/interviewer/candidates/${candidateId}/reject`, { reason: '' });
@@ -454,12 +462,12 @@ const InterviewerDashboardPage = () => {
         });
       refreshCandidatesQuietly();
       const data = response?.data?.data || {};
-      const emailNote = isReschedule && !data.email_sent
-        ? 'The email could not be delivered, so share the link directly.'
-        : 'You can also share the link directly.';
+      let emailNote = 'You can also share the link directly.';
+      if (demoMode) emailNote = 'The demo sends no email, so share the link directly.';
+      else if (isReschedule && !data.email_sent) emailNote = 'The email could not be delivered, so share the link directly.';
       showLinkToast(
         isReschedule ? 'Assessment rescheduled' : 'Assessment scheduled',
-        `${isReschedule ? 'Moved to' : 'Invitation sent for'} ${formatLocalDateTime(scheduledAt)}. ${emailNote}`,
+        `${isReschedule ? 'Moved to' : demoMode ? 'Set for' : 'Invitation sent for'} ${formatLocalDateTime(scheduledAt)}. ${emailNote}`,
         data.assessment_link,
       );
     } catch (err) {
@@ -481,6 +489,7 @@ const InterviewerDashboardPage = () => {
     }
   }, [
     codingAvailable,
+    demoMode,
     fetchCandidates,
     includeCoding,
     scheduleDate,
@@ -618,7 +627,7 @@ const InterviewerDashboardPage = () => {
                         rejecting={rejectingCandidateId === candidate.id}
                         busy={busyCandidateId === candidate.id}
                         onView={handleOpenDetails}
-                        onMonitor={setMonitoringAssessmentId}
+                        onMonitor={setMonitored}
                         onSchedule={handleOpenSchedule}
                         onReject={handleReject}
                         onReschedule={handleOpenReschedule}
@@ -659,7 +668,7 @@ const InterviewerDashboardPage = () => {
                             rejecting={rejectingCandidateId === candidate.id}
                             busy={busyCandidateId === candidate.id}
                             onView={handleOpenDetails}
-                            onMonitor={setMonitoringAssessmentId}
+                            onMonitor={setMonitored}
                             onSchedule={handleOpenSchedule}
                             onReject={handleReject}
                             onReschedule={handleOpenReschedule}
@@ -760,10 +769,14 @@ const InterviewerDashboardPage = () => {
       />
 
       {/* Live Proctoring Monitor */}
-      {monitoringAssessmentId && (
+      {monitored && (
         <ProctorMonitor
-          assessmentId={monitoringAssessmentId}
-          onClose={() => setMonitoringAssessmentId(null)}
+          assessmentId={monitored.assessmentId}
+          candidateName={monitored.name}
+          onClose={() => {
+            setMonitored(null);
+            refreshCandidatesQuietly();
+          }}
         />
       )}
     </WorkspaceShell>

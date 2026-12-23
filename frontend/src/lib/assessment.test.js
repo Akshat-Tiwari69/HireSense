@@ -16,6 +16,7 @@ import {
   normalizeSavedPsychometricAnswers,
   resolveCandidateStatus,
   resolveAssessmentToken,
+  resumePosition,
 } from './assessment';
 
 describe('assessment utilities', () => {
@@ -199,5 +200,33 @@ describe('assessment utilities', () => {
     expect(isRulesRequired({ response: { data: { data: { rules_required: true } } } })).toBe(true);
     expect(isRulesRequired({ response: { status: 403, data: { message: 'Too early' } } })).toBe(false);
     expect(isRulesRequired(new Error('offline'))).toBe(false);
+  });
+});
+
+describe('resumePosition', () => {
+  const questions = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  const scenarios = [{ id: 8 }, { id: 9 }];
+
+  it('starts a new assessment at the first question', () => {
+    expect(resumePosition({ questions, scenarios })).toEqual({ section: 'knowledge', mcqQuestion: 0, workstyleQuestion: 0 });
+    expect(resumePosition({}).section).toBe('knowledge');
+    expect(resumePosition({ scenarios }).section).toBe('workstyle');
+  });
+
+  it('goes on after the last answer', () => {
+    expect(resumePosition({ questions, scenarios, mcqAnswers: { 1: 0 } })).toMatchObject({ section: 'knowledge', mcqQuestion: 1 });
+    expect(resumePosition({ questions, scenarios, mcqAnswers: { 2: 0 } })).toMatchObject({ mcqQuestion: 2 });
+    // Only a skipped question is left.
+    expect(resumePosition({ questions, scenarios, mcqAnswers: { 1: 0, 3: 1 } })).toMatchObject({ section: 'knowledge', mcqQuestion: 1 });
+  });
+
+  it('opens the next section once one is finished', () => {
+    const mcqAnswers = { 1: 0, 2: 0, 3: 0 };
+    expect(resumePosition({ questions, scenarios, mcqAnswers })).toMatchObject({ section: 'workstyle', mcqQuestion: 2 });
+    expect(resumePosition({ questions, scenarios, mcqAnswers, hasCoding: true }).section).toBe('coding');
+    expect(resumePosition({ questions, scenarios, mcqAnswers, hasCoding: true, codeSaved: true }).section).toBe('workstyle');
+    expect(resumePosition({ questions, scenarios, mcqAnswers, hasCoding: true, codeSaved: true, codeStarted: true }).section).toBe('coding');
+    expect(resumePosition({ questions, scenarios, mcqAnswers, psychometricAnswers: { 8: 1, 9: 1 } }))
+      .toEqual({ section: 'workstyle', mcqQuestion: 2, workstyleQuestion: 1 });
   });
 });

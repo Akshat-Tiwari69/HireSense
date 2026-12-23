@@ -135,6 +135,7 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
     await expect(details.getByText('Overall', { exact: true }).first()).toBeVisible();
     await expect(details.getByRole('heading', { name: 'Final hiring decision' })).toBeVisible();
     await details.getByLabel('Reviewer rationale').fill('Clear SQL reasoning and steady judgement in the scenarios.');
+    interviewer.once('dialog', (question) => question.accept());
     await details.getByRole('button', { name: 'Hire candidate' }).click();
     await expect(interviewer.getByText('Candidate hired successfully.')).toBeVisible();
     await expect(details).toBeHidden();
@@ -161,19 +162,22 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
   await test.step('the admin finds each hiring step in the audit trail', async () => {
     await admin.getByRole('tab', { name: 'Audit trail' }).click();
     const trail = admin.getByRole('table', { name: 'Administrative audit trail' });
+    // DEMO_MODE hides who acted and from where, except for the demo's own accounts.
+    const hidden = 'Hidden in the demo';
     const latest = (action) => trail.getByRole('row').filter({ hasText: action }).first();
     await expect(trail.getByRole('row').filter({ hasText: 'create job posting' }).filter({ hasText: job.title }))
-      .toContainText(STAFF.admin.email);
+      .toContainText(hidden);
     // The trail is newest first, so this run's steps lead their kind.
-    await expect(latest('schedule assessment')).toContainText(STAFF.interviewer.email);
+    await expect(latest('schedule assessment')).toContainText(hidden);
     await expect(latest('schedule assessment')).toContainText('candidate status from applied → to under_review');
-    await expect(latest('claim assessment')).toContainText(STAFF.proctor.email);
+    await expect(latest('claim assessment')).toContainText(hidden);
     await expect(latest('accept assessment rules')).toContainText('Candidate');
     const decision = latest('final decision');
-    await expect(decision).toContainText(STAFF.interviewer.email);
+    await expect(decision).toContainText(hidden);
     await expect(decision).toContainText('final decision from none → to Hire');
     await expect(decision).toContainText('final rationale changed');
-    await expect(decision).toContainText('Mozilla/5.0');
+    await expect(trail).not.toContainText(STAFF.interviewer.email);
+    await expect(trail).not.toContainText('Mozilla/5.0');
 
     await expect(latest('give consent')).toContainText('Candidate');
 
@@ -181,7 +185,7 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
     await admin.getByRole('option', { name: 'final decision' }).click();
     await admin.getByRole('button', { name: 'Apply filters' }).click();
     await expect(trail.getByRole('row').filter({ hasText: 'claim assessment' })).toHaveCount(0);
-    await expect(latest('final decision')).toContainText(STAFF.interviewer.email);
+    await expect(latest('final decision')).toContainText(hidden);
   });
 
   await test.step('the admin gives the candidate a copy of their data, then erases it', async () => {

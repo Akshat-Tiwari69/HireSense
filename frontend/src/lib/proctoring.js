@@ -28,6 +28,35 @@ const FACE_EVENTS = {
   },
 };
 
+// In dim light the detector finds the real face with less confidence, and sees
+// faces in shadows or boxes one face twice. One weak detection is enough to say
+// that the candidate is there, but another face must be clear and separate.
+export const FACE_MIN_CONFIDENCE = 0.4;
+const EXTRA_FACE_MIN_CONFIDENCE = 0.7;
+const EXTRA_FACE_MAX_OVERLAP = 0.3;
+
+const overlapShare = (a, b) => {
+  const width = Math.min(a.originX + a.width, b.originX + b.width) - Math.max(a.originX, b.originX);
+  const height = Math.min(a.originY + a.height, b.originY + b.height) - Math.max(a.originY, b.originY);
+  if (width <= 0 || height <= 0) return 0;
+  return (width * height) / Math.min(a.width * a.height, b.width * b.height);
+};
+
+/** How many faces the detections of one frame stand for. */
+export const countFaces = (detections = []) => {
+  const faces = [];
+  [...detections]
+    .map((detection) => ({ box: detection.boundingBox, score: detection.categories?.[0]?.score ?? 1 }))
+    .sort((a, b) => b.score - a.score)
+    .forEach((face) => {
+      const separate = faces.every((other) => (
+        !face.box || !other.box || overlapShare(face.box, other.box) <= EXTRA_FACE_MAX_OVERLAP
+      ));
+      if (!faces.length || (face.score >= EXTRA_FACE_MIN_CONFIDENCE && separate)) faces.push(face);
+    });
+  return faces.length;
+};
+
 export const classifyFaceCount = (count) => {
   if (!Number.isFinite(count) || count <= 0) return 'no_face';
   if (count > 1) return 'multiple_faces';

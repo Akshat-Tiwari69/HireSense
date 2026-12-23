@@ -25,6 +25,7 @@ from assessment_db import (
     section_scores_for_display,
 )
 from assessment_settings import duration_seconds_sql
+from datetime_utils import day_bounds
 from db_config import get_connection, return_connection
 from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
 from permissions import require_permission
@@ -251,6 +252,7 @@ def get_dashboard_stats():
     """Return a consistent dashboard snapshot from canonical sources."""
 
     user_id = get_current_user_id()
+    today = day_bounds(request.args.get("time_zone"))
     with _db_cursor() as cursor:
         cursor.execute(f"""
             SELECT
@@ -262,8 +264,8 @@ def get_dashboard_stats():
                    AND (sa.proctor_id = %s OR sa.proctor_id IS NULL)) AS active_assessments,
                 (SELECT COUNT(*)
                  FROM scheduled_assessments sa
-                 WHERE sa.scheduled_time >= CURRENT_DATE
-                   AND sa.scheduled_time < CURRENT_DATE + INTERVAL '1 day'
+                 WHERE sa.scheduled_time >= %s
+                   AND sa.scheduled_time < %s
                    AND sa.status = 'scheduled'
                    AND {PROCTORED}
                    -- A no-show whose start window has passed is no longer upcoming.
@@ -272,18 +274,23 @@ def get_dashboard_stats():
                 (SELECT COUNT(*)
                  FROM assessments a
                  JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
-                 WHERE a.completed_at >= CURRENT_DATE
-                   AND a.completed_at < CURRENT_DATE + INTERVAL '1 day'
+                 WHERE a.completed_at >= %s
+                   AND a.completed_at < %s
                    AND a.status = 'completed'
                    AND sa.proctor_id = %s) AS completed_today,
                 (SELECT COUNT(*)
                  FROM proctoring_violations pv
                  JOIN assessments a ON a.id = pv.assessment_id
                  JOIN scheduled_assessments sa ON sa.id = a.scheduled_assessment_id
-                 WHERE pv.timestamp >= CURRENT_DATE
-                   AND pv.timestamp < CURRENT_DATE + INTERVAL '1 day'
+                 WHERE pv.timestamp >= %s
+                   AND pv.timestamp < %s
                    AND sa.proctor_id = %s) AS violations_today
-        """, (user_id, START_WINDOW_MINUTES, user_id, user_id, user_id))
+        """, (
+            user_id,
+            *today, START_WINDOW_MINUTES, user_id,
+            *today, user_id,
+            *today, user_id,
+        ))
         return jsonify(dict(cursor.fetchone()))
 
 
@@ -686,6 +693,7 @@ def get_violation_statistics():
 @database_endpoint
 def get_shift_summary():
     user_id = get_current_user_id()
+    today = day_bounds(request.args.get("time_zone"))
     with _db_cursor() as cursor:
         cursor.execute("""
             WITH todays_assessments AS (
@@ -693,8 +701,8 @@ def get_shift_summary():
                 FROM scheduled_assessments sa
                 LEFT JOIN assessments a ON sa.id = a.scheduled_assessment_id
                 WHERE sa.proctor_id = %s
-                  AND sa.scheduled_time >= CURRENT_DATE
-                  AND sa.scheduled_time < CURRENT_DATE + INTERVAL '1 day'
+                  AND sa.scheduled_time >= %s
+                  AND sa.scheduled_time < %s
             ), violation_counts AS (
                 SELECT pv.assessment_id, COUNT(*) AS total
                 FROM proctoring_violations pv
@@ -710,5 +718,5 @@ def get_shift_summary():
                 AVG(ta.overall_score) AS avg_candidate_score
             FROM todays_assessments ta
             LEFT JOIN violation_counts v ON v.assessment_id = ta.id
-        """, (user_id,))
+        """, (user_id, *today))
         return jsonify(dict(cursor.fetchone()))

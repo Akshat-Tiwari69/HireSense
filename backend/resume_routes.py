@@ -61,7 +61,7 @@ def _validate_pdf_file(filepath):
     with open(filepath, 'rb') as pdf_file:
         header = pdf_file.read(8)
         if not header.startswith(b'%PDF-'):
-            raise UploadValidationError("Uploaded file does not have a valid PDF signature")
+            raise UploadValidationError("This file is not a real PDF. Export your resume as a PDF and try again.")
         pdf_file.seek(max(0, file_size - 4096))
         if b'%%EOF' not in pdf_file.read(4096):
             raise UploadValidationError("Uploaded PDF is incomplete")

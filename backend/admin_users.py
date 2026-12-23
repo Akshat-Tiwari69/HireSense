@@ -11,7 +11,7 @@ from db_config import db_connection, get_connection, return_connection
 from auth import VALID_ROLES, hash_password, validate_email
 from listing import ListQueryError, ListSpec, list_response, page_ids, parse_list_query
 from permissions import PRIVILEGED_ROLES, SECTOR_SCOPED_ROLES, can, require_permission
-from demo_mode import demo_mode_enabled
+from demo_mode import demo_mode_enabled, shown_staff_email
 from public_errors import InputError, public_message
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ def get_all_users():
     return jsonify(list_response([{
         'id': row[0],
         'name': row[1],
-        'email': row[2],
+        'email': shown_staff_email(row[2]),
         'role': row[3],
         'sector_id': row[4],
         'created_at': row[5],

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyFaceCount,
   copiedTextOf,
+  countFaces,
   createClipboardTracker,
   createFaceMonitor,
   createKeyedThrottle,
@@ -170,5 +171,23 @@ describe('the face model', () => {
     const model = readFileSync(path.resolve(__dirname, '../../public/models/blaze_face_short_range.tflite'));
     expect(createHash('sha256').update(model).digest('hex'))
       .toBe('b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f');
+  });
+});
+
+describe('countFaces', () => {
+  const face = (score, originX, width = 100) => ({
+    categories: [{ score }], boundingBox: { originX, originY: 50, width, height: width },
+  });
+
+  it('counts one weak detection as the candidate being there', () => {
+    expect(countFaces([])).toBe(0);
+    expect(countFaces([face(0.42, 100)])).toBe(1);
+  });
+
+  it('counts another face only when it is clear and separate', () => {
+    expect(countFaces([face(0.9, 100), face(0.85, 400)])).toBe(2);
+    expect(countFaces([face(0.9, 100), face(0.55, 400)])).toBe(1);
+    expect(countFaces([face(0.9, 100), face(0.8, 120)])).toBe(1);
+    expect(countFaces([face(0.8, 130, 40), face(0.9, 100)])).toBe(1);
   });
 });

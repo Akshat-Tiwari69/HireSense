@@ -32,6 +32,7 @@ from psycopg2.extras import RealDictCursor
 
 import audit_trail
 from db_config import db_connection
+from demo_mode import shown_ip_address
 from session_integrity import violation_screenshot_file
 from storage_config import remove_stored_upload, stored_upload_file
 from public_errors import InputError
@@ -308,7 +309,7 @@ def _history(cursor, ids, assessment_ids, schedule_ids):
                 "rules_version": details.get("rules_version"),
                 "purposes": details.get("purposes"),
                 "recorded_at": row["created_at"],
-                "ip_address": row["ip_address"],
+                "ip_address": shown_ip_address(row["ip_address"]),
             })
         else:
             history.append({

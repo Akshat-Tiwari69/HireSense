@@ -1,6 +1,7 @@
 """Authorization, validation, and transaction tests for job routes."""
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import psycopg2
 import pytest
@@ -129,8 +130,51 @@ def test_delete_sector_reports_conflict_when_the_sector_is_in_use(monkeypatch):
 
     assert response.status_code == 409
     assert response.get_json()["message"] == (
-        "Sector is in use and cannot be deleted. Reassign its records first."
+        "This sector still has staff, roles or candidates, so it cannot be deleted. "
+        "Move them to another sector first."
     )
+
+
+class _SectorCursor:
+    def __init__(self, name, jobs, candidates):
+        self.sector = (name, jobs, candidates)
+        self.deleted = False
+
+    def execute(self, query, _params=None):
+        self.deleted = self.deleted or query.startswith("DELETE FROM sectors")
+
+    def fetchone(self):
+        return self.sector
+
+
+@pytest.mark.parametrize(
+    ("demo", "name", "jobs", "candidates", "status"),
+    [
+        (False, "Support", 0, 0, 200),
+        (False, "Support", 1, 0, 409),
+        (False, "Support", 0, 2, 409),
+        (False, "Engineering", 0, 0, 200),
+        (True, "Engineering", 0, 0, 403),
+        (True, "Added by a visitor", 0, 0, 200),
+    ],
+)
+def test_delete_sector_keeps_sectors_in_use_and_the_demos_own(
+    monkeypatch, demo, name, jobs, candidates, status
+):
+    cursor = _SectorCursor(name, jobs, candidates)
+
+    @contextmanager
+    def connection():
+        yield SimpleNamespace(cursor=lambda: cursor, commit=lambda: None)
+
+    monkeypatch.setattr(job_routes, "db_connection", connection)
+    monkeypatch.setattr(job_routes.audit_trail, "record", lambda *_args, **_kwargs: None)
+    monkeypatch.setenv("DEMO_MODE", "true" if demo else "false")
+
+    response = app.test_client().delete("/api/jobs/sectors/2", headers=auth_headers("super_admin"))
+
+    assert response.status_code == status
+    assert cursor.deleted is (status == 200)
 
 
 def test_active_job_rejects_past_closing_time_before_database_access():

@@ -34,7 +34,7 @@ def test_pdf_validation_rejects_renamed_arbitrary_file(tmp_path):
     filepath = tmp_path / "resume.pdf"
     filepath.write_bytes(b"this is not a PDF")
 
-    with pytest.raises(resume_routes.UploadValidationError, match="signature"):
+    with pytest.raises(resume_routes.UploadValidationError, match="not a real PDF"):
         resume_routes._validate_resume_file(filepath, "pdf")
 
 
@@ -139,7 +139,7 @@ def test_upload_rejects_invalid_pdf_before_parsing_or_persisting(tmp_path, monke
     )
 
     assert response.status_code == 400
-    assert "signature" in response.get_json()["message"]
+    assert "not a real PDF" in response.get_json()["message"]
     assert list(tmp_path.iterdir()) == []
 
 

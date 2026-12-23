@@ -430,7 +430,8 @@ def test_the_trail_cannot_be_changed_through_the_api(world):
     assert world["new_entries"]() == []
 
 
-def test_admins_filter_and_page_the_trail(world):
+def test_admins_filter_and_page_the_trail(world, monkeypatch):
+    monkeypatch.setenv("DEMO_MODE", "false")  # the demo hides who acted and from where
     client, admin = world["client"], world["headers"]("admin")
     names = [f"Audit trail page {index} {world['suffix']}" for index in range(3)]
     for name in names:
@@ -464,3 +465,8 @@ def test_admins_filter_and_page_the_trail(world):
                           query_string=bad).status_code == 400, bad
     assert client.get("/api/admin/audit-log",
                       headers=world["headers"]("interviewer")).status_code == 403
+
+    # A demo visitor cannot find out a hidden email by searching for it either.
+    monkeypatch.setenv("DEMO_MODE", "true")
+    assert trail(action="create_sector", actor=actor)["entries"] == []
+    assert trail(action="create_sector", limit=1)["entries"][0]["user_email"] == "Hidden in the demo"
