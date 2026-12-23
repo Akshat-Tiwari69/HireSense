@@ -9,6 +9,10 @@ versioned; its history is in the merged pull requests.
 
 ### Added
 
+- Applying starts with the resume. Once the applicant agrees to the privacy notice,
+  their name, email and phone are filled in from it for them to check, and up to
+  three open roles that fit are suggested with reasons. An applicant can also let
+  the hiring team choose the role. Nothing is stored until the application is sent.
 - Every page has its own title, description and link preview. Search engines get
   a `robots.txt`, a sitemap of the open roles and job posting data on each role's
   page. A public demo's made-up roles are kept out of search.

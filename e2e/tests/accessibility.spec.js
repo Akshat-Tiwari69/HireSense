@@ -57,10 +57,10 @@ for (const [size, viewport] of Object.entries(SIZES)) {
 
 test('the application form and its confirmation have no axe violations', async ({ page }) => {
   await page.goto(`/apply/${job.id}`);
+  await page.getByRole('checkbox', { name: /candidate privacy notice/ }).check();
+  await page.getByLabel('Resume file').setInputFiles(resume);
   await page.getByLabel('Full name').fill(`Second ${word}`);
   await page.getByLabel('Email address').fill(`second.${candidate.email}`);
-  await page.getByLabel('Resume file').setInputFiles(resume);
-  await page.getByRole('checkbox', { name: /candidate privacy notice/ }).check();
   await expectAccessible(page, 'filled application');
   await page.getByRole('button', { name: 'Submit application' }).click();
   await expect(page.getByRole('heading', { name: `Thank you, Second ${word}.` })).toBeVisible();

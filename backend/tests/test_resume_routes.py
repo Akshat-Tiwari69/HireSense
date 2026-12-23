@@ -335,7 +335,7 @@ def test_successful_public_upload_stores_the_application_and_queues_its_analysis
     assert queued == [(
         "resume_analysis",
         {
-            "payload": {"fill_name": False},
+            "payload": {"fill_name": False, "suggest_roles": False},
             "subject": ("candidate", 123),
             "cursor": "transaction cursor",
         },
@@ -425,7 +425,7 @@ def test_upload_without_a_name_lets_the_analysis_fill_it_in(tmp_path, monkeypatc
     assert response.status_code == 200
     assert stored["name"] == "Asha Rao"
     assert stored["phone"] == ""
-    assert queued[0]["payload"] == {"fill_name": True}
+    assert queued[0]["payload"] == {"fill_name": True, "suggest_roles": False}
 
 
 @pytest.mark.parametrize(

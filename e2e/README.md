@@ -8,7 +8,7 @@ and nothing deploys unless they pass.
 
 | Test | What it covers |
 |------|----------------|
-| `tests/hiring-flow.spec.js` | The whole path from application to hire: a job is posted, an applicant applies with a resume, the interviewer schedules the assessment, a proctor claims it, the candidate opens the emailed link, passes the camera check, answers and submits, the interviewer hires, and the invitation and decision emails are recorded. |
+| `tests/hiring-flow.spec.js` | The whole path from application to hire: a job is posted, an applicant applies with a resume that fills in the form, the interviewer schedules the assessment, a proctor claims it, the candidate opens the emailed link, passes the camera check, answers and submits, the interviewer hires, and the invitation and decision emails are recorded. |
 | `tests/staff-dashboards.spec.js` | The admin, interviewer and proctor workspaces open, and every admin and proctor tab loads without a server error. |
 | `tests/bulk-upload.spec.js` | The admin's resume import takes a ZIP of PDFs and adds each candidate. |
 | `tests/accessibility.spec.js` | axe finds no WCAG 2.1 A or AA violation on any public page (desktop and phone), workspace tab or main dialog; dialogs return the keyboard focus; and an assessment with a coding section is completed with the keyboard alone (its API is stubbed, because no code runner runs here). |

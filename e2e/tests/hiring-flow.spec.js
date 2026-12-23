@@ -56,9 +56,7 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
     const card = page.locator('article').filter({ has: page.getByRole('heading', { name: job.title }) });
     await card.getByRole('button', { name: 'Apply to this role' }).click();
     await expect(page).toHaveURL(new RegExp(`/apply/${job.id}$`));
-    await expect(page.getByRole('combobox', { name: 'Open role' })).toContainText(job.title);
-    await page.getByLabel('Full name').fill(candidate.name);
-    await page.getByLabel('Email address').fill(candidate.email);
+    await page.getByRole('checkbox', { name: /candidate privacy notice/ }).check();
     await page.getByLabel('Resume file').setInputFiles({
       name: `${candidate.name.replace(' ', '_')}_Resume.pdf`,
       mimeType: 'application/pdf',
@@ -71,7 +69,13 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
         'B.Tech in Computer Science',
       ]),
     });
-    await page.getByRole('checkbox', { name: /candidate privacy notice/ }).check();
+    // The form fills itself in from the resume, and keeps the role of the link.
+    await expect(page.getByLabel('Full name')).toHaveValue(candidate.name);
+    await expect(page.getByLabel('Email address')).toHaveValue(candidate.email);
+    await expect(page.getByLabel('Phone')).toHaveValue('+919876543210');
+    const role = page.getByRole('radio', { name: new RegExp(job.title) });
+    await expect(role).toBeChecked();
+    await expect(role).toHaveAccessibleName(/Your resume mentions/);
     await page.getByRole('button', { name: 'Submit application' }).click();
     await expect(page.getByText('Application received')).toBeVisible();
     await expect(page.getByRole('heading', { name: `Thank you, ${candidate.name}.` })).toBeVisible();
@@ -208,4 +212,31 @@ test('a candidate applies, takes a proctored assessment and is hired', async ({ 
   });
 
   for (const check of errorChecks) check();
+});
+
+test('an applicant without a role in mind gets suggestions, on a phone', async ({ browser, request }) => {
+  const word = uniqueWord();
+  const job = await postJob(request, `Suggested Analyst ${word}`);
+  const context = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const checkErrors = watchForErrors(page, 'phone applicant');
+  await page.goto('/apply');
+  await page.getByRole('checkbox', { name: /candidate privacy notice/ }).check();
+  await page.getByLabel('Resume file').setInputFiles({
+    name: `Asha_${word}_Resume_with_a_long_file_name_2026.pdf`,
+    mimeType: 'application/pdf',
+    buffer: resumePdf([`Asha ${word}`, `asha.${word.toLowerCase()}@example.com`, 'Skills: SQL, Python, Tableau']),
+  });
+
+  const role = page.getByRole('radio', { name: new RegExp(`${job.title}.*Matches your resume`) });
+  await expect(role).toBeVisible();
+  await expect(role).not.toBeChecked();
+  const width = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(width, 'the page fits the phone').toBeLessThanOrEqual(360);
+
+  await page.getByRole('radio', { name: /Let the team choose/ }).check();
+  await page.getByRole('button', { name: 'Submit application' }).click();
+  await expect(page.getByRole('heading', { name: `Thank you, Asha ${word}.` })).toBeVisible();
+  await expect(page.getByText(/The team will look for a role that fits you/)).toBeVisible();
+  checkErrors();
 });

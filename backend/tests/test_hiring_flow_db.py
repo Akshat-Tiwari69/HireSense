@@ -318,3 +318,47 @@ def test_a_candidate_goes_from_application_to_hire(flow):
     # After the decision the verdict is settled too.
     assert client.put(verdict, headers=staff["proctor"],
                       json={"verdict": "review_needed", "notes": "Second look."}).status_code == 409
+
+
+def test_an_applicant_can_leave_the_role_to_the_team(flow):
+    client, drain = flow["client"], flow["drain"]
+    email = f"open-{secrets.token_hex(3)}@{DOMAIN}"
+
+    # The form is filled in from the resume first, and nothing is stored.
+    read = client.post("/api/resume/read", data={
+        "file": (_resume("Meera Iyer", email), "Meera_Iyer_Resume.docx"),
+        "privacy_notice_version": PRIVACY_NOTICE_VERSION,
+    }, content_type="multipart/form-data")
+    assert read.status_code == 200, read.get_json()
+    prefill = read.get_json()["data"]
+    assert prefill["details"] == {"name": "Meera Iyer", "email": email, "phone": "+919876543210"}
+    assert flow["job_id"] in [item["job_id"] for item in prefill["suggestions"]]
+    assert _one("SELECT COUNT(*) FROM candidates WHERE email = %s", (email,))[0] == 0
+
+    def apply():
+        return client.post("/api/resume/upload", data={
+            "file": (_resume("Meera Iyer", email), "Meera_Iyer_Resume.docx"),
+            "job_id": "any", "name": "Meera Iyer", "email": email,
+            "privacy_notice_version": PRIVACY_NOTICE_VERSION,
+        }, content_type="multipart/form-data")
+
+    response = apply()
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["data"]["selected_job"] is None
+    candidate_id = response.get_json()["data"]["candidate_id"]
+    again = apply()
+    assert again.status_code == 409 and "choose a role" in again.get_json()["message"]
+
+    # Past the route's own check, as in a race, the insert refuses a second one too.
+    import candidate_db
+    with pytest.raises(candidate_db.DuplicateApplicationError):
+        candidate_db.insert_pending_application("Meera Iyer", email, "", "x.docx", None)
+
+    # Once the resume is analysed, the team gets role suggestions without asking.
+    drain("resume_analysis")
+    drain("candidate_match")
+    row = _one("SELECT applied_job_id, best_match_job_id, status FROM candidates WHERE id = %s", (candidate_id,))
+    assert row["applied_job_id"] is None and row["status"] == "applied"
+    assert row["best_match_job_id"] is not None
+    assert _one("SELECT COUNT(*) FROM candidate_job_matches WHERE candidate_id = %s AND job_id = %s",
+                (candidate_id, flow["job_id"]))[0] == 1

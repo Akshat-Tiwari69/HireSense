@@ -688,6 +688,7 @@ list (no paging cursor).
 | `POST` | `/api/client-errors` | A browser error report (`message` required; `kind`, `name`, `stack`, `component_stack`, `path`), at most 16 KB. Scrubbed of personal data, logged, and sent to error tracking when `SENTRY_DSN` is set. Answers 204 |
 | `GET` | `/api/privacy` | Public: the candidate privacy notice's `notice_version` and `retention` (`evidence_days`, `resume_days`; 0 keeps the data until an admin erases it) |
 | `GET` | `/api/sitemap.xml` | Public: the sitemap named in `robots.txt`, with the public pages and every open role (no roles in `DEMO_MODE`) |
+| `POST` | `/api/resume/read` | Fill in the application form from a resume (below) |
 | `POST` | `/api/resume/upload` | Submit an application (below) |
 
 **Readiness** answers 200 when PostgreSQL is reachable and the schema is
@@ -701,14 +702,23 @@ what this release needs, otherwise 503 (the deploy rolls back on a 503):
 | `code_runner` | `enabled`, `disabled`, `unavailable`, or `checking` |
 | `video_relay` | `off` (STUN only), `on`, or `misconfigured` |
 
+**Resume reading** takes `multipart/form-data`: `file` (PDF or DOCX) and
+`privacy_notice_version`, checked as below. The answer holds `read` (false when
+no text was found), `details` (`name`, `email`, `phone`, empty when not found)
+and up to three `suggestions`: open roles whose skills the resume names, best
+first, with `job_id`, `title` and `reasons` in words. It uses fixed rules, never
+the AI provider, and stores nothing.
+
 **Resume upload** takes `multipart/form-data`: `file` (PDF or DOCX), `job_id`,
 `email`, `privacy_notice_version`, and optional `name` and `phone`. The email is
 required because the application is stored before the resume is read.
 `privacy_notice_version` must be the version from `GET /api/privacy`: missing
 answers 400, an older one 409 (the notice changed; reload and agree again).
-Applying again to the same job with the same email answers 409. The answer
+`job_id` is an open role, or `any` to let the hiring team choose: once the resume
+is analysed, role suggestions are prepared for the team. Applying again to the
+same job (or again to `any`) with the same email answers 409. The answer
 holds only `candidate_id`, `application_status`, `analysis_status`
-(`pending`: a background task reads the resume) and `selected_job`.
+(`pending`: a background task reads the resume) and `selected_job` (null for `any`).
 
 Uploaded files are never served publicly. Resumes are downloaded through
 `/api/interviewer/candidates/:candidate_id/resume` and violation screenshots

@@ -119,6 +119,8 @@ def init_rate_limiting(app):
 
     # File upload - limited
     _limit_if_present(limiter, app, 'resume.upload_resume', "10 per hour")
+    # Reading starts a process, and applicants may try a few files.
+    _limit_if_present(limiter, app, 'resume.read_resume', "6 per minute; 30 per hour")
     _limit_if_present(limiter, app, 'admin.admin_content.bulk_upload_resumes', "5 per hour")
     _limit_if_present(limiter, app, 'admin.admin_content.ai_enhance_text', "30 per hour")
     _limit_if_present(limiter, app, 'admin.admin_content.upload_question_bank', "10 per hour")
