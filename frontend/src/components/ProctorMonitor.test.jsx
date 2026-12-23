@@ -28,7 +28,9 @@ vi.mock('socket.io-client', () => ({
           socket.pendingAcks.push(callback);
         },
       }),
-      disconnect: () => {},
+      active: true,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
       fire: (event, payload) => handlers[event]?.(payload),
       sent: (event) => socket.emitted.filter(([name]) => name === event).map(([, payload]) => payload),
       answerIce: async (reply) => {
@@ -189,5 +191,36 @@ describe('ProctorMonitor', () => {
     expect(harness.peers[0].closed).toBe(true);
     expect(screen.getByText('Waiting for candidate')).toBeInTheDocument();
     expect(socket.sent('video_state').map(({ state }) => state)).toEqual(['connecting']);
+  });
+
+  it('names the candidate and says when they have submitted', async () => {
+    render(<ProctorMonitor assessmentId={21} candidateName="Nisha Kapoor" onClose={() => {}} />);
+    const socket = harness.sockets.at(-1);
+    expect(screen.getByText(/Nisha Kapoor · Assessment #21/)).toBeInTheDocument();
+    await act(async () => { socket.fire('connect'); });
+
+    act(() => socket.fire('assessment_ended', { assessment_id: 21 }));
+    act(() => socket.fire('disconnect', 'io client disconnect'));
+
+    expect(screen.getByText('The candidate has submitted the assessment')).toBeInTheDocument();
+    expect(screen.queryByText('Waiting for the candidate')).not.toBeInTheDocument();
+    expect(socket.disconnect).toHaveBeenCalled();
+  });
+
+  it('tries again after refusals, then says the session has ended', async () => {
+    const socket = await open();
+    vi.useFakeTimers();
+    socket.active = false;
+    for (let refusal = 1; refusal < 5; refusal += 1) {
+      act(() => socket.fire('connect_error', new Error('refused')));
+      expect(screen.getByText(/Retrying automatically/)).toBeInTheDocument();
+      vi.advanceTimersByTime(30_000);
+      expect(socket.connect).toHaveBeenCalledTimes(refusal);
+    }
+    act(() => socket.fire('connect_error', new Error('refused')));
+    vi.advanceTimersByTime(60_000);
+
+    expect(screen.getByText(/This session has ended/)).toBeInTheDocument();
+    expect(socket.connect).toHaveBeenCalledTimes(4);
   });
 });

@@ -32,6 +32,7 @@ from demo_mode import demo_mode_enabled
 from mcq_answers import resolve_correct_letter
 from questions_bank import get_starter_function_name, normalize_starter_code
 from public_errors import InputError, public_message
+from websocket_server import announce_assessment_ended
 
 
 def _check_assessment_token(
@@ -339,6 +340,7 @@ def complete_assessment(assessment_id):
             return err
 
         result = finalize_assessment(assessment_id)
+        announce_assessment_ended(assessment_id)
         logger.info(
             "Assessment %s completed with overall score %.2f",
             assessment_id,

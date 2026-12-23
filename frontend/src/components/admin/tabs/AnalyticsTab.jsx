@@ -38,8 +38,11 @@ const AnalyticsTab = ({ analytics }) => (
             <SummaryMetric label="Added this month" value={analytics.candidates?.this_month} accent />
           </div>
           <div aria-label="Candidate status breakdown">
+            <BreakdownRow status="missing details" value={analytics.candidates?.absence_of_details} />
+            <BreakdownRow status="applied" value={analytics.candidates?.applied} />
             <BreakdownRow status="pending" value={analytics.candidates?.pending} />
             <BreakdownRow status="under review" value={analytics.candidates?.under_review} />
+            <BreakdownRow status="completed" value={analytics.candidates?.completed} />
             <BreakdownRow status="hired" value={analytics.candidates?.hired} />
             <BreakdownRow status="rejected" value={analytics.candidates?.rejected} />
           </div>

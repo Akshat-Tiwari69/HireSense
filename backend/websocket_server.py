@@ -9,6 +9,7 @@ one worker, which keeps what only that socket needs (``authenticated_sockets``,
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import logging
 import secrets
@@ -23,7 +24,7 @@ from auth import session_id
 from db_config import get_connection, return_connection
 from permissions import SECTOR_SCOPED_ROLES, role_can
 from proctoring_ice import ice_configuration
-from proctoring_rooms import MemoryRooms, RedisRooms
+from proctoring_rooms import MemoryRooms, RedisRooms, remove_socket
 from security_headers import configured_cors_origins
 from shared_state import redis_client, redis_url
 from user_db import get_session_user, user_auth_version
@@ -305,16 +306,58 @@ def connect(sid, environ, auth=None):
     identity_key = _socket_identity_key(identity)
     try:
         with rooms.edit(assessment_id) as room:
-            if identity_key in room["identities"]:
-                return False
+            before = copy.deepcopy(room)
+            replaced = room["identities"].get(identity_key)
+            if replaced:
+                remove_socket(room, replaced)
             room["identities"][identity_key] = sid
     except Exception:
         logger.exception("Could not open the proctoring room of assessment %s", assessment_id)
         return False
     with _state_lock:
         authenticated_sockets[sid] = identity
+    if replaced:
+        _retire_socket(assessment_id, before, replaced)
     logger.info("Proctoring socket connected: %s", sid)
     return True
+
+
+def _retire_socket(assessment_id, room, sid):
+    """Tell the others that a socket was replaced, then close it.
+
+    After a network change the old connection can look open for most of a minute,
+    so the newest socket of the same person takes its place at once. ``room`` is
+    the room as it was with the old socket in it.
+    """
+    if room["candidate"] == sid:
+        for viewer_sid in room["viewers"].values():
+            sio.emit("candidate_disconnected", {"assessment_id": assessment_id}, room=viewer_sid)
+    elif room["candidate"]:
+        for viewer, viewer_sid in room["viewers"].items():
+            if viewer_sid == sid:
+                sio.emit("interviewer_disconnected", {
+                    "assessment_id": assessment_id,
+                    "viewer": viewer,
+                }, room=room["candidate"])
+    # Its network may be gone, and closing waits for the last messages to leave.
+    sio.start_background_task(_close_socket, sid)
+
+
+def _close_socket(sid):
+    try:
+        sio.disconnect(sid)
+    except Exception:
+        logger.warning("Could not close a replaced proctoring socket: %s", sid, exc_info=True)
+
+
+def announce_assessment_ended(assessment_id):
+    """Tell the staff who are watching that the candidate has submitted."""
+    try:
+        for viewer_sid in rooms.peek(assessment_id)["viewers"].values():
+            sio.emit("assessment_ended", {"assessment_id": assessment_id}, room=viewer_sid)
+    except Exception:
+        # The submission is already saved; the monitor only misses its message.
+        logger.exception("Could not announce the end of assessment %s", assessment_id)
 
 
 @sio.event

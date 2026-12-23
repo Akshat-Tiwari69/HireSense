@@ -6,6 +6,7 @@ import ListFilter from '../../workspace/ListFilter';
 import ListSearch from '../../workspace/ListSearch';
 import Pager from '../../workspace/Pager';
 import StatusBadge from '../../workspace/StatusBadge';
+import { formatLocalDateTime } from '../../../lib/datetime';
 import { Mail } from 'lucide-react';
 
 const formatEmailType = (emailType) => (
@@ -60,7 +61,7 @@ const EmailLogsTab = ({ list }) => (
               {list.rows.map((log) => (
                 <TableRow key={log.id}>
                   <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                    {new Date(log.sent_at).toLocaleString()}
+                    {formatLocalDateTime(log.sent_at, { withYear: true })}
                   </TableCell>
                   <TableCell>
                     <p className="font-medium text-foreground">{log.recipient_name || 'Unnamed recipient'}</p>

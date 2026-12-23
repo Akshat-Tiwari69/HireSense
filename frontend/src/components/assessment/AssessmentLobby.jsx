@@ -78,6 +78,7 @@ const AssessmentLobby = ({ verification, onStart, starting = false, startError =
   const proctored = Boolean(verification.proctoring_enabled);
   const durationMinutes = Number(verification.duration_minutes) || 60;
   const sections = Array.isArray(verification.sections) ? verification.sections : [];
+  const hasCoding = sections.some(({ key }) => key === 'coding');
   // The candidate's own time zone, whatever zone the invitation used.
   const scheduledFor = formatLocalDateTime(verification.scheduled_time, { withYear: true });
 
@@ -212,8 +213,8 @@ const AssessmentLobby = ({ verification, onStart, starting = false, startError =
               </Rule>
             )}
             <Rule icon={Check} title="Answers save as you go">
-              Each multiple-choice and work-style answer is saved when you choose it. Save your code with Save solution;
-              code you have not saved is saved for you when you submit.
+              Each multiple-choice and work-style answer is saved when you choose it.
+              {hasCoding ? ' Save your code with Save solution; code you have not saved is saved for you when you submit.' : ''}
             </Rule>
             {proctored ? (
               <Rule icon={Video} title="Camera proctoring">

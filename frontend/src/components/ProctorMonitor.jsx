@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import { AlertCircle, Loader2, Video, Wifi, WifiOff } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, Video, Wifi, WifiOff } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
 import { API_BASE_URL } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import {
   CONNECT_TIMEOUT_MS,
+  createSocketRetry,
   iceSettingsAreFresh,
   requestIceSettings,
   rtcConfiguration,
@@ -15,11 +16,15 @@ import { openVideoConnection } from '../lib/videoConnection';
 // ICE candidates that arrive while the connection is still being made.
 const MAX_PENDING_SIGNALS = 64;
 
-const ProctorMonitor = ({ assessmentId, onClose }) => {
+// Refusals in a row after which the session has most likely ended.
+const MAX_REFUSALS = 5;
+
+const ProctorMonitor = ({ assessmentId, candidateName = null, onClose }) => {
   const { token, user } = useAuth();
   const [connected, setConnected] = useState(false);
   const [candidatePresent, setCandidatePresent] = useState(false);
   const [error, setError] = useState(null);
+  const [ended, setEnded] = useState(false);
   const [hasActiveStream, setHasActiveStream] = useState(false);
   // idle, connecting, connected or failed; route is direct or relay once connected.
   const [video, setVideo] = useState({ state: 'idle', route: null });
@@ -31,6 +36,7 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
 
   useEffect(() => {
     let cancelled = false;
+    let over = false;
     let iceSettings = null;
     let peer = null;
     let pendingSignals = [];
@@ -45,6 +51,8 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
         token: tokenRef.current,
       }),
     });
+
+    const retry = createSocketRetry(socket);
 
     const report = (state, route = null) => {
       socket.emit('video_state', { assessment_id: assessmentId, state, route });
@@ -122,6 +130,7 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
     };
 
     socket.on('connect', async () => {
+      retry.connected();
       setConnected(true);
       setError(null);
       // Settings come first, so the candidate's offer never waits for them.
@@ -160,30 +169,52 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
       setVideo({ state: 'idle', route: null });
     });
 
+    socket.on('assessment_ended', () => {
+      over = true;
+      offerSerial += 1;
+      destroyPeer();
+      setCandidatePresent(false);
+      setVideo({ state: 'idle', route: null });
+      setError(null);
+      setEnded(true);
+      socket.disconnect();
+    });
+
     socket.on('error', (data) => {
       setError(data?.message || 'The monitoring service reported a connection error.');
     });
 
     socket.on('connect_error', () => {
       setConnected(false);
+      if (retry.refused() >= MAX_REFUSALS) {
+        retry.stop();
+        setError('This session has ended, or you no longer have access to it. Close this window and check the list.');
+        return;
+      }
       setError('Unable to reach the live monitoring service. Retrying automatically.');
     });
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason) => {
       offerSerial += 1;
       setConnected(false);
       destroyPeer();
       setVideo({ state: 'idle', route: null });
+      // The server closes a socket only when the same person opened a newer monitor.
+      if (reason === 'io server disconnect' && !over) {
+        setError('You opened this monitor in another window, so the video moved there.');
+      }
     });
 
     return () => {
       cancelled = true;
+      retry.stop();
       destroyPeer();
       socket.disconnect();
     };
   }, [assessmentId, user?.id]);
 
   let streamLabel = candidatePresent ? 'Candidate connected; waiting for video' : 'Waiting for candidate';
+  if (ended) streamLabel = 'Assessment submitted';
   if (video.state === 'connecting') streamLabel = 'Connecting video';
   if (video.state === 'failed') streamLabel = 'Video connection failed';
   if (video.state === 'connected') {
@@ -206,7 +237,7 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-blue-300">Authorized live view</p>
             <DialogTitle className="mt-1 text-lg text-white sm:text-xl">Candidate monitor</DialogTitle>
             <DialogDescription className="mt-1 text-slate-400">
-              Assessment #{assessmentId} · Use integrity events as review signals, not automatic conclusions.
+              {candidateName ? `${candidateName} · ` : ''}Assessment #{assessmentId} · Use integrity events as review signals, not automatic conclusions.
             </DialogDescription>
           </div>
         </DialogHeader>
@@ -214,12 +245,12 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6">
           <div className="mb-4 flex flex-wrap gap-2" aria-live="polite">
             <div className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium ${
-              connected
+              connected || ended
                 ? 'border-emerald-800 bg-emerald-950/60 text-emerald-300'
                 : 'border-red-800 bg-red-950/60 text-red-300'
             }`}>
-              {connected ? <Wifi className="h-3.5 w-3.5" aria-hidden="true" /> : <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />}
-              {connected ? 'Service connected' : 'Service reconnecting'}
+              {connected || ended ? <Wifi className="h-3.5 w-3.5" aria-hidden="true" /> : <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />}
+              {ended ? 'Session ended' : connected ? 'Service connected' : 'Service reconnecting'}
             </div>
             <div className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-medium ${chipStyle}`}>
               {waitingForVideo
@@ -238,7 +269,15 @@ const ProctorMonitor = ({ assessmentId, onClose }) => {
               </div>
             ) : null}
 
-            {!error && !hasActiveStream ? (
+            {ended ? (
+              <div className="px-6 text-center" role="status">
+                <CheckCircle2 className="mx-auto h-7 w-7 text-emerald-300" aria-hidden="true" />
+                <p className="mt-4 text-sm font-medium text-slate-200">The candidate has submitted the assessment</p>
+                <p className="mt-1 text-sm text-slate-400">Close this window to review the integrity events and record a verdict.</p>
+              </div>
+            ) : null}
+
+            {!error && !hasActiveStream && !ended ? (
               <div className="px-6 text-center" aria-live="polite">
                 <Loader2 className="mx-auto h-7 w-7 animate-spin text-blue-300 motion-reduce:animate-none" aria-hidden="true" />
                 <p className="mt-4 text-sm font-medium text-slate-200">

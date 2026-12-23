@@ -6,6 +6,7 @@ import { Label } from '../../ui/label';
 import { TabsContent } from '../../ui/tabs';
 import ListSearch from '../../workspace/ListSearch';
 import Pager from '../../workspace/Pager';
+import { formatLocalDate } from '../../../lib/datetime';
 import { AlertTriangle, Check, CheckCircle2, Edit, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 
 const AbsenceTab = ({
@@ -145,7 +146,7 @@ const AbsenceTab = ({
                           ))}
                           {candidate.created_at ? (
                             <span className="text-xs text-muted-foreground">
-                              Imported {new Date(candidate.created_at).toLocaleDateString()}
+                              Imported {formatLocalDate(candidate.created_at)}
                             </span>
                           ) : null}
                         </div>

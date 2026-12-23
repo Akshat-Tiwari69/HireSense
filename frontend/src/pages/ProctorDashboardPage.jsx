@@ -30,6 +30,8 @@ import WorkspaceShell from '../components/workspace/WorkspaceShell';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../hooks/use-toast';
 import usePagedList, { useUrlTab } from '../hooks/usePagedList';
+import { useVisibleRefresh } from '../hooks/useVisibleRefresh';
+import { browserTimeZone, formatLocalDateTime } from '../lib/datetime';
 import { describeRulesAcceptance, describeSectionScores } from '../lib/assessment';
 import { formatEventType, verdictInfo } from '../lib/integrity';
 import { api } from '../services/api';
@@ -63,9 +65,7 @@ const SectionScoreCell = ({ section }) => (
 );
 
 const formatDateTime = (value) => {
-  if (!value) return 'Not available';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'Not available' : date.toLocaleString();
+  return formatLocalDateTime(value, { withYear: true }) || 'Not available';
 };
 
 const severityClassName = (severity) => {
@@ -98,9 +98,10 @@ const ProctorDashboardPage = () => {
   const [loadingViolations, setLoadingViolations] = useState(false);
   // undefined until the event log loads; null when no acceptance was recorded.
   const [selectedRulesAcceptance, setSelectedRulesAcceptance] = useState(undefined);
+  const [reviewedName, setReviewedName] = useState('');
   // The session whose event log is open: its status and verdict, once loaded.
   const [selectedSession, setSelectedSession] = useState(null);
-  const [monitoringAssessmentId, setMonitoringAssessmentId] = useState(null);
+  const [monitored, setMonitored] = useState(null);
 
   // The tabs share one search; each list has a page of its own.
   const [tab, setTab] = useUrlTab('tab', TABS, { keepOthers: true });
@@ -124,7 +125,9 @@ const ProctorDashboardPage = () => {
 
   const loadStats = useCallback(async ({ silent = false } = {}) => {
     try {
-      const { data: dashboard } = await api.get('/api/proctor/dashboard-stats');
+      const { data: dashboard } = await api.get('/api/proctor/dashboard-stats', {
+        params: { time_zone: browserTimeZone() },
+      });
       setStats({
         scheduled_count: dashboard.scheduled_today || 0,
         active_count: dashboard.active_assessments || 0,
@@ -156,20 +159,7 @@ const ProctorDashboardPage = () => {
     loadStats();
   }, [loadStats]);
 
-  useEffect(() => {
-    if (!autoRefresh) return undefined;
-
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') refresh({ silent: true });
-    };
-    const interval = setInterval(refreshWhenVisible, 30000);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-
-    return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
-    };
-  }, [autoRefresh, refresh]);
+  useVisibleRefresh(() => refresh({ silent: true }), autoRefresh);
 
   const isAssignedToCurrentProctor = useCallback((assessment) => (
     currentProctorId !== null && Number(assessment?.proctor_id) === currentProctorId
@@ -236,6 +226,7 @@ const ProctorDashboardPage = () => {
     setSelectedViolations([]);
     setSelectedRulesAcceptance(undefined);
     setSelectedSession(null);
+    setReviewedName(assessment.candidate_name || '');
 
     try {
       const response = await api.get(`/api/proctor/assessments/${assessmentId}/violations`);
@@ -271,7 +262,7 @@ const ProctorDashboardPage = () => {
       });
       return;
     }
-    setMonitoringAssessmentId(assessment.assessment_id);
+    setMonitored(assessment);
   };
 
   const handleLogout = () => {
@@ -607,6 +598,7 @@ const ProctorDashboardPage = () => {
           <DialogHeader>
             <DialogTitle>Integrity event log</DialogTitle>
             <DialogDescription>
+              {reviewedName ? <span className="block font-medium text-slate-900">{reviewedName}</span> : null}
               Automated signals require human review and should not be treated as standalone evidence.
             </DialogDescription>
           </DialogHeader>
@@ -682,10 +674,14 @@ const ProctorDashboardPage = () => {
         </DialogContent>
       </Dialog>
 
-      {monitoringAssessmentId ? (
+      {monitored ? (
         <ProctorMonitor
-          assessmentId={monitoringAssessmentId}
-          onClose={() => setMonitoringAssessmentId(null)}
+          assessmentId={monitored.assessment_id}
+          candidateName={monitored.candidate_name}
+          onClose={() => {
+            setMonitored(null);
+            refresh({ silent: true });
+          }}
         />
       ) : null}
     </WorkspaceShell>

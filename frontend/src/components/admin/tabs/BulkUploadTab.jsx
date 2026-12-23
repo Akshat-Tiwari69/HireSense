@@ -9,6 +9,7 @@ import { TabsContent } from '../../ui/tabs';
 import {
   AlertTriangle, CheckCircle2, Clock, FileArchive, Loader2, RotateCcw, Upload, X, XCircle,
 } from 'lucide-react';
+import { formatFileSize } from '../../../lib/utils';
 import { api } from '../../../services/api';
 import { useToast } from '../../../hooks/use-toast';
 import { isAbortError, retryTask, waitForTask } from '../../../lib/tasks';
@@ -407,7 +408,7 @@ const BulkUploadTab = ({
                     <div className="flex flex-col gap-3 rounded-lg border bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0">
                         <p className="truncate font-medium text-foreground">{bulkFile.name}</p>
-                        <p className="mt-1 text-xs text-muted-foreground">{(bulkFile.size / (1024 * 1024)).toFixed(2)} MB</p>
+                        <p className="mt-1 text-xs text-muted-foreground">{formatFileSize(bulkFile.size)}</p>
                       </div>
                       <Button
                         type="button"

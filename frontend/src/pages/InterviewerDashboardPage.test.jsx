@@ -316,4 +316,35 @@ describe('InterviewerDashboardPage for recruiters and sector admins', () => {
     ));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
+
+  it('rejects someone only after a confirmation', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    api.get.mockImplementation((url) => Promise.resolve(candidateAnswer(url)));
+    api.post.mockResolvedValue({ data: { data: { email_sent: true } } });
+    renderPage();
+    const [reject] = await screen.findAllByRole('button', { name: 'Reject Grace Candidate' });
+
+    fireEvent.click(reject);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Reject Grace Candidate?'));
+    expect(api.post).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(reject);
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      '/api/interviewer/candidates/12/reject', expect.anything(),
+    ));
+    confirm.mockRestore();
+  });
+
+  it('picks up changes made by others while the page is open', async () => {
+    let rows = [applications[2]];
+    api.get.mockImplementation((url) => Promise.resolve(candidateAnswer(url, rows)));
+    renderPage();
+    await screen.findAllByText('Grace Candidate');
+
+    rows = applications;
+    fireEvent(document, new Event('visibilitychange'));
+
+    expect((await screen.findAllByText('Ada Candidate')).length).toBeGreaterThan(0);
+  });
 });

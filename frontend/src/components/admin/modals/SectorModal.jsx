@@ -15,6 +15,8 @@ const SectorModal = ({
   enhancingSector,
   setEnhancingSector,
   handleSaveSector,
+  editing = false,
+  handleDeleteSector,
 }) => {
   const { toast } = useToast();
 
@@ -44,7 +46,7 @@ const SectorModal = ({
     <Dialog open={sectorModalOpen} onOpenChange={setSectorModalOpen}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Create sector</DialogTitle>
+          <DialogTitle>{editing ? 'Edit sector' : 'Create sector'}</DialogTitle>
           <DialogDescription>Group related roles and define the email alias used by that hiring team.</DialogDescription>
         </DialogHeader>
 
@@ -93,8 +95,18 @@ const SectorModal = ({
           </div>
 
           <DialogFooter className="border-t pt-5">
+            {editing ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleDeleteSector}
+                className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 sm:mr-auto"
+              >
+                Delete sector
+              </Button>
+            ) : null}
             <Button type="button" variant="outline" onClick={() => setSectorModalOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={!sectorForm.name.trim()}>Create sector</Button>
+            <Button type="submit" disabled={!sectorForm.name.trim()}>{editing ? 'Save sector' : 'Create sector'}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

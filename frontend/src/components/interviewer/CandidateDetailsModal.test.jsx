@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import CandidateDetailsModal from './CandidateDetailsModal';
@@ -257,5 +257,36 @@ describe('CandidateDetailsModal', () => {
     );
 
     expect(screen.queryByRole('region', { name: 'Other applications' })).not.toBeInTheDocument();
+  });
+
+  it('asks for a rationale and a confirmation before a final decision', () => {
+    const onFinalDecision = vi.fn();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(
+      <CandidateDetailsModal
+        open
+        onOpenChange={vi.fn()}
+        selectedCandidate={{ id: 7, name: 'Ada Candidate', status: 'Completed', pros: [], cons: [] }}
+        assessmentDetails={{ overall_score: 80 }}
+        decisionLoading={false}
+        onDownloadResume={vi.fn()}
+        onFinalDecision={onFinalDecision}
+      />,
+    );
+    const hire = screen.getByRole('button', { name: 'Hire candidate' });
+
+    fireEvent.click(hire);
+    expect(screen.getByRole('alert')).toHaveTextContent('Write a short rationale');
+    expect(confirm).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Reviewer rationale/), { target: { value: ' Clear SQL. ' } });
+    fireEvent.click(hire);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Hire Ada Candidate?'));
+    expect(onFinalDecision).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'No hire' }));
+    expect(onFinalDecision).toHaveBeenCalledWith('no-hire', 'Clear SQL.', null);
+    confirm.mockRestore();
   });
 });

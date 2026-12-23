@@ -7,6 +7,7 @@ import { TabsContent } from '../../ui/tabs';
 import ListFilter from '../../workspace/ListFilter';
 import ListSearch from '../../workspace/ListSearch';
 import Pager from '../../workspace/Pager';
+import { formatLocalDateTime } from '../../../lib/datetime';
 import StatusBadge from '../../workspace/StatusBadge';
 import {
   Briefcase,
@@ -26,6 +27,14 @@ const scoreClassName = (score) => {
   if (score >= 50) return 'text-amber-700';
   return 'text-red-700';
 };
+
+// Screening an application gives one overall score; only role matching scores the
+// parts, and both stay 0 until then.
+const partScore = (candidate, score) => (
+  !candidate.skill_match_score && !candidate.experience_match_score && candidate.match_score > 0
+    ? <span className="text-muted-foreground">Not scored</span>
+    : `${score}%`
+);
 
 const STATUS_OPTIONS = [
   ['all', 'All statuses'],
@@ -60,7 +69,7 @@ const JobPostingsTab = ({
   selectedJobForCandidates,
   selectedJobTitle = null,
   jobCandidates,
-  setSectorModalOpen,
+  openSector,
   openCreateJob,
   openEditJob,
   handleDeleteJob,
@@ -68,7 +77,7 @@ const JobPostingsTab = ({
   handleReviewCandidateMatch,
   reviewingMatch,
 }) => {
-  const canManageSectors = typeof setSectorModalOpen === 'function';
+  const canManageSectors = typeof openSector === 'function';
   const matchesRef = useRef(null);
 
   // The matches open below the list, so bring them into view.
@@ -90,7 +99,7 @@ const JobPostingsTab = ({
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
             {canManageSectors ? (
-              <Button type="button" variant="outline" onClick={() => setSectorModalOpen(true)}>
+              <Button type="button" variant="outline" onClick={() => openSector()}>
                 <Plus />
                 Add sector
               </Button>
@@ -108,10 +117,17 @@ const JobPostingsTab = ({
               <p className="mb-3 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Sectors</p>
               <div className="flex flex-wrap gap-2">
                 {sectors.map((sector) => (
-                  <Badge key={sector.id} variant="outline" className="border-slate-200 bg-card text-slate-700">
+                  <button
+                    key={sector.id}
+                    type="button"
+                    onClick={() => openSector(sector)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-card px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span className="sr-only">Edit sector </span>
                     {sector.name}
-                    {sector.email_alias ? <span className="ml-1 text-muted-foreground">· {sector.email_alias}</span> : null}
-                  </Badge>
+                    {sector.email_alias ? <span className="text-muted-foreground">· {sector.email_alias}</span> : null}
+                    <Edit className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                  </button>
                 ))}
               </div>
             </div>
@@ -341,8 +357,8 @@ const JobPostingsTab = ({
                           <TableCell className={`font-semibold tabular-nums ${scoreClassName(candidate.match_score)}`}>
                             {candidate.match_score}%
                           </TableCell>
-                          <TableCell className="tabular-nums text-foreground">{candidate.skill_match_score}%</TableCell>
-                          <TableCell className="tabular-nums text-foreground">{candidate.experience_match_score}%</TableCell>
+                          <TableCell className="tabular-nums text-foreground">{partScore(candidate, candidate.skill_match_score)}</TableCell>
+                          <TableCell className="tabular-nums text-foreground">{partScore(candidate, candidate.experience_match_score)}</TableCell>
                           <TableCell className="max-w-[280px] truncate text-xs text-muted-foreground" title={candidate.ai_reasoning}>
                             {candidate.ai_reasoning || 'Not available'}
                           </TableCell>
@@ -350,7 +366,7 @@ const JobPostingsTab = ({
                             <StatusBadge status={candidate.status || 'auto_matched'} />
                             <p className="mt-1 text-xs text-muted-foreground">
                               {candidate.reviewed_at
-                                ? `Reviewed ${new Date(candidate.reviewed_at).toLocaleString()}`
+                                ? `Reviewed ${formatLocalDateTime(candidate.reviewed_at, { withYear: true })}`
                                 : 'Awaiting review'}
                             </p>
                           </TableCell>

@@ -1049,7 +1049,6 @@ def make_final_decision(assessment_id):
                 candidate_email=result['candidate_email'],
                 candidate_name=result['candidate_name'],
                 decision=normalized_decision,
-                rationale=result['final_rationale'],
                 next_steps=next_steps.strip() if next_steps else None,
                 scores=scores,
                 job_title=_application_job_title(result['candidate_id']),

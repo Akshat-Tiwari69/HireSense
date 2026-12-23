@@ -173,11 +173,7 @@ def record_final_decision(assessment_id, decision, rationale=None, actor_id=None
                 technical_score,
                 psychometric_score,
             )
-            final_rationale = (
-                rationale
-                or row[3]
-                or "Decision made after assessment review"
-            )
+            final_rationale = rationale or row[3]
             should_notify = (
                 row[5] != decision_label or row[8] != candidate_status
             )

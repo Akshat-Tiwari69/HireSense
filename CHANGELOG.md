@@ -126,9 +126,25 @@ versioned; its history is in the merged pull requests.
 - Starting an assessment from two tabs at once could store a different question
   set than one tab showed, so its answers were refused or mis-scored. The first
   stored set is kept and served to every start.
+- A candidate whose network changes mid-assessment gets the live camera back: the
+  newest connection takes over from the dead one, and a refused page tries again.
+- The proctor's live view says who it shows and when the candidate has submitted,
+  instead of waiting for a camera that will not return.
+- A reopened assessment goes on after the last answered question and keeps the count
+  of recorded events.
+- Proctoring in dim light no longer reports a second face that is not there.
+- Hiring and rejecting ask for confirmation, a final decision needs a rationale, and
+  staff dashboards pick up each other's changes without a reload.
+- "Today" on the proctor's dashboard follows the proctor's own time zone.
+- Super admins can edit and delete sectors, and the nightly demo reset removes
+  sectors that visitors added.
+- Small files show their size in KB instead of "0.00 MB".
 
 ### Security
 
+- The reviewer's internal rationale is no longer emailed to the candidate.
+- The public demo no longer shows visitors' IP addresses and browsers, or the emails
+  of staff who are not demo accounts.
 - A refused request shows only messages written for people. Text from Python or a
   library, which could name a file or a query, is logged instead.
 - Error output from a coding answer is tidied in one pass. A crafted answer could

@@ -7,6 +7,7 @@ import { Label } from '../../ui/label';
 import { TabsContent } from '../../ui/tabs';
 import ListSearch from '../../workspace/ListSearch';
 import Pager from '../../workspace/Pager';
+import { formatLocalDate } from '../../../lib/datetime';
 import StatusBadge from '../../workspace/StatusBadge';
 import {
   BookOpen,
@@ -199,7 +200,7 @@ const QuestionBankTab = ({
                           <p className="mt-2 text-sm text-slate-700">{describeUse(questionBank)}</p>
                           <p className="mt-2 text-xs text-muted-foreground">
                             Uploaded by {questionBank.uploaded_by || 'Unknown'}
-                            {questionBank.created_at ? ` · ${new Date(questionBank.created_at).toLocaleDateString()}` : ''}
+                            {questionBank.created_at ? ` · ${formatLocalDate(questionBank.created_at)}` : ''}
                             {questionBank.tags ? ` · ${questionBank.tags}` : ''}
                           </p>
                         </div>

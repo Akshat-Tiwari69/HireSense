@@ -28,7 +28,9 @@ vi.mock('socket.io-client', () => ({
           callback(null, harness.iceAnswer);
         },
       }),
-      disconnect: () => {},
+      active: true,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
       fire: (event, payload) => handlers[event]?.(payload),
       sent: (event) => socket.emitted.filter(([name]) => name === event).map(([, payload]) => payload),
     };
@@ -258,5 +260,52 @@ describe('useProctorStream', () => {
     expect(peer.options.config).toEqual({ iceServers: [], iceTransportPolicy: 'all' });
     await announce(socket, { viewer: 'viewer-2' });
     expect(socket.sent('get_ice_servers')).toHaveLength(2);
+  });
+
+  it('asks again when the server refused the socket, and stops when the page closes', async () => {
+    const { hook, socket } = await start();
+    vi.useFakeTimers();
+    // A lost network: the browser retries on its own.
+    act(() => socket.fire('disconnect', 'transport close'));
+    expect(hook.result.current.connectionError).toMatch(/Reconnecting automatically/);
+    act(() => socket.fire('connect_error', new Error('websocket error')));
+    vi.advanceTimersByTime(60_000);
+    expect(socket.connect).not.toHaveBeenCalled();
+
+    // A refusal: only the page can try again.
+    socket.active = false;
+    for (const [delay, calls] of [[2000, 1], [5000, 2], [10_000, 3], [20_000, 4], [30_000, 5], [30_000, 6]]) {
+      act(() => socket.fire('connect_error', new Error('refused')));
+      vi.advanceTimersByTime(delay - 1);
+      expect(socket.connect).toHaveBeenCalledTimes(calls - 1);
+      vi.advanceTimersByTime(1);
+      expect(socket.connect).toHaveBeenCalledTimes(calls);
+    }
+
+    act(() => socket.fire('connect_error', new Error('refused')));
+    hook.unmount();
+    vi.advanceTimersByTime(60_000);
+    expect(socket.connect).toHaveBeenCalledTimes(6);
+  });
+
+  it('joins again with the same camera after the connection returns', async () => {
+    const { hook, socket } = await start();
+    act(() => socket.fire('disconnect', 'ping timeout'));
+    expect(hook.result.current.isStreaming).toBe(false);
+
+    await act(async () => socket.fire('connect'));
+    await act(async () => socket.fire('joined', { assessment_id: 21 }));
+
+    expect(socket.sent('join_as_candidate')).toHaveLength(2);
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.connectionError).toBeNull();
+    expect(hook.result.current.isStreaming).toBe(true);
+  });
+
+  it('says so when a newer window took over', async () => {
+    const { hook, socket } = await start();
+    act(() => socket.fire('disconnect', 'io server disconnect'));
+    expect(hook.result.current.connectionError).toMatch(/window where you last opened/);
+    expect(socket.connect).not.toHaveBeenCalled();
   });
 });

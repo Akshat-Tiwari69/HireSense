@@ -25,7 +25,7 @@ const renderTab = (overrides = {}) => {
       status: 'confirmed',
       reviewed_at: '2026-07-16T10:00:00Z',
     }],
-    setSectorModalOpen: vi.fn(),
+    openSector: vi.fn(),
     openCreateJob: vi.fn(),
     openEditJob: vi.fn(),
     handleDeleteJob: vi.fn(),
@@ -98,11 +98,12 @@ describe('JobPostingsTab scope', () => {
     const props = renderTab({ sectors, list: pagedList(jobPostings), selectedJobForCandidates: null });
 
     expect(screen.getByText('Open roles')).toBeInTheDocument();
-    expect(screen.getByText('Sales')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Add sector' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create role' }));
 
-    expect(props.setSectorModalOpen).toHaveBeenCalledWith(true);
+    expect(props.openSector).toHaveBeenLastCalledWith();
+    fireEvent.click(screen.getByRole('button', { name: /^Edit sector\s*Sales/ }));
+    expect(props.openSector).toHaveBeenLastCalledWith(sectors[1]);
     expect(props.openCreateJob).toHaveBeenCalledTimes(1);
   });
 
@@ -111,7 +112,7 @@ describe('JobPostingsTab scope', () => {
       sectors,
       list: pagedList(jobPostings),
       sectorName: 'Engineering',
-      setSectorModalOpen: undefined,
+      openSector: undefined,
       selectedJobForCandidates: null,
     });
 

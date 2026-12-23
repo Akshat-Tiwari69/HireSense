@@ -8,6 +8,7 @@ import {
 import { useToast } from '../hooks/use-toast';
 import useJobPostings from '../hooks/useJobPostings';
 import usePagedList, { useUrlTab } from '../hooks/usePagedList';
+import { useVisibleRefresh } from '../hooks/useVisibleRefresh';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { runTask } from '../lib/tasks';
 import { api } from '../services/api';
@@ -99,6 +100,7 @@ const AdminDashboardPage = () => {
   const [dbStats, setDbStats] = useState(null);
   const [sectors, setSectors] = useState([]);
   const [sectorModalOpen, setSectorModalOpen] = useState(false);
+  const [editingSector, setEditingSector] = useState(null);
   const [sectorForm, setSectorForm] = useState({ name: '', description: '', email_alias: '' });
   const [matchingCandidate, setMatchingCandidate] = useState(null);
   const [analytics, setAnalytics] = useState({ candidates: {}, assessments: {} });
@@ -142,7 +144,7 @@ const AdminDashboardPage = () => {
   const [qbReviewId, setQbReviewId] = useState(null);
 
   // The counts above the tabs, and the sectors the forms offer.
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async ({ silent = false } = {}) => {
     try {
       const [statsRes, sectorsRes] = await Promise.all([
         api.get('/api/admin/db/stats'),
@@ -151,7 +153,7 @@ const AdminDashboardPage = () => {
       setDbStats(statsRes.data.data || {});
       if (sectorsRes) setSectors(sectorsRes.data.data || []);
     } catch (err) {
-      handleLoadError('Failed to load admin data')(err);
+      if (!silent) handleLoadError('Failed to load admin data')(err);
     } finally {
       setLoading(false);
     }
@@ -161,6 +163,12 @@ const AdminDashboardPage = () => {
   useEffect(() => {
     loadOverview();
   }, [loadOverview]);
+
+  // Other people change these too: the counts, and the open list without a spinner.
+  useVisibleRefresh(() => Promise.all([
+    loadOverview({ silent: true }),
+    listsByTab[tab]?.reload({ silent: true }),
+  ]));
 
   // After a change: the counts, and the open list without a spinner.
   const refreshRecords = () => Promise.all([loadOverview(), listsByTab[tab]?.reload({ silent: true })]);
@@ -397,15 +405,38 @@ const AdminDashboardPage = () => {
     }
   };
 
+  // Opens the form for a new sector, or filled in with the one to change.
+  const openSector = (sector = null) => {
+    setEditingSector(sector);
+    setSectorForm({
+      name: sector?.name || '',
+      description: sector?.description || '',
+      email_alias: sector?.email_alias || '',
+    });
+    setSectorModalOpen(true);
+  };
+
   const handleSaveSector = async () => {
     try {
-      await api.post('/api/jobs/sectors', sectorForm);
-      toast({ title: 'Success', description: 'Sector created successfully' });
+      if (editingSector) await api.put(`/api/jobs/sectors/${editingSector.id}`, sectorForm);
+      else await api.post('/api/jobs/sectors', sectorForm);
+      toast({ title: 'Success', description: editingSector ? 'Sector saved' : 'Sector created successfully' });
       setSectorModalOpen(false);
-      setSectorForm({ name: '', description: '', email_alias: '' });
       fetchSectors();
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Error', description: err?.response?.data?.message || 'Failed to create sector' });
+      toast({ variant: 'destructive', title: 'Error', description: err?.response?.data?.message || 'Failed to save the sector' });
+    }
+  };
+
+  const handleDeleteSector = async () => {
+    if (!window.confirm(`Delete the sector ${editingSector.name}? This cannot be undone.`)) return;
+    try {
+      await api.delete(`/api/jobs/sectors/${editingSector.id}`);
+      toast({ title: 'Success', description: 'Sector deleted' });
+      setSectorModalOpen(false);
+      fetchSectors();
+    } catch (err) {
+      toast({ variant: 'destructive', title: 'Not deleted', description: err?.response?.data?.message || 'Failed to delete the sector' });
     }
   };
 
@@ -428,7 +459,7 @@ const AdminDashboardPage = () => {
       toast({
         title: 'AI Matching Complete',
         description: best
-          ? `${matches.length} suggested ${matches.length === 1 ? 'role' : 'roles'}. Best: ${best.job_title} (${best.match_score}%). Review them under Job postings.`
+          ? `${matches.length} suggested ${matches.length === 1 ? 'role' : 'roles'}. Best: ${best.job_title} (${best.match_score}%). Review them on the Roles tab.`
           : 'No open role is a close match.',
       });
       refreshRecords();
@@ -559,7 +590,7 @@ const AdminDashboardPage = () => {
             selectedJobForCandidates={jobs.selectedJobForCandidates}
             selectedJobTitle={jobs.selectedJobTitle}
             jobCandidates={jobs.jobCandidates}
-            setSectorModalOpen={setSectorModalOpen}
+            openSector={openSector}
             openCreateJob={jobs.openCreateJob}
             openEditJob={jobs.openEditJob}
             handleDeleteJob={jobs.handleDeleteJob}
@@ -664,6 +695,8 @@ const AdminDashboardPage = () => {
         enhancingSector={enhancingSector}
         setEnhancingSector={setEnhancingSector}
         handleSaveSector={handleSaveSector}
+        editing={Boolean(editingSector)}
+        handleDeleteSector={handleDeleteSector}
       />
     </WorkspaceShell>
   );

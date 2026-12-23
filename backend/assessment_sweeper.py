@@ -23,6 +23,7 @@ from assessment_db import (
     find_overdue_assessment_ids,
     void_unanswered_assessment,
 )
+from websocket_server import announce_assessment_ended
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ def sweep_overdue_assessments() -> int:
         except Exception:
             logger.exception("[SWEEP] Failed to finalize assessment %s", assessment_id)
         else:
+            announce_assessment_ended(assessment_id)
             closed += 1
     if closed:
         logger.info("[SWEEP] Closed %s abandoned assessment(s)", closed)

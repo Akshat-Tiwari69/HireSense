@@ -80,11 +80,31 @@ test('two servers serve one live proctoring session', async ({ browser, request 
     await expect(candidate.getByText('Staff are viewing your camera live.')).toBeHidden();
   }
 
-  // When the candidate goes, the proctor is told.
+  // The server still holds the first page's socket when the candidate opens the link
+  // again, as it does after a change of network: the newest page gets the place.
   await watch.click();
   await expect(monitor.getByText(/^Video connected/)).toBeVisible({ timeout: 30_000 });
+  await expect(monitor.getByText(name)).toBeVisible();
+  const reopened = await candidate.context().newPage();
+  checks.push(watchForErrors(reopened, 'reopened candidate'));
+  await reopened.goto(link);
+  await expect(reopened.getByText('Staff are viewing your camera live.')).toBeVisible({ timeout: 30_000 });
+  await expect(monitor.getByText(/^Video connected/)).toBeVisible({ timeout: 30_000 });
+  await expect(candidate.getByText(/window where you last opened this assessment/)).toBeVisible();
+
+  // When the candidate goes, the proctor is told, and again when they come back.
   await candidate.close();
+  await reopened.close();
   await expect(monitor.getByText('Waiting for candidate')).toBeVisible();
+  const last = await (await browser.newContext({ permissions: ['camera'] })).newPage();
+  checks.push(watchForErrors(last, 'returning candidate'));
+  await last.goto(link);
+  await expect(monitor.getByText(/^Video connected/)).toBeVisible({ timeout: 30_000 });
+
+  // Submitting ends the monitor instead of leaving it waiting.
+  await last.getByRole('banner').getByRole('button', { name: 'Submit' }).click();
+  await last.getByRole('button', { name: 'Submit assessment' }).click();
+  await expect(monitor.getByText('The candidate has submitted the assessment')).toBeVisible();
 
   for (const check of checks) check();
 });

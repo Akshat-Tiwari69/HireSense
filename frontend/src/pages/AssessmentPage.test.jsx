@@ -583,6 +583,18 @@ describe('AssessmentPage', () => {
       expect(violationPosts()[0][1]).toEqual(expect.objectContaining({ violation_type: 'tab_hidden', severity: 'medium' }));
     });
 
+    it('continues after the last answer when reopened, with the recorded events still counted', async () => {
+      const answers = twoOfEach();
+      serverAnswers({
+        ...answers, is_resume: true, proctoring_enabled: true, recorded_events: 2,
+        saved_mcq_answers: { [answers.mcq_questions[0].id]: 'A' },
+      });
+      renderPage();
+
+      expect(await screen.findByRole('radiogroup', { name: 'Answers for question 2' })).toBeInTheDocument();
+      expect(screen.getByText('Session events recorded: 2')).toBeInTheDocument();
+    });
+
     it('submits on its own when the server says the time is up', async () => {
       serverAnswers(twoOfEach());
       renderPage();
@@ -592,6 +604,7 @@ describe('AssessmentPage', () => {
       document.dispatchEvent(new Event('visibilitychange'));
 
       expect(await screen.findByRole('heading', { name: 'Assessment submitted' })).toBeInTheDocument();
+      expect(screen.getByText(/Time ran out, so your saved answers were submitted/)).toBeInTheDocument();
       expect(api.get).toHaveBeenCalledWith('/api/interviewee/assessment/99/remaining-time');
       expect(api.post).toHaveBeenCalledWith(COMPLETE_URL);
     });

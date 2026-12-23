@@ -11,6 +11,7 @@ import logging
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import RealDictCursor
 
+from demo_mode import DEMO_EMAIL_DOMAIN, HIDDEN_IN_DEMO, demo_mode_enabled, shown_ip_address, shown_staff_email
 from listing import like_pattern
 from permissions import require_permission
 from datetime_utils import parse_client_datetime
@@ -87,6 +88,10 @@ def _entry_view(row):
     details = dict(entry.get('details') or {})
     entry['user_agent'] = details.pop('user_agent', None)
     entry['details'] = details or None
+    if entry['user_agent'] and demo_mode_enabled():
+        entry['user_agent'] = HIDDEN_IN_DEMO
+    entry['ip_address'] = shown_ip_address(entry.get('ip_address'))
+    entry['user_email'] = shown_staff_email(entry.get('user_email'))
     if entry.get('created_at'):
         entry['created_at'] = entry['created_at'].isoformat()
     return entry
@@ -98,6 +103,10 @@ def fetch_entries(cursor, query):
     if query['actor']:
         clauses.append('user_email ILIKE %s')
         params.append(like_pattern(query['actor']))
+        if demo_mode_enabled():
+            # Searching must not confirm an email that the entries hide.
+            clauses.append('user_email ILIKE %s')
+            params.append(f'%{DEMO_EMAIL_DOMAIN}')
     for column in ('action', 'entity_type', 'entity_id'):
         if query[column] is not None:
             clauses.append(f'{column} = %s')

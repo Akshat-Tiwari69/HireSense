@@ -223,7 +223,8 @@ Privileged actions, newest first. Read-only: no route changes the trail.
 **Response:** `data.entries[]` (`id`, `created_at`, `user_id`, `user_email`,
 `action`, `entity_type`, `entity_id`, `details`, `ip_address`, `user_agent`),
 `data.next_before` (null on the last page), and the known `data.actions` and
-`data.entity_types` for filter menus.
+`data.entity_types` for filter menus. With `DEMO_MODE=true`, IP addresses, browsers
+and the emails of anyone but the demo's own accounts read "Hidden in the demo".
 
 ### Background tasks (admin)
 
@@ -390,13 +391,13 @@ Only the reviewer assigned to the assessment may read it, never a candidate.
 POST /api/interviewer/assessments/:assessment_id/final-decision
 ```
 
-Record a hire or no-hire decision with optional rationale. Sends an email
-notification to the candidate.
+Record a hire or no-hire decision with optional rationale. Emails the decision
+and `next_steps` to the candidate; the rationale stays with staff.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `decision` | string | Yes | `hire` or `no-hire` |
-| `rationale` | string | No | Reasoning for the decision |
+| `rationale` | string | No | Reasoning for the decision, for staff only |
 | `next_steps` | string | No | Next steps communicated to candidate |
 
 ---
@@ -537,14 +538,14 @@ it is logged (`video_state`, below) and never recorded as a violation.
 | `GET` | `/api/proctor/completed-assessments` | Paged list of the current proctor's completed assessments of the last `days` (default 7) with scores. The same `q`; `sort`: `completed_at`, `name` |
 | `GET` | `/api/proctor/assessments/:assessment_id/violations` | Get all violations for an assessment, with `rules_acceptance`, `assessment_status`, `decision_recorded` and the current `verdict` |
 | `PUT` | `/api/proctor/assessments/:assessment_id/verdict` | Record the session verdict (below) |
-| `GET` | `/api/proctor/dashboard-stats` | Dashboard statistics scoped to the current proctor |
+| `GET` | `/api/proctor/dashboard-stats` | Dashboard statistics scoped to the current proctor. `time_zone`: the IANA zone whose midnight starts today |
 | `GET` | `/api/proctor/violations/:violation_id/screenshot` | Retrieve authorized violation evidence |
 | `GET` | `/api/proctor/violations/flagged` | Paged list of flagged violations. The same `q`; `sort`: `severity`, `timestamp` |
 | `GET` | `/api/proctor/violation-statistics` | Violation counts by type and severity over a period (`days`, default 30) |
 | `GET` | `/api/proctor/anomaly-detection` | Assessments whose violation counts or scores look unusual |
 | `GET` | `/api/proctor/quality-metrics` | Proctoring quality metrics |
 | `GET` | `/api/proctor/job-performance` | Scores and violation totals per job posting |
-| `GET` | `/api/proctor/shift-summary` | Today's assessments, scores, and violation totals for the current proctor |
+| `GET` | `/api/proctor/shift-summary` | Today's assessments, scores, and violation totals for the current proctor. `time_zone` as above |
 | `POST` | `/api/proctor/assign-assessment` | Claim an available assessment |
 
 ### Session verdict
@@ -579,7 +580,7 @@ already the same).
 | `GET` | `/api/jobs/sectors` | Public | List all sectors |
 | `POST` | `/api/jobs/sectors` | `super_admin` | Create a sector |
 | `PUT` | `/api/jobs/sectors/:sector_id` | `super_admin` | Update a sector |
-| `DELETE` | `/api/jobs/sectors/:sector_id` | `super_admin` | Delete a sector |
+| `DELETE` | `/api/jobs/sectors/:sector_id` | `super_admin` | Delete a sector; 409 while roles or candidates use it |
 
 ### Job postings
 

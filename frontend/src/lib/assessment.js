@@ -230,3 +230,38 @@ export const resolveAssessmentToken = (routeToken, storage = window.sessionStora
   }
   return storage.getItem('assessmentToken')?.trim() || '';
 };
+
+/**
+ * Where a reopened assessment continues: the last section the candidate worked in
+ * that still needs something, at the question after their last answer.
+ */
+export const resumePosition = ({
+  questions = [], scenarios = [], mcqAnswers = {}, psychometricAnswers = {},
+  hasCoding = false, codeStarted = false, codeSaved = false,
+}) => {
+  const place = (items, answers) => {
+    const answered = items.map(({ id }) => answers[id] !== undefined);
+    const last = answered.lastIndexOf(true);
+    const skipped = answered.indexOf(false);
+    return {
+      started: last !== -1,
+      done: skipped === -1,
+      index: Math.max(0, last < items.length - 1 ? last + 1 : (skipped === -1 ? last : skipped)),
+    };
+  };
+  const knowledge = place(questions, mcqAnswers);
+  const workstyle = place(scenarios, psychometricAnswers);
+  const sections = [
+    ...(questions.length ? [{ key: 'knowledge', ...knowledge }] : []),
+    ...(hasCoding ? [{ key: 'coding', started: codeStarted || codeSaved, done: codeSaved && !codeStarted }] : []),
+    ...(scenarios.length ? [{ key: 'workstyle', ...workstyle }] : []),
+  ];
+  const latest = sections.map(({ started }) => started).lastIndexOf(true);
+  const current = sections[latest] || sections[0];
+  const next = current?.done ? sections[latest + 1] : null;
+  return {
+    section: (next || current)?.key || 'knowledge',
+    mcqQuestion: knowledge.index,
+    workstyleQuestion: workstyle.index,
+  };
+};

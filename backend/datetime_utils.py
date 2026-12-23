@@ -2,7 +2,7 @@
 
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -49,6 +49,15 @@ def resolve_time_zone(name: str | None = None) -> ZoneInfo:
         _zone(name)
         or _zone(os.getenv("DEFAULT_TIME_ZONE", "").strip())
         or ZoneInfo(FALLBACK_TIME_ZONE)
+    )
+
+
+def day_bounds(time_zone: str | None = None, now: datetime | None = None) -> tuple[datetime, datetime]:
+    """Where the current day starts and ends in a time zone (see resolve_time_zone)."""
+    zone = resolve_time_zone(time_zone)
+    today = (now or datetime.now(timezone.utc)).astimezone(zone).date()
+    return tuple(
+        datetime.combine(day, time.min, tzinfo=zone) for day in (today, today + timedelta(days=1))
     )
 
 
