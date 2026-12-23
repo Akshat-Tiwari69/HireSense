@@ -222,8 +222,11 @@ def _run_child(request, limits):
     )
 
 
-def read_document(path, *, max_chars, include_tables=False, skip_blank=False):
+def read_document(path, *, max_chars, include_tables=False, skip_blank=False, wait_seconds=None):
     """Read a PDF or DOCX file's text in a limited child process.
+
+    ``wait_seconds`` is how long to wait for a free reader, by default long
+    enough for the ones before it to finish.
 
     Raises DocumentTextError when the file cannot be read within the limits.
     """
@@ -241,7 +244,9 @@ def read_document(path, *, max_chars, include_tables=False, skip_blank=False):
         'cpu_seconds': limits.cpu_seconds,
     }
     slots = _reader_slots(limits)
-    if not slots.acquire(timeout=limits.timeout_seconds * _SLOT_WAIT_FACTOR):
+    if wait_seconds is None:
+        wait_seconds = limits.timeout_seconds * _SLOT_WAIT_FACTOR
+    if not slots.acquire(timeout=wait_seconds):
         logger.warning('[DOCUMENT] No free reader slot; reporting busy')
         raise DocumentTextError('busy')
     try:

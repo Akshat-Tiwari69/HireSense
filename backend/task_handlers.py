@@ -118,6 +118,9 @@ def analyse_application(task):
         fill_name=bool(task.payload.get("fill_name")),
     ):
         raise TaskCancelled("The application was deleted.")
+    if task.payload.get("suggest_roles"):
+        # The applicant left the role to the team, so its suggestions come first.
+        enqueue("candidate_match", subject=("candidate", task.subject_id))
     return {
         "match_score": parsed.get("match_score"),
         "recommendation": analysis.get("recommendation") if analysis else None,

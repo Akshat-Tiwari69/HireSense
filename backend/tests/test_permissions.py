@@ -120,6 +120,7 @@ PUBLIC = {
     "GET /api/jobs/postings/<int:job_id>",
     "GET /api/jobs/sectors",
     "GET /api/privacy",
+    "POST /api/resume/read",
     "POST /api/resume/upload",
     "GET /api/sitemap.xml",
     # Signed by the email provider instead (test_webhook_routes.py).

@@ -43,8 +43,10 @@ ANALYSIS_SCHEMA = object_of(
 )
 SCORE_SCHEMA = object_of(reasoning=STRING, match_score=NUMBER)
 
-_EMAIL_RE = re.compile(r"(?i)(?<![\w.+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?![\w.-])")
+_EMAIL_RE = re.compile(r"(?i)(?<![\w.%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?![\w.-])")
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s().-]{7,}\d)(?!\d)")
+# "2018 - 2022" is a period, not a phone number.
+_YEARS_RE = re.compile(r"(?:19|20)\d{2}\D+(?:19|20)\d{2}")
 _EXPERIENCE_RE = re.compile(r"(?i)\b(\d{1,2}(?:\.\d+)?)\+?\s*(?:years?|yrs?)\b")
 _EDUCATION_TERMS = (
     "bachelor",
@@ -148,6 +150,14 @@ def _phone(value: Any) -> Optional[str]:
     if not 8 <= len(digits) <= 15:
         return None
     return f"+{digits}" if has_plus else digits
+
+
+def _first_phone(text: str) -> Optional[str]:
+    for match in _PHONE_RE.finditer(text):
+        number = None if _YEARS_RE.fullmatch(match.group(0)) else _phone(match.group(0))
+        if number:
+            return number
+    return None
 
 
 def _email(value: Any) -> Optional[str]:
@@ -390,7 +400,6 @@ and areas_for_improvement (up to 3 strings). Do not penalize unrelated skills.
     ) -> dict[str, Any]:
         text = _clean_text(resume_text, maximum=MAX_RESUME_CHARS)
         email_match = _EMAIL_RE.search(text)
-        phone_match = _PHONE_RE.search(text)
         experience_values = [float(value) for value in _EXPERIENCE_RE.findall(text)]
 
         education = None
@@ -404,7 +413,7 @@ and areas_for_improvement (up to 3 strings). Do not penalize unrelated skills.
         return {
             "name": find_name(text),
             "email": email_match.group(0).lower() if email_match else None,
-            "phone": _phone(phone_match.group(0)) if phone_match else None,
+            "phone": _first_phone(text),
             "skills": _skills_in_text(text, known_skills),
             "experience": _number(
                 max(experience_values, default=0), minimum=0, maximum=80
@@ -521,6 +530,11 @@ Return a JSON object with reasoning (one evidence-based sentence) and match_scor
         except Exception as exc:
             logger.warning("Resume AI scoring failed; retaining original score (%s)", type(exc).__name__)
             return original_score, None
+
+
+def local_resume_facts(resume_text: str) -> dict[str, Any]:
+    """The resume's contact details, skills and experience by fixed rules, without the AI."""
+    return ResumeAnalyzer()._fallback_extract_resume_data(resume_text)
 
 
 def analyze_resume(

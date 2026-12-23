@@ -84,14 +84,14 @@ def _json_or_null(value):
 
 
 def get_application_for_job(email, job_id):
-    """The person's existing application for this job, or None."""
+    """The person's existing application for this job (None: for any role), or None."""
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT id, name, email, status, created_at
                 FROM candidates
-                WHERE LOWER(email) = LOWER(%s) AND applied_job_id = %s
+                WHERE LOWER(email) = LOWER(%s) AND applied_job_id IS NOT DISTINCT FROM %s
             """, (email, job_id))
             row = cursor.fetchone()
 
@@ -170,21 +170,42 @@ def insert_pending_application(name, email, phone, resume_path, job_id, *, on_cr
     runs inside the same transaction, so the task is queued exactly when the
     application is stored.
 
+    ``job_id`` None leaves the role to the hiring team.
+
     Raises DuplicateApplicationError when this email already applied for the job.
     """
+    email = _normalize_candidate_email(email)
     try:
         with db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO candidates
-                (name, email, phone, resume_path, status,
-                 applied_job_id, best_match_job_id, sector_id)
-                SELECT %s, %s, %s, %s, 'applied', j.id, j.id, j.sector_id
-                FROM job_descriptions j
-                WHERE j.id = %s
-                RETURNING id
-            """, (name, _normalize_candidate_email(email), phone, resume_path, job_id))
+            if job_id is None:
+                # The unique index allows any number of applications without a job,
+                # so the person's own lock keeps a double click from storing two.
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext('open_application'), hashtext(%s))", (email,)
+                )
+                cursor.execute("""
+                    INSERT INTO candidates (name, email, phone, resume_path, status)
+                    SELECT %s, %s, %s, %s, 'applied'
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM candidates
+                        WHERE LOWER(email) = %s AND applied_job_id IS NULL
+                    )
+                    RETURNING id
+                """, (name, email, phone, resume_path, email))
+            else:
+                cursor.execute("""
+                    INSERT INTO candidates
+                    (name, email, phone, resume_path, status,
+                     applied_job_id, best_match_job_id, sector_id)
+                    SELECT %s, %s, %s, %s, 'applied', j.id, j.id, j.sector_id
+                    FROM job_descriptions j
+                    WHERE j.id = %s
+                    RETURNING id
+                """, (name, email, phone, resume_path, job_id))
             inserted = cursor.fetchone()
+            if not inserted and job_id is None:
+                raise DuplicateApplicationError("This email already has an application for any role")
             if not inserted:
                 raise DatabaseError("Selected job does not exist")
             candidate_id = inserted[0]

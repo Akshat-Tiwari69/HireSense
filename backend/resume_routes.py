@@ -1,6 +1,7 @@
 """
 Resume upload routes — candidate application entry point.
-Checks the upload, stores the application and queues its resume analysis
+Reads a resume to fill in the form (nothing is stored), then checks the upload,
+stores the application and queues its resume analysis
 (a resume_analysis background task reads the file and asks the AI provider).
 Registered in app.py at url_prefix='/api'.
 """
@@ -10,6 +11,7 @@ import re
 import uuid
 import logging
 import stat
+import tempfile
 import zipfile
 from pathlib import PurePosixPath
 from flask import Blueprint, request, jsonify, current_app
@@ -18,6 +20,7 @@ import audit_trail
 from background_tasks import enqueue as enqueue_task, wake as wake_task_runner
 from privacy_settings import APPLICATION_CONSENT_PURPOSES, PRIVACY_NOTICE_VERSION
 from resume_parser import job_skill_list
+from resume_prefill import prefill_from_resume
 from candidate_db import (
     DuplicateApplicationError,
     get_application_for_job,
@@ -44,6 +47,11 @@ EMAIL_PATTERN = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a
 DUPLICATE_APPLICATION_MESSAGE = (
     "You have already applied for this role. You can still apply for other open roles."
 )
+DUPLICATE_OPEN_APPLICATION_MESSAGE = (
+    "You have already asked the team to choose a role for you. You can still apply for a specific role."
+)
+# The job_id of an applicant who leaves the choice of role to the hiring team.
+ANY_ROLE = 'any'
 
 
 class UploadValidationError(InputError):
@@ -164,11 +172,43 @@ def _delete_file(filepath):
         pass
 
 
-def _duplicate_application_response():
+def _duplicate_application_response(job_id):
     return jsonify({
         "status": "error",
-        "message": DUPLICATE_APPLICATION_MESSAGE,
+        "message": DUPLICATE_OPEN_APPLICATION_MESSAGE if job_id is None else DUPLICATE_APPLICATION_MESSAGE,
     }), 409
+
+
+def _uploaded_resume():
+    """The request's resume file and its safe name, or UploadValidationError."""
+    file = request.files.get('file')
+    if file is None:
+        raise UploadValidationError("No file uploaded")
+    if not file.filename:
+        raise UploadValidationError("No file selected")
+    if not _allowed_file(file.filename):
+        raise UploadValidationError("Invalid file type. Only PDF and DOCX allowed")
+    filename = secure_filename(file.filename)
+    if not filename or "." not in filename:
+        raise UploadValidationError("Invalid filename after sanitization")
+    return file, filename
+
+
+def _consent_problem():
+    """The answer to a request without consent to the current notice (#81), or None."""
+    notice_version = (request.form.get('privacy_notice_version') or '').strip()
+    if not notice_version:
+        return jsonify({
+            "status": "error",
+            "message": "Please read and agree to the candidate privacy notice before applying.",
+        }), 400
+    if notice_version != PRIVACY_NOTICE_VERSION:
+        return jsonify({
+            "status": "error",
+            "message": "The candidate privacy notice has changed. Reload the page, "
+                       "read it, and agree again.",
+        }), 409
+    return None
 
 
 def _get_job_description_for_id(job_id):
@@ -201,22 +241,39 @@ def request_entity_too_large(error):
     }), 413
 
 
+@resume_bp.route('/resume/read', methods=['POST'])
+def read_resume():
+    """Fill in the application form from a resume. The file is deleted at once."""
+    refusal = _consent_problem()
+    if refusal:
+        return refusal
+    try:
+        file, filename = _uploaded_resume()
+        extension = filename.rsplit('.', 1)[1].lower()
+        with tempfile.TemporaryDirectory(prefix='hiresense-prefill-') as folder:
+            filepath = os.path.join(folder, f'resume.{extension}')
+            file.save(filepath)
+            _validate_resume_file(filepath, extension)
+            result = prefill_from_resume(filepath)
+    except UploadValidationError as exc:
+        return jsonify({"status": "error", "message": public_message(exc)}), 400
+    except Exception as exc:
+        logger.error("[PREFILL] Resume could not be read (%s)", type(exc).__name__)
+        return jsonify({
+            "status": "error",
+            "message": "Your resume could not be read just now. Type your details instead.",
+        }), 500
+    return jsonify({"status": "success", "data": result})
+
+
 @resume_bp.route('/resume/upload', methods=['POST'])
 def upload_resume():
     logger.info("[UPLOAD] RESUME UPLOAD REQUEST RECEIVED")
 
-    if 'file' not in request.files:
-        return jsonify({"status": "error", "message": "No file uploaded"}), 400
-
-    file = request.files['file']
-    if not file.filename:
-        return jsonify({"status": "error", "message": "No file selected"}), 400
-    if not _allowed_file(file.filename):
-        return jsonify({"status": "error", "message": "Invalid file type. Only PDF and DOCX allowed"}), 400
-
-    original_filename = secure_filename(file.filename)
-    if not original_filename or "." not in original_filename:
-        return jsonify({"status": "error", "message": "Invalid filename after sanitization"}), 400
+    try:
+        file, original_filename = _uploaded_resume()
+    except UploadValidationError as exc:
+        return jsonify({"status": "error", "message": public_message(exc)}), 400
 
     extension = original_filename.rsplit('.', 1)[1].lower()
     filename_stem = original_filename.rsplit('.', 1)[0]
@@ -253,27 +310,20 @@ def upload_resume():
     name = manual_name or _name_from_email(email) or "Candidate"
 
     # Applying records consent to the notice the applicant read (#81).
-    notice_version = (request.form.get('privacy_notice_version') or '').strip()
-    if not notice_version:
-        return jsonify({
-            "status": "error",
-            "message": "Please read and agree to the candidate privacy notice before applying.",
-        }), 400
-    if notice_version != PRIVACY_NOTICE_VERSION:
-        return jsonify({
-            "status": "error",
-            "message": "The candidate privacy notice has changed. Reload the page, "
-                       "read it, and agree again.",
-        }), 409
+    refusal = _consent_problem()
+    if refusal:
+        return refusal
 
     selected_job_id = request.form.get('job_id')
     if not selected_job_id:
         return jsonify({"status": "error", "message": "Please select a job position to apply for."}), 400
 
-    job_description, selected_job_info = _get_job_description_for_id(selected_job_id)
-    if not job_description:
-        return jsonify({"status": "error",
-                        "message": "The selected job position is no longer active."}), 400
+    selected_job_info = None
+    if selected_job_id != ANY_ROLE:
+        job_description, selected_job_info = _get_job_description_for_id(selected_job_id)
+        if not job_description:
+            return jsonify({"status": "error",
+                            "message": "The selected job position is no longer active."}), 400
 
     try:
         file.save(filepath)
@@ -287,7 +337,7 @@ def upload_resume():
         _delete_file(filepath)
         return jsonify({"status": "error", "message": public_message(exc)}), 400
 
-    job_id = selected_job_info['id']
+    job_id = selected_job_info['id'] if selected_job_info else None
     try:
         existing_application = get_application_for_job(email, job_id)
     except DatabaseError as exc:
@@ -299,7 +349,7 @@ def upload_resume():
         }), 503
     if existing_application:
         _delete_file(filepath)
-        return _duplicate_application_response()
+        return _duplicate_application_response(job_id)
 
     # Reading the resume and the AI analysis run in a background task, queued
     # in the same transaction as the application, so the applicant gets an
@@ -316,7 +366,7 @@ def upload_resume():
         )
         enqueue_task(
             'resume_analysis',
-            payload={'fill_name': not manual_name},
+            payload={'fill_name': not manual_name, 'suggest_roles': job_id is None},
             subject=('candidate', candidate_id),
             cursor=cursor,
         )
@@ -334,7 +384,7 @@ def upload_resume():
         )
     except DuplicateApplicationError:
         _delete_file(filepath)
-        return _duplicate_application_response()
+        return _duplicate_application_response(job_id)
     except Exception as e:
         logger.error("[UPLOAD] Candidate save failed (%s)", type(e).__name__)
         _delete_file(filepath)
@@ -345,10 +395,11 @@ def upload_resume():
         "candidate_id": candidate_id,
         "application_status": "applied",
         "analysis_status": "pending",
+        # None when the team chooses the role.
         "selected_job": {
             "id": selected_job_info['id'],
             "title": selected_job_info['title'],
-        },
+        } if selected_job_info else None,
     }
 
     logger.info("[UPLOAD] Candidate application stored: id=%s", candidate_id)

@@ -297,5 +297,5 @@ def test_application_lookup_is_per_email_and_job(monkeypatch):
 
     assert candidate_db.get_application_for_job("Person@Example.com", 12) is None
     query, params = connection.cursor_instance.calls[0]
-    assert "WHERE LOWER(email) = LOWER(%s) AND applied_job_id = %s" in " ".join(query.split())
+    assert "WHERE LOWER(email) = LOWER(%s) AND applied_job_id IS NOT DISTINCT FROM %s" in " ".join(query.split())
     assert params == ("Person@Example.com", 12)
