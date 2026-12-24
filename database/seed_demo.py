@@ -22,6 +22,7 @@ UPLOAD_FOLDER. Pair the deployment with DEMO_MODE=true.
 import argparse
 import io
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -60,6 +61,11 @@ DEMO_TABLES = (
     "psychometric_responses", "assessments", "scheduled_assessments",
     "candidates", "job_descriptions",
 )
+
+# Every upload the app stores is either in one of these directories or in the
+# upload root under a random id: "<uuid>_<name>".
+UPLOAD_DIRECTORIES = ("question_banks", "violations")
+STORED_UPLOAD_NAME = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}_.+")
 
 RESETTABLE_ENVIRONMENTS = ("development", "test")
 
@@ -205,6 +211,22 @@ def upload_entry(stored_path):
     return entry if root in entry.parents else None
 
 
+def leftover_uploads():
+    """Uploads still on disk after the rows that named them are gone.
+
+    A question bank that was never read, or a file whose removal failed once,
+    has no row naming it, so only the directory itself shows it. Anything the
+    app would not have named itself is left alone.
+    """
+    root = get_upload_root()
+    entries = [entry for entry in root.glob("*") if STORED_UPLOAD_NAME.fullmatch(entry.name)]
+    for name in UPLOAD_DIRECTORIES:
+        directory = root / name
+        if not directory.is_symlink():
+            entries.extend(directory.glob("*"))
+    return [entry for entry in entries if entry.is_symlink() or entry.is_file()]
+
+
 def refuse_unsafe_reset(confirmed_database):
     """Stop unless this database is a demo, or a named development or test one.
 
@@ -257,10 +279,16 @@ def reset(confirmed_database=None):
         conn.commit()
     # The rows are gone, so file cleanup is best effort: a bad path must never stop the reseed.
     removed = 0
-    for entry in filter(None, map(upload_entry, stored_paths)):
+    entries = set(filter(None, map(upload_entry, stored_paths)))
+    if CONFIGURED_DEMO_MODE:
+        # Two development databases may share one upload directory; a demo has its own.
+        entries.update(leftover_uploads())
+    for entry in entries:
         try:
-            entry.unlink(missing_ok=True)
+            entry.unlink()
             removed += 1
+        except FileNotFoundError:
+            pass  # retention or an erasure already removed it
         except OSError as error:
             print(f"  could not remove {entry.name}: {error.strerror}")
     # Archives and unpacked resumes of bulk uploads that had not finished: their tasks are gone.

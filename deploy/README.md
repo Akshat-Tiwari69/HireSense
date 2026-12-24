@@ -824,8 +824,10 @@ until the seeder or the nightly reset runs again.
 `--reset` runs only with `DEMO_MODE=true` in the environment; on a development or
 test database it also needs `--yes-delete-everything <database name>`, and shows
 what it would delete until you add that. It deletes every candidate, job, and
-assessment plus the demo accounts, keeps all other staff accounts, and only removes resume and screenshot files
-inside the upload directory. To restore a clean demo every night at 03:30 India
+assessment plus the demo accounts, keeps all other staff accounts, and removes
+uploaded files only inside the upload directory. On a demo that includes stored
+uploads no row names any more, such as a question bank that was never read. AI usage
+rows stay, because the monthly budget counts them and they hold no visitor data. To restore a clean demo every night at 03:30 India
 time, install the timer (an administrator change, like the other systemd units).
 The reset stops the API for its two-minute run and always starts it again:
 
