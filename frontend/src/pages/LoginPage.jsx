@@ -138,6 +138,7 @@ const LoginPage = () => {
             <div className="mb-8 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
               <p className="text-sm font-semibold text-emerald-950">Explore the live demo</p>
               <p className="mt-1 text-xs leading-5 text-emerald-900">Sample data only. Pick a workspace, no password needed.</p>
+              <p className="mt-1 text-xs leading-5 text-emerald-900">Every visitor shares this demo, so others can see what you add. It all goes back to the sample data once a day.</p>
               <div className="mt-3 grid gap-2">
                 {DEMO_ROLES.map(({ role, label, hint }) => (
                   <Button

@@ -100,7 +100,8 @@ const ApplyPage = () => {
   // The link's own role, which the page's title and job data describe whatever
   // is picked in the list. A demo's roles are made up, so they are only offered
   // to search engines once the server has said this is not a demo.
-  const searchable = useDemoMode() === false;
+  const demoMode = useDemoMode();
+  const searchable = demoMode === false;
   const linkedJob = linkedId ? jobs.find((job) => String(job.id) === linkedId) : null;
   useEffect(() => {
     if (jobId && linkedJob) applyPageMeta(metaForJob(linkedJob, { searchable }));
@@ -265,12 +266,18 @@ const ApplyPage = () => {
           <h1 className="display-face mt-3 text-balance text-4xl sm:text-5xl">Tell us where your experience can make an impact.</h1>
           <p className="mt-5 max-w-md leading-7 text-muted-foreground">Start with your resume. We fill in your details from it and show the open roles that fit, and you check everything before it is sent.</p>
           <div className="mt-8 space-y-4 border-t pt-6 text-sm text-muted-foreground">
-            <p className="flex gap-3"><LockKeyhole className="mt-0.5 h-4 w-4 shrink-0 text-primary" />Your resume is available only to authorized hiring staff.</p>
+            <p className="flex gap-3"><LockKeyhole className="mt-0.5 h-4 w-4 shrink-0 text-primary" />{demoMode ? 'Every visitor to this demo can open what you send, until the daily reset deletes it.' : 'Your resume is available only to authorized hiring staff.'}</p>
             <p className="flex gap-3"><Check className="mt-0.5 h-4 w-4 shrink-0 text-success" />Automated extraction supports review; people make the final hiring decision.</p>
           </div>
         </aside>
 
         <form onSubmit={handleSubmit} className="page-enter surface-card rounded-2xl bg-card p-5 sm:p-8" noValidate>
+          {demoMode && (
+            <p role="note" className="mb-8 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+              This is a public demo. Use a made-up name, email and resume: every visitor can see what you send until it is deleted in the daily reset.
+            </p>
+          )}
+
           {linkedJob && (
             <section className="mb-8 border-b pb-8">
               <p className="mb-3 text-sm text-muted-foreground">You are applying for</p>

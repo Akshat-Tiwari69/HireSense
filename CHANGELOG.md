@@ -104,6 +104,9 @@ versioned; its history is in the merged pull requests.
 
 ### Fixed
 
+- The daily demo reset also deletes uploaded files that nothing refers to any more,
+  such as a question bank that was never read. The demo's sign-in and application
+  pages say that every visitor shares it and that it is wiped once a day.
 - The Tab key no longer goes round in circles while a notification is shown.
 - Setting `REDIS_URL` no longer crashes the backend at startup, its secrets stay
   out of the log, and requests keep working while Redis is down

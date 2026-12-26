@@ -160,4 +160,18 @@ describe('ApplyPage job data for search engines', () => {
     expect(jobData()).toBeNull();
     expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
   });
+
+  it('asks for made-up details in the demo only', async () => {
+    answer({ demo_mode: true });
+    const { unmount } = renderApply();
+    expect(await screen.findByRole('note')).toHaveTextContent('Use a made-up name, email and resume');
+    expect(screen.queryByText(/only to authorized hiring staff/)).not.toBeInTheDocument();
+    unmount();
+
+    answer({ demo_mode: false });
+    renderApply();
+    await waitFor(() => expect(jobData()).not.toBeNull());
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    expect(screen.getByText(/only to authorized hiring staff/)).toBeInTheDocument();
+  });
 });

@@ -54,6 +54,12 @@ describe('LoginPage workspaces', () => {
     expect(api.post).toHaveBeenCalledWith('/api/auth/demo-login', { role: 'recruiter' });
   });
 
+  it('says that the demo is shared and wiped every day', async () => {
+    renderLogin();
+
+    expect(await screen.findByText(/Every visitor shares this demo.*once a day/)).toBeInTheDocument();
+  });
+
   it.each([
     ['sector_admin', 'Hiring workspace'],
     ['recruiter', 'Hiring workspace'],

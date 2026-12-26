@@ -167,7 +167,8 @@ def test_demo_staff_need_their_sector(seed_demo, monkeypatch):
         seed_demo.create_staff()
 
 
-def test_a_reset_empties_the_trail_and_records_one_entry_saying_so(seed_demo, monkeypatch):
+def _reset_connection(monkeypatch, seed_demo):
+    """An empty database: the statements a reset runs, and its connection class."""
     from contextlib import contextmanager
 
     executed = []
@@ -198,7 +199,11 @@ def test_a_reset_empties_the_trail_and_records_one_entry_saying_so(seed_demo, mo
         yield Connection()
 
     monkeypatch.setattr(seed_demo, "db_connection", connection)
+    return executed, Connection
 
+
+def test_a_reset_empties_the_trail_and_records_one_entry_saying_so(seed_demo, monkeypatch):
+    executed, Connection = _reset_connection(monkeypatch, seed_demo)
     monkeypatch.setattr(seed_demo, "CONFIGURED_DEMO_MODE", True)
 
     seed_demo.reset()
@@ -212,3 +217,40 @@ def test_a_reset_empties_the_trail_and_records_one_entry_saying_so(seed_demo, mo
     deleted = __import__("json").loads(entry[5])["deleted_rows"]
     assert deleted["audit_log"] == 2 and deleted["demo_accounts"] == 2
     assert Connection.commits == 1
+
+
+def _write_uploads(root):
+    """Files no database row names: three the app stored, and two it never would."""
+    name = "0f8fad5b-d9cb-469f-a165-70867728950e_{}"
+    stored = [
+        root / name.format("Old_Resume.docx"),
+        root / "question_banks" / name.format("never_read.pdf"),
+        root / "violations" / "violation_7_shot.png",
+    ]
+    foreign = [root / ".gitkeep", root / "notes.txt"]
+    for path in stored + foreign:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("x")
+    return stored, foreign
+
+
+def test_a_demo_reset_removes_uploads_that_no_row_names(seed_demo, monkeypatch, tmp_path, capsys):
+    stored, foreign = _write_uploads(tmp_path / "uploads")
+    _reset_connection(monkeypatch, seed_demo)
+    monkeypatch.setattr(seed_demo, "CONFIGURED_DEMO_MODE", True)
+
+    seed_demo.reset()
+
+    assert not any(path.exists() for path in stored)
+    assert all(path.exists() for path in foreign)
+    assert "3 uploaded files" in capsys.readouterr().out
+
+
+def test_a_development_reset_leaves_uploads_that_no_row_names(seed_demo, monkeypatch, tmp_path):
+    stored, foreign = _write_uploads(tmp_path / "uploads")
+    _reset_connection(monkeypatch, seed_demo)
+    monkeypatch.setattr(seed_demo, "refuse_unsafe_reset", lambda confirmed: None)
+
+    seed_demo.reset()
+
+    assert all(path.exists() for path in stored + foreign)
